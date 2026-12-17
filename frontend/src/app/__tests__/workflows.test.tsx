@@ -1488,12 +1488,12 @@ describe('Custom Workflows page', () => {
       '4. Metadata',
     ])
 
-    // Toggle Compress grayscale + linearize
+    // Toggle Compress grayscale + fast web view
     fireEvent.click(screen.getByLabelText('Convert to grayscale'))
-    fireEvent.click(screen.getByLabelText('Linearize for fast web view'))
+    fireEvent.click(screen.getByLabelText('Optimize for Fast Web View'))
 
-    // Adjust Crop left coordinate (x0) to 0.1
-    fireEvent.change(screen.getByLabelText('Left (0–1)'), { target: { value: '0.1' } })
+    // Adjust Crop left margin to 10% (x0 = 0.1)
+    fireEvent.change(screen.getByLabelText('Left (%)'), { target: { value: '10' } })
 
     // Metadata defaults to Scrub all metadata
     dropPdfs(1)
@@ -1587,5 +1587,179 @@ describe('Custom Workflows page', () => {
     } finally {
       window.history.replaceState(null, '', window.location.pathname)
     }
+  })
+
+  it('supports Crop percentage margin presets, proportional preview, saved recipe round-trip, and overlap errors', async () => {
+    // Load a saved recipe with { x0: 0.05, y0: 0.05, x1: 0.95, y1: 0.95 }
+    const savedPayload = {
+      id: 'saved-crop',
+      name: 'Saved Crop',
+      steps: [
+        { tool: 'crop', options: { x0: 0.05, y0: 0.05, x1: 0.95, y1: 0.95, pages: 'all' } },
+      ],
+    }
+    const encoded = btoa(JSON.stringify(savedPayload))
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '')
+    window.history.replaceState(null, '', `#r=${encoded}`)
+
+    try {
+      render(<WorkflowsPage />)
+
+      const topInput = (await screen.findByLabelText('Top (%)')) as HTMLInputElement
+      const rightInput = screen.getByLabelText('Right (%)') as HTMLInputElement
+      const bottomInput = screen.getByLabelText('Bottom (%)') as HTMLInputElement
+      const leftInput = screen.getByLabelText('Left (%)') as HTMLInputElement
+
+      // Saved recipe decodes normalized bounds to 5% on all sides
+      expect([topInput.value, rightInput.value, bottomInput.value, leftInput.value]).toEqual([
+        '5',
+        '5',
+        '5',
+        '5',
+      ])
+
+      // Click 10% preset -> updates all four inputs and preview box
+      fireEvent.click(screen.getByRole('button', { name: '10%' }))
+      expect([topInput.value, rightInput.value, bottomInput.value, leftInput.value]).toEqual([
+        '10',
+        '10',
+        '10',
+        '10',
+      ])
+      const previewKeep = screen.getByTestId('crop-inset-preview-keep')
+      expect(previewKeep).toHaveStyle({ top: '10%', right: '10%', bottom: '10%', left: '10%' })
+
+      // Entering overlapping margins (left = 60, right = 50) shows plain-language inline error
+      fireEvent.change(leftInput, { target: { value: '60' } })
+      fireEvent.change(rightInput, { target: { value: '50' } })
+      expect(
+        screen.getByText('Left and right margins must total less than 100%.'),
+      ).toBeInTheDocument()
+      expect(leftInput).toHaveAttribute('aria-invalid', 'true')
+      expect(rightInput).toHaveAttribute('aria-invalid', 'true')
+      expect(screen.queryByTestId('crop-inset-preview-keep')).toBeNull()
+
+      // Clicking Reset clears overlap and sets 0% on all sides, then 5% restores 0.05/0.95
+      fireEvent.click(screen.getByRole('button', { name: 'Reset' }))
+      expect([topInput.value, rightInput.value, bottomInput.value, leftInput.value]).toEqual([
+        '0',
+        '0',
+        '0',
+        '0',
+      ])
+      expect(screen.queryByText('Left and right margins must total less than 100%.')).toBeNull()
+
+      fireEvent.click(screen.getByRole('button', { name: '5%' }))
+      dropPdfs(1)
+      await screen.findByText('doc-1.pdf')
+      fireEvent.click(screen.getByRole('button', { name: 'Run Workflow' }))
+
+      await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
+      const form = mocks.submitJob.mock.calls[0][1] as FormData
+      expect(JSON.parse(form.get('steps') as string)).toEqual([
+        { tool: 'crop', options: { x0: 0.05, y0: 0.05, x1: 0.95, y1: 0.95, pages: 'all' } },
+      ])
+    } finally {
+      window.history.replaceState(null, '', window.location.pathname)
+    }
+  })
+
+  it('shows inline validation errors on invalid Rotate override and Metadata custom field Add clicks and clears them on edit', async () => {
+    render(<WorkflowsPage />)
+
+    const add = screen.getByLabelText('Add step') as HTMLSelectElement
+    fireEvent.change(add, { target: { value: 'rotate' } })
+    fireEvent.change(add, { target: { value: 'metadata' } })
+
+    // Rotate per-page override: page 0 -> inline error
+    const rotateCard = screen.getByTestId('workflow-step-card-0')
+    fireEvent.click(within(rotateCard).getByRole('button', { name: /Per-page overrides/i }))
+    const pageInput = within(rotateCard).getByLabelText('Override page number')
+    const angleInput = within(rotateCard).getByLabelText('Override rotation angle')
+    const rotateAddBtn = within(rotateCard).getByRole('button', { name: 'Add' })
+
+    fireEvent.change(pageInput, { target: { value: '0' } })
+    fireEvent.click(rotateAddBtn)
+    expect(within(rotateCard).getByText('Enter a page number of 1 or higher.')).toBeInTheDocument()
+    expect(pageInput).toHaveAttribute('aria-invalid', 'true')
+
+    // Editing page clears error; angle 0 shows angle error
+    fireEvent.change(pageInput, { target: { value: '2' } })
+    expect(within(rotateCard).queryByText('Enter a page number of 1 or higher.')).toBeNull()
+    fireEvent.change(angleInput, { target: { value: '0' } })
+    fireEvent.click(rotateAddBtn)
+    expect(
+      within(rotateCard).getByText('Enter a non-zero angle between -359° and 359°.'),
+    ).toBeInTheDocument()
+    expect(angleInput).toHaveAttribute('aria-invalid', 'true')
+
+    fireEvent.change(angleInput, { target: { value: '90' } })
+    expect(
+      within(rotateCard).queryByText('Enter a non-zero angle between -359° and 359°.'),
+    ).toBeNull()
+
+    // Metadata custom field: empty key -> inline error, cleared on edit
+    const metaCard = screen.getByTestId('workflow-step-card-1')
+    expect(
+      within(metaCard).getByText(
+        'Removes all document properties, hidden metadata, interactive scripts, and page thumbnails.',
+      ),
+    ).toBeInTheDocument()
+    fireEvent.click(within(metaCard).getByRole('button', { name: 'Edit fields' }))
+    expect(within(metaCard).getByLabelText('Clear hidden metadata')).toBeInTheDocument()
+
+    fireEvent.click(within(metaCard).getByRole('button', { name: /More fields & custom keys/i }))
+    const metaKeyInput = within(metaCard).getByLabelText('Custom metadata key')
+    fireEvent.click(within(metaCard).getByRole('button', { name: 'Add' }))
+    expect(
+      within(metaCard).getByText('Enter a custom field key before adding.'),
+    ).toBeInTheDocument()
+    expect(metaKeyInput).toHaveAttribute('aria-invalid', 'true')
+
+    fireEvent.change(metaKeyInput, { target: { value: 'Department' } })
+    expect(within(metaCard).queryByText('Enter a custom field key before adding.')).toBeNull()
+  })
+
+  it('renders PasswordInput visibility toggles for Protect open, Protect permissions, and Unlock passwords and plain-language Repair options', async () => {
+    render(<WorkflowsPage />)
+
+    const add = screen.getByLabelText('Add step') as HTMLSelectElement
+    fireEvent.change(add, { target: { value: 'repair' } })
+    fireEvent.change(add, { target: { value: 'unlock' } })
+    fireEvent.change(add, { target: { value: 'protect' } })
+
+    // Repair uses plain-language 'Deep rebuild' without Ghostscript
+    const repairSelect = screen.getByLabelText('Repair mode') as HTMLSelectElement
+    expect(Array.from(repairSelect.options).map((o) => o.text)).toEqual([
+      'Auto (fast + deep fallback)',
+      'Deep rebuild',
+    ])
+
+    // Unlock password toggle
+    const unlockInput = screen.getByLabelText('Unlock password') as HTMLInputElement
+    expect(unlockInput.type).toBe('password')
+    fireEvent.click(screen.getByRole('button', { name: 'Show unlock password' }))
+    expect(unlockInput.type).toBe('text')
+    fireEvent.click(screen.getByRole('button', { name: 'Hide unlock password' }))
+    expect(unlockInput.type).toBe('password')
+
+    // Protect open password toggle
+    const openInput = screen.getByLabelText('Protect password') as HTMLInputElement
+    expect(openInput.type).toBe('password')
+    fireEvent.click(screen.getByRole('button', { name: 'Show open password' }))
+    expect(openInput.type).toBe('text')
+    fireEvent.click(screen.getByRole('button', { name: 'Hide open password' }))
+    expect(openInput.type).toBe('password')
+
+    // Protect permissions password toggle
+    fireEvent.click(screen.getByRole('button', { name: /Permissions & owner password/i }))
+    const ownerInput = screen.getByLabelText('Protect permissions password') as HTMLInputElement
+    expect(ownerInput.type).toBe('password')
+    fireEvent.click(screen.getByRole('button', { name: 'Show permissions password' }))
+    expect(ownerInput.type).toBe('text')
+    fireEvent.click(screen.getByRole('button', { name: 'Hide permissions password' }))
+    expect(ownerInput.type).toBe('password')
   })
 })

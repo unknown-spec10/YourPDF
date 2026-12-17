@@ -51,8 +51,14 @@ export default function PdfToXlsxPage() {
   const [preprocess, setPreprocess] = useState(true)
 
   const fileUrl = useObjectUrl(file)
-  const { pageCount, loading: hookCountingPages } = usePdfPageCount(fileUrl, file)
-  const countingPages = Boolean(file) && (!fileUrl || hookCountingPages || pageCount === null)
+  const {
+    pageCount,
+    loading: hookCountingPages,
+    error: pageCountError,
+    isEncrypted,
+  } = usePdfPageCount(fileUrl, file)
+  const pageCountSettled = pageCount !== null || Boolean(pageCountError) || isEncrypted
+  const countingPages = Boolean(file) && (!fileUrl || hookCountingPages || !pageCountSettled)
   const pagesHintId = useId()
   const pagesErrorId = useId()
 

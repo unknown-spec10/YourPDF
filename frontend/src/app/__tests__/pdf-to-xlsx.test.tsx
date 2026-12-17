@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   takeFile: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
+  usePdfPageCount: vi.fn(),
 }))
 
 vi.mock('next/navigation', () => ({
@@ -32,7 +33,7 @@ vi.mock('@/components/pdf/PdfFirstPage', () => ({
 }))
 
 vi.mock('@/components/pdf/usePdfDocument', () => ({
-  usePdfPageCount: () => ({ pageCount: 12, loading: false, error: null }),
+  usePdfPageCount: (...args: unknown[]) => mocks.usePdfPageCount(...args),
 }))
 
 vi.mock('@/lib/api', async (importOriginal) => {
@@ -100,6 +101,12 @@ describe('PDF to Excel OCR controls', () => {
     fetchMock = mockFetch()
     mocks.takeFile.mockResolvedValue(null)
     mocks.submitJob.mockResolvedValue(xlsxResponse())
+    mocks.usePdfPageCount.mockReturnValue({
+      pageCount: 12,
+      loading: false,
+      error: null,
+      isEncrypted: false,
+    })
     URL.createObjectURL = vi.fn(() => 'blob:invoice')
     URL.revokeObjectURL = vi.fn()
   })
@@ -231,5 +238,97 @@ describe('PDF to Excel OCR controls', () => {
       expect(form.get('ocr_mode')).toBe('always')
       expect(form.get('preprocess')).toBe('false')
     }
+  })
+
+  it('clears counting state and allows submission for encrypted PDFs', async () => {
+    mocks.usePdfPageCount.mockReturnValue({
+      pageCount: null,
+      loading: false,
+      error: null,
+      isEncrypted: true,
+    })
+
+    render(<PdfToXlsxPage />)
+    selectFiles(['locked.pdf'])
+
+    await screen.findByText('locked.pdf')
+    await screen.findByText('up to 300 per job')
+    expect(screen.queryByText('counting…')).not.toBeInTheDocument()
+
+    const submitButton = screen.getByRole('button', { name: 'Convert to Excel' })
+    expect(submitButton).not.toBeDisabled()
+
+    fireEvent.click(submitButton)
+
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
+    const [endpoint, form] = mocks.submitJob.mock.calls[0]
+    expect(endpoint).toBe('/api/v1/pdf-to-xlsx')
+    expect((form as FormData).get('pages')).toBe('all')
+  })
+
+  it('clears counting state and allows submission for unreadable PDFs with a page-count error', async () => {
+    mocks.usePdfPageCount.mockReturnValue({
+      pageCount: null,
+      loading: false,
+      error: 'Could not open this PDF.',
+      isEncrypted: false,
+    })
+
+    render(<PdfToXlsxPage />)
+    selectFiles(['broken.pdf'])
+
+    await screen.findByText('broken.pdf')
+    await screen.findByText('up to 300 per job')
+    expect(screen.queryByText('counting…')).not.toBeInTheDocument()
+
+    const submitButton = screen.getByRole('button', { name: 'Convert to Excel' })
+    expect(submitButton).not.toBeDisabled()
+
+    fireEvent.click(submitButton)
+
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
+    const [endpoint, form] = mocks.submitJob.mock.calls[0]
+    expect(endpoint).toBe('/api/v1/pdf-to-xlsx')
+    expect((form as FormData).get('pages')).toBe('all')
+  })
+
+  it('keeps counting state and disables submission while page count is actively loading', async () => {
+    mocks.usePdfPageCount.mockReturnValue({
+      pageCount: null,
+      loading: true,
+      error: null,
+      isEncrypted: false,
+    })
+
+    render(<PdfToXlsxPage />)
+    selectFiles(['large.pdf'])
+
+    await screen.findByText('large.pdf')
+    await waitFor(() =>
+      expect(screen.getByTestId('pdf-first-page')).toHaveAttribute('data-url', 'blob:invoice'),
+    )
+    expect(screen.getByText('counting…')).toBeInTheDocument()
+    expect(screen.queryByText('up to 300 per job')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Convert to Excel' })).toBeDisabled()
+  })
+
+  it('keeps counting state during the initial unsettled gap before page counting starts', async () => {
+    mocks.usePdfPageCount.mockReturnValue({
+      pageCount: null,
+      loading: false,
+      error: null,
+      isEncrypted: false,
+    })
+
+    render(<PdfToXlsxPage />)
+    selectFiles(['pending.pdf'])
+
+    await screen.findByText('pending.pdf')
+    await waitFor(() =>
+      expect(screen.getByTestId('pdf-first-page')).toHaveAttribute('data-url', 'blob:invoice'),
+    )
+    expect(screen.getByText('counting…')).toBeInTheDocument()
+    expect(screen.queryByText('up to 300 per job')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Convert to Excel' })).toBeDisabled()
   })
 })

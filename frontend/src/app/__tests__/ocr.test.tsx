@@ -252,6 +252,8 @@ describe('OCR page controls and language picker', () => {
   it('can replace English with standalone Bengali and caps selection at 3 languages', async () => {
     render(<OcrPage />)
     selectFile()
+    // Language selection stays disabled until the server list resolves.
+    expect(await screen.findByText('5 languages installed on server')).toBeInTheDocument()
 
     fireEvent.click(await screen.findByRole('button', { name: 'Remove English' }))
     const search = screen.getByLabelText('Document language') as HTMLInputElement
@@ -269,6 +271,7 @@ describe('OCR page controls and language picker', () => {
   it('supports arrow-key navigation and Enter selection in the language picker', async () => {
     render(<OcrPage />)
     selectFile()
+    await screen.findByText('5 languages installed on server')
 
     const search = await screen.findByLabelText('Document language')
     fireEvent.focus(search)

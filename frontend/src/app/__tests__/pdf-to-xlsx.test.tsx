@@ -213,6 +213,7 @@ describe('PDF to Excel OCR controls', () => {
     selectFiles(['invoice_scan.pdf'])
 
     await screen.findByText('invoice_scan.pdf')
+    await screen.findByText('3 languages installed on server')
     fireEvent.click(screen.getByRole('button', { name: 'Remove English' }))
     expect(screen.getByRole('button', { name: 'Convert to Excel' })).toBeDisabled()
     expect(screen.getByText('Select at least one document language.')).toBeInTheDocument()
@@ -238,6 +239,10 @@ describe('PDF to Excel OCR controls', () => {
   it('forwards sheet_mode, language, ocr_mode, and preprocess in batch mode', async () => {
     render(<PdfToXlsxPage />)
     selectFiles(['one.pdf', 'two.pdf'])
+    await screen.findByText('3 languages installed on server')
+    expect(
+      fetchMock.mock.calls.filter(([url]) => String(url).includes('/api/v1/ocr/languages')),
+    ).toHaveLength(1)
 
     const singleSheetBtn = await screen.findByRole('button', { name: /Single combined sheet/i })
     fireEvent.click(singleSheetBtn)

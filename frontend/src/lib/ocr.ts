@@ -199,6 +199,8 @@ export interface OcrLanguagesPayload {
   languages: OcrLanguageOption[]
   maxLanguages: number
   loadedFromServer: boolean
+  /** False until the initial server fetch either succeeds or falls back. */
+  resolved: boolean
 }
 
 export interface UseOcrLanguagesOptions {
@@ -209,11 +211,12 @@ let cachedOcrLanguages: OcrLanguagesPayload | null = null
 let inFlightOcrLanguages: Promise<OcrLanguagesPayload> | null = null
 let ocrLanguagesCacheGeneration = 0
 
-function fallbackOcrLanguages(): OcrLanguagesPayload {
+function fallbackOcrLanguages(resolved = false): OcrLanguagesPayload {
   return {
     languages: [...DEFAULT_OCR_LANGUAGES],
     maxLanguages: MAX_OCR_LANGUAGES,
     loadedFromServer: false,
+    resolved,
   }
 }
 
@@ -237,14 +240,14 @@ async function fetchOcrLanguages(): Promise<OcrLanguagesPayload> {
         headers: apiKeyHeaders(),
       })
       if (!response.ok) {
-        return fallbackOcrLanguages()
+        return fallbackOcrLanguages(true)
       }
       const payload = (await response.json()) as {
         languages?: unknown
         max_languages?: unknown
       }
       if (!Array.isArray(payload?.languages) || payload.languages.length === 0) {
-        return fallbackOcrLanguages()
+        return fallbackOcrLanguages(true)
       }
       const parsed: OcrLanguageOption[] = []
       for (const item of payload.languages) {
@@ -261,7 +264,7 @@ async function fetchOcrLanguages(): Promise<OcrLanguagesPayload> {
         }
       }
       if (parsed.length === 0) {
-        return fallbackOcrLanguages()
+        return fallbackOcrLanguages(true)
       }
       const maxLanguages =
         typeof payload.max_languages === 'number' && payload.max_languages > 0
@@ -271,13 +274,14 @@ async function fetchOcrLanguages(): Promise<OcrLanguagesPayload> {
         languages: parsed,
         maxLanguages,
         loadedFromServer: true,
+        resolved: true,
       }
       if (generation === ocrLanguagesCacheGeneration) {
         cachedOcrLanguages = result
       }
       return result
     } catch {
-      return fallbackOcrLanguages()
+      return fallbackOcrLanguages(true)
     } finally {
       if (generation === ocrLanguagesCacheGeneration) {
         inFlightOcrLanguages = null
@@ -296,7 +300,7 @@ export function useOcrLanguages(options?: UseOcrLanguagesOptions): OcrLanguagesP
   )
 
   useEffect(() => {
-    if (!enabled || state.loadedFromServer) return
+    if (!enabled || cachedOcrLanguages) return
     let active = true
     void fetchOcrLanguages().then((result) => {
       if (active) setState(result)
@@ -304,7 +308,7 @@ export function useOcrLanguages(options?: UseOcrLanguagesOptions): OcrLanguagesP
     return () => {
       active = false
     }
-  }, [enabled, state.loadedFromServer])
+  }, [enabled])
 
   return state
 }

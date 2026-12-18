@@ -128,6 +128,7 @@ describe('PDF to Word OCR controls', () => {
   it('submits multi-language selection, Always OCR mode, and disabled scan cleanup', async () => {
     render(<PdfToDocxPage />)
     selectFiles(['scan.pdf'])
+    await screen.findByText('3 languages installed on server')
 
     const search = await screen.findByLabelText('Document language')
     fireEvent.focus(search)
@@ -152,6 +153,7 @@ describe('PDF to Word OCR controls', () => {
     selectFiles(['scan.pdf'])
 
     await screen.findByText('scan.pdf')
+    await screen.findByText('3 languages installed on server')
     // Clear English first so we verify No OCR still allows submitting with zero languages
     fireEvent.click(screen.getByRole('button', { name: 'Remove English' }))
     expect(screen.getByRole('button', { name: 'Convert to Word' })).toBeDisabled()
@@ -175,6 +177,11 @@ describe('PDF to Word OCR controls', () => {
   it('forwards language, ocr_mode, and preprocess in batch mode', async () => {
     render(<PdfToDocxPage />)
     selectFiles(['one.pdf', 'two.pdf'])
+    // Batch mode activates the deferred server-language fetch too.
+    await screen.findByText('3 languages installed on server')
+    expect(
+      fetchMock.mock.calls.filter(([url]) => String(url).includes('/api/v1/ocr/languages')),
+    ).toHaveLength(1)
 
     const search = await screen.findByLabelText('Document language')
     fireEvent.focus(search)

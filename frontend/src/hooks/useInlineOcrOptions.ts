@@ -21,6 +21,7 @@ export interface UseInlineOcrOptionsReturn {
   availableLanguages: OcrLanguageOption[]
   maxLanguages: number
   loadedFromServer: boolean
+  languagesLoading: boolean
   selectedLanguages: string[]
   setSelectedLanguages: Dispatch<SetStateAction<string[]>>
   ocrMode: InlineOcrMode
@@ -45,6 +46,7 @@ export function useInlineOcrOptions(
     languages: availableLanguages,
     maxLanguages,
     loadedFromServer,
+    resolved,
   } = useOcrLanguages(options)
   const [selectedLanguages, setSelectedLanguages] = useState<string[]>(['eng'])
   const [ocrMode, setOcrModeState] = useState<InlineOcrMode>('auto')
@@ -94,6 +96,7 @@ export function useInlineOcrOptions(
     availableLanguages,
     maxLanguages,
     loadedFromServer,
+    languagesLoading: !resolved,
     selectedLanguages,
     setSelectedLanguages,
     ocrMode,

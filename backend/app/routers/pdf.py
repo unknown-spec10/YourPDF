@@ -1574,7 +1574,7 @@ def sign_pdf(
 def get_ocr_languages():
     return JSONResponse(
         content=list_ocr_languages_payload(),
-        headers={"Cache-Control": "public, max-age=3600"},
+        headers={"Cache-Control": "private, max-age=3600"},
     )
 
 

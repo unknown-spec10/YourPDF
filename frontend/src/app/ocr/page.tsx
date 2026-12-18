@@ -79,8 +79,14 @@ const ocrSubmitter = (args: OcrArgs) => submitJob('/api/v1/ocr', buildOcrFormDat
 
 export default function OcrPage() {
   const [file, setFile] = useState<File | null>(null)
-  const { languages: availableLanguages, maxLanguages, loadedFromServer } = useOcrLanguages({
-    enabled: Boolean(file),
+  const [batchActive, setBatchActive] = useState(false)
+  const {
+    languages: availableLanguages,
+    maxLanguages,
+    loadedFromServer,
+    resolved: languagesResolved,
+  } = useOcrLanguages({
+    enabled: Boolean(file) || batchActive,
   })
   const [selectedLanguages, setSelectedLanguages] = useState<string[]>(['eng'])
   const [ocrMode, setOcrMode] = useState<OcrMode>('skip')
@@ -179,6 +185,7 @@ export default function OcrPage() {
         subtitle='Convert scanned PDFs into searchable documents or plain text across 25+ languages.'
         file={file}
         onFileAccepted={setFile}
+        onBatchModeChange={setBatchActive}
         supportsBatch
         batch={{
           endpoint: '/api/v1/ocr',
@@ -262,7 +269,13 @@ export default function OcrPage() {
                 inputId='ocr-language-search'
                 ariaLabel='Document language'
                 showServerCount={loadedFromServer}
+                disabled={!languagesResolved}
               />
+              {!languagesResolved && (
+                <p role="status" className="text-[11px] text-muted">
+                  Loading server languages...
+                </p>
+              )}
             </div>
 
             <div className='flex flex-col gap-1.5'>

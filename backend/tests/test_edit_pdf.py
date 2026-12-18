@@ -1393,6 +1393,63 @@ def test_apply_edits_cache_distinguishes_distinct_opacities_for_same_asset(tmp_p
         out.close()
 
 
+def test_apply_edits_image_decode_cache_is_bounded(tmp_path, monkeypatch):
+    from app.tasks.image_decode import decode_bounded_rgba_png
+    from app.tasks.pdf.edit import engine
+
+    src = tmp_path / "plain.pdf"
+    src.write_bytes(_make_plain_pdf())
+    img_path = tmp_path / "solid.png"
+    Image.new("RGB", (40, 40), (220, 30, 30)).save(img_path, format="PNG")
+
+    decode_calls: list[float | None] = []
+
+    def spy_decode(image_path: str, *args, **kwargs):
+        decode_calls.append(kwargs.get("opacity"))
+        return decode_bounded_rgba_png(image_path, *args, **kwargs)
+
+    monkeypatch.setattr(engine, "decode_bounded_rgba_png", spy_decode)
+    monkeypatch.setattr(engine, "_IMAGE_CACHE_MAX_ENTRIES", 2)
+    monkeypatch.setattr(engine, "_IMAGE_CACHE_MAX_BYTES", 16 * 1024 * 1024)
+
+    annotations = [
+        {
+            "type": "image",
+            "page": 0,
+            "color": "#000000",
+            "opacity": opacity,
+            "x0": 0.1,
+            "y0": 0.1 + 0.2 * index,
+            "x1": 0.3,
+            "y1": 0.25 + 0.2 * index,
+            "asset_index": 0,
+        }
+        for index, opacity in enumerate([0.1, 0.2, 0.3, 0.1])
+    ]
+    out_bytes = engine.apply_edits(
+        str(src),
+        annotations=annotations,
+        form_updates=[],
+        asset_paths=[str(img_path)],
+    )
+    assert isinstance(out_bytes, bytes)
+    # With room for two entries, the first opacity is evicted and decoded again.
+    assert decode_calls == [0.1, 0.2, 0.3, 0.1]
+
+    decode_calls.clear()
+    monkeypatch.setattr(engine, "_IMAGE_CACHE_MAX_ENTRIES", 8)
+    monkeypatch.setattr(engine, "_IMAGE_CACHE_MAX_BYTES", 1)
+    repeated = [annotations[0], annotations[0]]
+    engine.apply_edits(
+        str(src),
+        annotations=repeated,
+        form_updates=[],
+        asset_paths=[str(img_path)],
+    )
+    # Streams larger than the byte budget are not retained, so both occurrences decode.
+    assert decode_calls == [0.1, 0.1]
+
+
 def test_apply_edits_invalid_semitransparent_asset_raises_invalid_request(tmp_path):
     from app.tasks.pdf.edit.engine import apply_edits
 

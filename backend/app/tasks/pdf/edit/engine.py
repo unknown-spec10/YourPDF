@@ -241,6 +241,28 @@ def _apply_widget_value(widget: pymupdf.Widget, value: str | bool | list[str]) -
     return True
 
 
+_IMAGE_CACHE_MAX_ENTRIES = 8
+_IMAGE_CACHE_MAX_BYTES = 16 * 1024 * 1024
+
+
+def _store_cached_image_stream(
+    cache: dict[tuple[str, float], bytes],
+    key: tuple[str, float],
+    stream: bytes,
+) -> None:
+    """Store a decoded image stream while bounding entry count and retained bytes."""
+    if len(stream) > _IMAGE_CACHE_MAX_BYTES:
+        return
+    current_bytes = sum(len(value) for value in cache.values())
+    while cache and (
+        len(cache) >= _IMAGE_CACHE_MAX_ENTRIES
+        or current_bytes + len(stream) > _IMAGE_CACHE_MAX_BYTES
+    ):
+        oldest_key = next(iter(cache))
+        current_bytes -= len(cache.pop(oldest_key))
+    cache[key] = stream
+
+
 def _insert_image_annotation(
     page: pymupdf.Page,
     rect: pymupdf.Rect,
@@ -273,7 +295,7 @@ def _insert_image_annotation(
             error_detail="Image annotation asset is invalid or unreadable.",
         )
         if image_cache is not None:
-            image_cache[cache_key] = stream
+            _store_cached_image_stream(image_cache, cache_key, stream)
     page.insert_image(
         rect,
         stream=stream,

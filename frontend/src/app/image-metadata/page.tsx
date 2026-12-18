@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Image as ImageIcon, Loader2, Shield, SlidersHorizontal } from 'lucide-react'
 import ImageResultCompare from '@/components/compare/ImageResultCompare'
 import ToolShell from '@/components/tool/ToolShell'
@@ -8,63 +8,20 @@ import { useFileJob } from '@/hooks/useFileJob'
 import { useImagePreview } from '@/hooks/useImagePreview'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
+import {
+  formatCameraSummary,
+  formatColorProfileSummary,
+  formatGpsSummary,
+  formatHiddenSummary,
+  formatImageMetadataTagLabel,
+  formatScrubDoneBody,
+  type ImageMetadataInspectData,
+} from '@/lib/image-metadata'
 import { networkErrorMessage, parseJobError } from '@/lib/job-errors'
 import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
 import { IMAGE_ACCEPT } from '@/lib/uploads'
 
-interface ImageGpsData {
-  latitude: number | null
-  longitude: number | null
-  altitude: number | null
-  latitude_display: string
-  longitude_display: string
-}
-
-interface ImageCameraData {
-  make: string
-  model: string
-  lens: string
-  focal_length: string
-  aperture: string
-  exposure_time: string
-  iso: string
-}
-
-interface ImageTimestampsData {
-  date_time_original: string
-  date_time_digitized: string
-  date_time: string
-}
-
-interface DetectedTag {
-  tag: string
-  value: string
-  category: string
-}
-
-export interface ImageMetadataInspectData {
-  format: string
-  width: number
-  height: number
-  file_size: number
-  has_metadata: boolean
-  has_exif: boolean
-  has_gps: boolean
-  gps: ImageGpsData | null
-  camera: ImageCameraData
-  timestamps: ImageTimestampsData
-  software: string
-  artist: string
-  copyright: string
-  orientation: number | null
-  has_xmp: boolean
-  has_iptc: boolean
-  png_text_keys: string[]
-  has_comment: boolean
-  has_icc_profile: boolean
-  icc_profile_name: string
-  tags: DetectedTag[]
-}
+export type { ImageMetadataInspectData }
 
 interface ScrubImageArgs {
   file: File
@@ -77,72 +34,11 @@ const scrubImageSubmitter = ({ file, preserveIccProfile }: ScrubImageArgs) =>
     buildSingleFileFormData(file, { preserve_icc_profile: preserveIccProfile }),
   )
 
-function formatGpsSummary(gps: ImageGpsData | null, hasGps: boolean): string {
-  if (!hasGps) return 'None detected'
-  if (gps && gps.latitude !== null && gps.longitude !== null) {
-    const latHem = gps.latitude >= 0 ? 'N' : 'S'
-    const lonHem = gps.longitude >= 0 ? 'E' : 'W'
-    return `${Math.abs(gps.latitude).toFixed(4)}° ${latHem}, ${Math.abs(gps.longitude).toFixed(4)}° ${lonHem} (will be removed)`
-  }
-  return 'Present (will be removed)'
-}
-
-function formatCameraSummary(camera: ImageCameraData): string {
-  const deviceParts: string[] = []
-  if (camera.make) deviceParts.push(camera.make)
-  if (camera.model) {
-    // Avoid duplicating make when model already starts with it (e.g. "Apple iPhone 15 Pro").
-    const lowerMake = camera.make.toLowerCase()
-    if (!lowerMake || !camera.model.toLowerCase().startsWith(lowerMake)) {
-      deviceParts.push(camera.model)
-    } else {
-      deviceParts[0] = camera.model
-    }
-  }
-  const device = deviceParts.join(' ')
-  const opticsParts = [camera.focal_length, camera.aperture].filter(Boolean)
-  const optics = opticsParts.length > 0 ? opticsParts.join(' ') : camera.lens
-  const combined = [device, optics].filter(Boolean).join(' · ')
-  return combined || 'None detected'
-}
-
-function formatHiddenSummary(data: ImageMetadataInspectData): { text: string; warn: boolean } {
-  const present: string[] = []
-  if (data.has_xmp) present.push('XMP')
-  if (data.has_iptc) present.push('IPTC')
-  if (data.png_text_keys.length > 0) {
-    present.push(
-      data.png_text_keys.length === 1
-        ? '1 PNG text chunk'
-        : `${data.png_text_keys.length} PNG text chunks`,
-    )
-  }
-  if (data.has_comment) present.push('Comment')
-
-  if (present.length === 0) {
-    return { text: 'None detected', warn: false }
-  }
-  const joined =
-    present.length === 1
-      ? present[0]
-      : `${present.slice(0, -1).join(', ')} & ${present[present.length - 1]}`
-  return { text: `${joined} present (will be removed)`, warn: true }
-}
-
-function formatColorProfileSummary(
-  data: ImageMetadataInspectData,
-  preserveIcc: boolean,
-): string {
-  if (!data.has_icc_profile) return 'Not present'
-  const label = data.icc_profile_name ? `${data.icc_profile_name} ICC` : 'Embedded ICC'
-  return `${label} (${preserveIcc ? 'preserved' : 'will be removed'})`
-}
-
 function AuditThumbnail({ file }: { file: File | null }) {
   const { status, src, handleImageError } = useImagePreview(file)
 
   return (
-    <div className="w-28 h-28 rounded-xl border border-border bg-surface-2 shrink-0 overflow-hidden flex items-center justify-center">
+    <div className="w-20 h-20 sm:w-28 sm:h-28 rounded-xl border border-border bg-surface-2 shrink-0 overflow-hidden flex items-center justify-center">
       {status === 'ready' && src ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img
@@ -166,6 +62,7 @@ export default function ImageMetadataPage() {
   const [inspectData, setInspectData] = useState<ImageMetadataInspectData | null>(null)
   const [isInspecting, setIsInspecting] = useState(false)
   const [inspectError, setInspectError] = useState<string | null>(null)
+  const [inspectErrorCode, setInspectErrorCode] = useState<string | null>(null)
 
   const inspectAbortRef = useRef<AbortController | null>(null)
   const job = useFileJob<ScrubImageArgs>(scrubImageSubmitter)
@@ -177,6 +74,7 @@ export default function ImageMetadataPage() {
 
     setIsInspecting(true)
     setInspectError(null)
+    setInspectErrorCode(null)
     setInspectData(null)
 
     try {
@@ -188,9 +86,10 @@ export default function ImageMetadataPage() {
       if (controller.signal.aborted) return
 
       if (!res.ok) {
-        const { message } = await parseJobError(res)
+        const { message, code } = await parseJobError(res)
         if (controller.signal.aborted) return
         setInspectError(message)
+        setInspectErrorCode(code)
         return
       }
 
@@ -200,8 +99,9 @@ export default function ImageMetadataPage() {
     } catch {
       if (controller.signal.aborted) return
       setInspectError(networkErrorMessage())
+      setInspectErrorCode(null)
     } finally {
-      if (!controller.signal.aborted) {
+      if (inspectAbortRef.current === controller) {
         setIsInspecting(false)
       }
     }
@@ -219,34 +119,73 @@ export default function ImageMetadataPage() {
     void runInspect(nextFile)
   }
 
-  const handleReset = () => {
+  const handleReset = useCallback(() => {
     inspectAbortRef.current?.abort()
+    inspectAbortRef.current = null
     setFile(null)
     setInspectData(null)
     setInspectError(null)
+    setInspectErrorCode(null)
     setIsInspecting(false)
     job.reset()
-  }
+  }, [job])
+
+  const handleBatchEscalate = useCallback(() => {
+    inspectAbortRef.current?.abort()
+    inspectAbortRef.current = null
+    setFile(null)
+    setIsInspecting(false)
+    setInspectError(null)
+    setInspectErrorCode(null)
+    setInspectData(null)
+    job.reset()
+  }, [job])
+
+  const handleRetry = useCallback(() => {
+    if (inspectError && file) {
+      void runInspect(file)
+      return
+    }
+    job.reset()
+  }, [file, inspectError, job, runInspect])
 
   const handleSubmit = async () => {
-    if (!file) return
+    if (!file || isInspecting || !inspectData) return
     await job.submit({ file, preserveIccProfile: preserveIcc })
   }
 
+  const effectiveJob = useMemo(() => {
+    if (inspectError && !job.isError) {
+      return {
+        ...job,
+        isError: true,
+        submitError: inspectError,
+        errorCode: inspectErrorCode,
+      }
+    }
+    return job
+  }, [inspectError, inspectErrorCode, job])
+
   const fileMeta = inspectData
     ? `${inspectData.format} · ${inspectData.width} × ${inspectData.height}`
-    : undefined
+    : isInspecting
+      ? 'Inspecting metadata…'
+      : undefined
 
   const hiddenSummary = inspectData ? formatHiddenSummary(inspectData) : null
+  const doneBody = useMemo(
+    () => formatScrubDoneBody(inspectData, preserveIcc),
+    [inspectData, preserveIcc],
+  )
 
   return (
     <ToolShell
       icon={<SlidersHorizontal className="h-5 w-5" />}
       title="Image Metadata"
-      subtitle="Inspect EXIF, GPS, and camera metadata, or permanently scrub hidden photo data before sharing."
+      subtitle="Inspect location, camera details, and hidden photo data, or permanently scrub them before sharing."
       accept={IMAGE_ACCEPT}
       dropzoneText="Drop your image here (JPG, PNG, WEBP, HEIC, HEIF, or AVIF)"
-      dropzoneHint="Inspect EXIF, GPS location, camera details, and hidden segments, or drop multiple images to batch-scrub into a ZIP."
+      dropzoneHint="Check for GPS location, camera details, and hidden text before sharing, or drop multiple images to batch-scrub into a ZIP."
       replaceAccept=".jpg,.jpeg,.png,.webp,.heic,.heif,.avif"
       file={file}
       onFileAccepted={handleFileAccepted}
@@ -259,24 +198,21 @@ export default function ImageMetadataPage() {
         concurrency: LIGHT_BATCH_CONCURRENCY,
         operation: 'scrubbed',
       }}
+      onBatchEscalate={handleBatchEscalate}
       onReset={handleReset}
-      onRetry={job.reset}
-      job={job}
+      onRetry={handleRetry}
+      job={effectiveJob}
       onSubmit={handleSubmit}
       submitLabel="Scrub metadata"
-      submitDisabled={isInspecting}
+      submitDisabled={Boolean(file) && (isInspecting || !inspectData)}
       busyMessage="Scrubbing image metadata..."
       doneTitle="Metadata scrubbed"
-      doneBody={
-        preserveIcc
-          ? 'All EXIF, GPS location, camera, XMP, IPTC, and text metadata has been removed while keeping visual orientation and color profile.'
-          : 'All EXIF, GPS location, camera, XMP, IPTC, text, and color profile metadata has been removed while keeping visual orientation.'
-      }
+      doneBody={doneBody}
       downloadLabel="Download clean image"
       doneCompare={
         <ImageResultCompare beforeFile={file} afterBlob={job.resultBlob} alt="Scrubbed image" />
       }
-      errorTitle="Scrubbing failed"
+      errorTitle={inspectError && !job.isError ? 'Could not inspect image' : 'Scrubbing failed'}
       settings={
         <div className="flex flex-col gap-4">
           <div className="flex flex-col gap-1.5">
@@ -285,8 +221,8 @@ export default function ImageMetadataPage() {
               <h2 className="text-sm font-semibold text-foreground">Permanent scrub</h2>
             </div>
             <p className="text-xs text-muted leading-relaxed">
-              Removes all EXIF, GPS location, camera details, XMP, IPTC, and text chunks while
-              keeping visual orientation.
+              Removes location, camera details, timestamps, and hidden metadata (EXIF, XMP, IPTC,
+              and text chunks) while keeping visual orientation.
             </p>
           </div>
 
@@ -319,25 +255,23 @@ export default function ImageMetadataPage() {
           </span>
         ) : undefined,
         children: (
-          <div className="p-4 flex flex-col gap-5">
+          <div className="flex flex-col gap-4 sm:gap-5 min-w-0">
             {isInspecting ? (
               <div className="py-12 flex flex-col items-center justify-center gap-2 text-xs text-muted">
                 <Loader2 className="h-5 w-5 animate-spin text-accent-text" aria-hidden="true" />
-                <span>Inspecting EXIF, GPS, and hidden image metadata…</span>
-              </div>
-            ) : inspectError ? (
-              <div className="rounded-lg border border-danger/40 bg-danger/10 px-4 py-3 text-xs text-danger">
-                {inspectError}
+                <span>Checking photo for location, camera, and hidden metadata…</span>
               </div>
             ) : inspectData ? (
               <>
-                <div className="flex flex-col sm:flex-row gap-4 items-start">
+                <div className="flex items-start gap-3 sm:gap-4 min-w-0">
                   <AuditThumbnail file={file} />
-                  <div className="flex-1 w-full min-w-0 divide-y divide-border border-y border-border">
-                    <div className="py-2 flex items-center justify-between gap-4 text-xs">
-                      <span className="text-muted shrink-0">GPS coordinates</span>
+                  <div className="flex-1 min-w-0 divide-y divide-border border-y border-border">
+                    <div className="py-1.5 sm:py-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-4 text-xs min-w-0">
+                      <span className="text-[11px] sm:text-xs text-muted shrink-0">
+                        Location (GPS)
+                      </span>
                       <span
-                        className={`font-mono text-right break-words ${
+                        className={`font-mono sm:text-right break-words min-w-0 ${
                           inspectData.has_gps ? 'text-warning' : 'text-foreground'
                         }`}
                       >
@@ -345,17 +279,21 @@ export default function ImageMetadataPage() {
                       </span>
                     </div>
 
-                    <div className="py-2 flex items-center justify-between gap-4 text-xs">
-                      <span className="text-muted shrink-0">Camera &amp; lens</span>
-                      <span className="font-mono text-foreground text-right break-words">
+                    <div className="py-1.5 sm:py-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-4 text-xs min-w-0">
+                      <span className="text-[11px] sm:text-xs text-muted shrink-0">
+                        Camera &amp; lens
+                      </span>
+                      <span className="font-mono text-foreground sm:text-right break-words min-w-0">
                         {formatCameraSummary(inspectData.camera)}
                       </span>
                     </div>
 
-                    <div className="py-2 flex items-center justify-between gap-4 text-xs">
-                      <span className="text-muted shrink-0">Hidden metadata</span>
+                    <div className="py-1.5 sm:py-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-4 text-xs min-w-0">
+                      <span className="text-[11px] sm:text-xs text-muted shrink-0">
+                        Hidden data
+                      </span>
                       <span
-                        className={`font-mono text-right break-words ${
+                        className={`font-mono sm:text-right break-words min-w-0 ${
                           hiddenSummary?.warn ? 'text-warning' : 'text-foreground'
                         }`}
                       >
@@ -363,53 +301,102 @@ export default function ImageMetadataPage() {
                       </span>
                     </div>
 
-                    <div className="py-2 flex items-center justify-between gap-4 text-xs">
-                      <span className="text-muted shrink-0">Color profile</span>
-                      <span className="font-mono text-foreground text-right break-words">
+                    <div className="py-1.5 sm:py-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 sm:gap-4 text-xs min-w-0">
+                      <span className="text-[11px] sm:text-xs text-muted shrink-0">
+                        Color profile
+                      </span>
+                      <span className="font-mono text-foreground sm:text-right break-words min-w-0">
                         {formatColorProfileSummary(inspectData, preserveIcc)}
                       </span>
                     </div>
                   </div>
                 </div>
 
-                <div className="flex flex-col gap-2.5">
-                  <h3 className="text-xs font-medium text-muted">Detected tags</h3>
+                <div className="flex flex-col gap-2.5 min-w-0">
+                  <h3 className="text-xs font-semibold text-foreground">
+                    {inspectData.tags.length > 0
+                      ? `Detected tags (${inspectData.tags.length})`
+                      : 'Detected tags'}
+                  </h3>
                   {inspectData.tags.length === 0 ? (
                     <div className="rounded-lg border border-border bg-surface-2/40 px-3.5 py-4 text-xs text-muted">
-                      No EXIF, GPS, or hidden metadata tags were detected. Scrubbing will still
-                      rewrite a verified metadata-free copy.
+                      No location, camera, or hidden metadata tags were detected. Scrubbing will
+                      still save a fresh, metadata-free copy.
                     </div>
                   ) : (
-                    <div className="border border-border rounded-lg overflow-hidden max-h-[340px] overflow-y-auto">
-                      <table className="w-full text-left border-collapse">
-                        <thead>
-                          <tr className="bg-surface-2 border-b border-border">
-                            <th className="py-2 px-3 text-[11px] font-medium text-muted">Tag</th>
-                            <th className="py-2 px-3 text-[11px] font-medium text-muted">
-                              Original
-                            </th>
-                            <th className="py-2 px-3 text-[11px] font-medium text-muted text-right">
-                              Action
-                            </th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-border">
-                          {inspectData.tags.map((item) => (
-                            <tr key={item.tag}>
-                              <td className="py-2 px-3 font-mono text-xs text-foreground whitespace-nowrap">
-                                {item.tag}
-                              </td>
-                              <td className="py-2 px-3 font-mono text-xs text-muted break-all">
+                    <>
+                      {/* Mobile stacked cards (< sm) */}
+                      <div
+                        className="flex flex-col gap-2 sm:hidden min-w-0"
+                        data-testid="detected-tags-mobile"
+                      >
+                        {inspectData.tags.map((item) => {
+                          const label = formatImageMetadataTagLabel(item.tag)
+                          return (
+                            <div
+                              key={item.tag}
+                              className="rounded-xl border border-border bg-surface-2/40 p-3 min-w-0"
+                            >
+                              <div className="flex items-center justify-between gap-2 mb-1 min-w-0">
+                                <span
+                                  className="text-xs font-medium text-muted break-words min-w-0"
+                                  title={item.tag}
+                                >
+                                  {label}
+                                </span>
+                                <span className="shrink-0 text-[11px] font-medium text-warning border border-warning/30 bg-warning-subtle rounded-lg px-2 py-0.5">
+                                  Will remove
+                                </span>
+                              </div>
+                              <div className="font-mono text-xs text-foreground break-all">
                                 {item.value}
-                              </td>
-                              <td className="py-2 px-3 font-mono text-xs text-accent-text text-right whitespace-nowrap">
-                                (stripped)
-                              </td>
+                              </div>
+                            </div>
+                          )
+                        })}
+                      </div>
+
+                      {/* Desktop scrollable table (sm+) */}
+                      <div
+                        className="hidden sm:block border border-border rounded-lg overflow-x-auto max-h-[340px] overflow-y-auto"
+                        data-testid="detected-tags-table"
+                      >
+                        <table className="w-full text-left border-collapse">
+                          <thead>
+                            <tr className="bg-surface-2 border-b border-border">
+                              <th className="py-2 px-3 text-[11px] font-medium text-muted">Tag</th>
+                              <th className="py-2 px-3 text-[11px] font-medium text-muted">
+                                Original
+                              </th>
+                              <th className="py-2 px-3 text-[11px] font-medium text-muted text-right">
+                                Action
+                              </th>
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
+                          </thead>
+                          <tbody className="divide-y divide-border">
+                            {inspectData.tags.map((item) => {
+                              const label = formatImageMetadataTagLabel(item.tag)
+                              return (
+                                <tr key={item.tag}>
+                                  <td
+                                    className="py-2 px-3 text-xs font-medium text-foreground whitespace-nowrap"
+                                    title={item.tag}
+                                  >
+                                    {label}
+                                  </td>
+                                  <td className="py-2 px-3 font-mono text-xs text-muted break-all">
+                                    {item.value}
+                                  </td>
+                                  <td className="py-2 px-3 text-xs font-medium text-warning text-right whitespace-nowrap">
+                                    Will remove
+                                  </td>
+                                </tr>
+                              )
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
                   )}
                 </div>
               </>

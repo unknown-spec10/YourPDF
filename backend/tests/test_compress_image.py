@@ -104,6 +104,7 @@ def test_compress_image_target_already_met_returns_original(client):
     assert response.status_code == 200
     assert response.content == original
     assert response.headers["x-job-code"] == TARGET_ALREADY_MET
+    assert response.headers["x-metadata-stripped"] == "false"
     assert response.headers["x-target-bytes"] == str(50 * 1024)
     assert response.headers["x-target-reached"] == "true"
     assert response.headers["x-original-bytes"] == str(len(original))

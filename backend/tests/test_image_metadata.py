@@ -15,7 +15,12 @@ from PIL.TiffImagePlugin import IFDRational
 
 from app.errors import InvalidRequest
 from app.image_formats import register_image_formats
-from app.notices import IMAGE_ALREADY_OPTIMIZED, TARGET_ALREADY_MET
+from app.notices import (
+    IMAGE_ALREADY_OPTIMIZED,
+    IMAGE_METADATA_STRIPPED_ONLY,
+    TARGET_ALREADY_MET,
+    TARGET_MET_METADATA_STRIPPED,
+)
 from app.tasks.image_metadata import (
     _METADATA_INFO_KEYS,
     clean_image_info,
@@ -283,7 +288,8 @@ def test_compress_small_image_meeting_target_kb_still_strips_metadata(client):
         data={"target_kb": "50", "strip_metadata": "true"},
     )
     assert res.status_code == 200, res.text
-    assert res.headers.get("x-job-code") == TARGET_ALREADY_MET
+    assert res.headers.get("x-job-code") == TARGET_MET_METADATA_STRIPPED
+    assert "strip metadata" in res.headers.get("x-job-notice", "").lower()
     assert res.headers.get("x-metadata-stripped") == "true"
 
     re_inspect = client.post(
@@ -301,7 +307,7 @@ def test_compress_small_image_meeting_target_kb_still_strips_metadata(client):
 def test_compress_unoptimized_image_with_metadata_strips_instead_of_passthrough(client):
     """When compression does not reduce size, strip_metadata=true must not return unstripped raw bytes."""
     # High-entropy JPEG saved at quality=20 grows significantly at quality=100 even after EXIF
-    # removal, triggering the IMAGE_ALREADY_OPTIMIZED branch.
+    # removal, triggering the IMAGE_METADATA_STRIPPED_ONLY branch.
     img = Image.effect_noise((200, 200), 40).convert("RGB")
     buf = io.BytesIO()
     img.save(buf, "JPEG", quality=20, exif=_build_rich_exif())
@@ -313,7 +319,8 @@ def test_compress_unoptimized_image_with_metadata_strips_instead_of_passthrough(
         data={"quality": "100", "strip_metadata": "true"},
     )
     assert res.status_code == 200, res.text
-    assert res.headers.get("x-job-code") == IMAGE_ALREADY_OPTIMIZED
+    assert res.headers.get("x-job-code") == IMAGE_METADATA_STRIPPED_ONLY
+    assert "strip metadata" in res.headers.get("x-job-notice", "").lower()
     assert res.headers.get("x-metadata-stripped") == "true"
 
     re_inspect = client.post(
@@ -323,6 +330,45 @@ def test_compress_unoptimized_image_with_metadata_strips_instead_of_passthrough(
     assert re_inspect.status_code == 200
     assert re_inspect.json()["has_metadata"] is False
     assert re_inspect.json()["has_gps"] is False
+
+
+def test_compress_under_target_without_metadata_passthrough_reports_not_stripped(client):
+    """When strip_metadata=true but the under-target image has no metadata, raw passthrough returns TARGET_ALREADY_MET and X-Metadata-Stripped: false."""
+    img = Image.new("RGB", (64, 64), (40, 120, 200))
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=75)
+    raw = buf.getvalue()
+    assert len(raw) < 50 * 1024
+
+    res = client.post(
+        "/api/v1/image/compress",
+        files={"file": ("clean.jpg", raw, "image/jpeg")},
+        data={"target_kb": "50", "strip_metadata": "true"},
+    )
+    assert res.status_code == 200, res.text
+    assert res.content == raw
+    assert res.headers.get("x-job-code") == TARGET_ALREADY_MET
+    assert res.headers.get("x-metadata-stripped") == "false"
+    assert res.headers.get("x-metadata-present") == "false"
+
+
+def test_compress_already_optimized_without_metadata_passthrough_reports_not_stripped(client):
+    """When strip_metadata=true but an already-optimized image has no metadata, raw passthrough returns IMAGE_ALREADY_OPTIMIZED and X-Metadata-Stripped: false."""
+    img = Image.effect_noise((200, 200), 40).convert("RGB")
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=20)
+    raw = buf.getvalue()
+
+    res = client.post(
+        "/api/v1/image/compress",
+        files={"file": ("clean_small.jpg", raw, "image/jpeg")},
+        data={"quality": "100", "strip_metadata": "true"},
+    )
+    assert res.status_code == 200, res.text
+    assert res.content == raw
+    assert res.headers.get("x-job-code") == IMAGE_ALREADY_OPTIMIZED
+    assert res.headers.get("x-metadata-stripped") == "false"
+    assert res.headers.get("x-metadata-present") == "false"
 
 
 def test_compress_preserve_metadata_when_strip_disabled(client):
@@ -336,6 +382,7 @@ def test_compress_preserve_metadata_when_strip_disabled(client):
     )
     assert res.status_code == 200, res.text
     assert res.headers.get("x-metadata-stripped") == "false"
+    assert res.headers.get("x-metadata-present") == "true"
 
     re_inspect = client.post(
         "/api/v1/image/metadata/inspect",
@@ -345,6 +392,38 @@ def test_compress_preserve_metadata_when_strip_disabled(client):
     meta = re_inspect.json()
     assert meta["has_exif"] is True
     assert meta["camera"]["make"] == "Apple"
+
+
+def test_compress_metadata_free_success_reports_not_stripped(client):
+    img = Image.effect_noise((300, 300), 40).convert("RGB")
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=95)
+    raw = buf.getvalue()
+
+    res = client.post(
+        "/api/v1/image/compress",
+        files={"file": ("plain.jpg", raw, "image/jpeg")},
+        data={"quality": "30", "strip_metadata": "true"},
+    )
+    assert res.status_code == 200, res.text
+    assert len(res.content) < len(raw)
+    assert res.headers.get("x-metadata-stripped") == "false"
+    assert res.headers.get("x-metadata-present") == "false"
+
+
+def test_convert_metadata_free_reports_not_stripped(client):
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 64), (20, 40, 60)).save(buf, "PNG")
+    raw = buf.getvalue()
+
+    res = client.post(
+        "/api/v1/image/convert",
+        files={"file": ("plain.png", raw, "image/png")},
+        data={"target_format": "webp", "strip_metadata": "true"},
+    )
+    assert res.status_code == 200, res.text
+    assert res.headers.get("x-metadata-stripped") == "false"
+    assert res.headers.get("x-metadata-present") == "false"
 
 
 def test_convert_strip_metadata_and_preserve_metadata(client):
@@ -358,6 +437,7 @@ def test_convert_strip_metadata_and_preserve_metadata(client):
     )
     assert stripped.status_code == 200, stripped.text
     assert stripped.headers.get("x-metadata-stripped") == "true"
+    assert stripped.headers.get("x-metadata-present") == "true"
 
     re_inspect_stripped = client.post(
         "/api/v1/image/metadata/inspect",
@@ -374,6 +454,7 @@ def test_convert_strip_metadata_and_preserve_metadata(client):
     )
     assert preserved.status_code == 200, preserved.text
     assert preserved.headers.get("x-metadata-stripped") == "false"
+    assert preserved.headers.get("x-metadata-present") == "true"
 
     re_inspect_preserved = client.post(
         "/api/v1/image/metadata/inspect",

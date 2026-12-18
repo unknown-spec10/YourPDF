@@ -32,18 +32,23 @@ function dropFiles(files: File[]) {
   fireEvent.drop(dropzone, { dataTransfer: { files, types: ['Files'] } })
 }
 
-function makeResponse(contentType: string, filename: string, byteLength: number) {
+function makeResponse(
+  contentType: string,
+  filename: string,
+  byteLength: number,
+  extraHeaders: Record<string, string> = {},
+) {
   const bytes = new Uint8Array(byteLength)
+  const headerMap: Record<string, string> = {
+    'content-type': contentType,
+    'content-disposition': `attachment; filename="${filename}"`,
+    ...extraHeaders,
+  }
   return {
     ok: true,
     status: 200,
     headers: {
-      get: (name: string) => {
-        const lower = name.toLowerCase()
-        if (lower === 'content-type') return contentType
-        if (lower === 'content-disposition') return `attachment; filename="${filename}"`
-        return null
-      },
+      get: (name: string) => headerMap[name.toLowerCase()] ?? null,
     },
     json: async () => ({}),
     blob: async () => new Blob([bytes], { type: contentType }),
@@ -320,5 +325,49 @@ describe('ConvertImagePage validation, preview fallback, and completion copy', (
       quality: '75',
       backgroundColor: '#E5E5E5',
     })
+  })
+
+  it('renders MetadataStripBadge for raster conversions and hides it for SVG input or output', async () => {
+    mocks.submitJob.mockResolvedValueOnce(
+      makeResponse('image/png', 'converted_photo.png', 500, { 'x-metadata-stripped': 'true' }),
+    )
+    const rasterStripped = render(<ConvertImagePage />)
+    dropFiles([new File(['img'], 'photo.jpg', { type: 'image/jpeg' })])
+    fireEvent.click(await screen.findByRole('button', { name: 'Convert to PNG' }))
+    await waitFor(() => expect(screen.getByText('Conversion complete')).toBeInTheDocument())
+    expect(screen.getByText('Metadata stripped')).toBeInTheDocument()
+    rasterStripped.unmount()
+
+    mocks.submitJob.mockResolvedValueOnce(
+      makeResponse('image/png', 'converted_photo.png', 500, { 'x-metadata-stripped': 'false' }),
+    )
+    const rasterPreserved = render(<ConvertImagePage />)
+    dropFiles([new File(['img'], 'photo.jpg', { type: 'image/jpeg' })])
+    fireEvent.click(await screen.findByRole('button', { name: 'Convert to PNG' }))
+    await waitFor(() => expect(screen.getByText('Conversion complete')).toBeInTheDocument())
+    expect(screen.getByText('Metadata preserved')).toBeInTheDocument()
+    rasterPreserved.unmount()
+
+    mocks.submitJob.mockResolvedValueOnce(
+      makeResponse('image/png', 'converted_logo.png', 500, { 'x-metadata-stripped': 'false' }),
+    )
+    const svgInput = render(<ConvertImagePage />)
+    dropFiles([new File(['<svg/>'], 'logo.svg', { type: 'image/svg+xml' })])
+    fireEvent.click(await screen.findByRole('button', { name: 'Convert to PNG' }))
+    await waitFor(() => expect(screen.getByText('Conversion complete')).toBeInTheDocument())
+    expect(screen.queryByText('Metadata stripped')).toBeNull()
+    expect(screen.queryByText('Metadata preserved')).toBeNull()
+    svgInput.unmount()
+
+    mocks.submitJob.mockResolvedValueOnce(
+      makeResponse('image/svg+xml', 'converted_photo.svg', 500, { 'x-metadata-stripped': 'false' }),
+    )
+    render(<ConvertImagePage />)
+    dropFiles([new File(['img'], 'photo.jpg', { type: 'image/jpeg' })])
+    fireEvent.click(await screen.findByRole('button', { name: /^SVG/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Convert to SVG' }))
+    await waitFor(() => expect(screen.getByText('Conversion complete')).toBeInTheDocument())
+    expect(screen.queryByText('Metadata stripped')).toBeNull()
+    expect(screen.queryByText('Metadata preserved')).toBeNull()
   })
 })

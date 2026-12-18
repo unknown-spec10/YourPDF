@@ -26,7 +26,9 @@ from app.limits import (
 from app.notices import (
     IMAGE_ALREADY_OPTIMIZED,
     IMAGE_ALREADY_SMALLER,
+    IMAGE_METADATA_STRIPPED_ONLY,
     TARGET_ALREADY_MET,
+    TARGET_MET_METADATA_STRIPPED,
     TARGET_NOT_REACHED,
 )
 from app.tasks.artifacts import ArtifactResultMixin
@@ -471,6 +473,8 @@ class ImageCompressResult(ArtifactResultMixin):
     output_size: int
     notice_code: str | None = None
     already_optimized: bool = False
+    metadata_stripped: bool = False
+    metadata_present: bool = False
     target_bytes: int | None = None
     target_reached: bool | None = None
     artifact: FileArtifact | None = None
@@ -484,6 +488,8 @@ class ImageCompressResult(ArtifactResultMixin):
         output_size: int,
         notice_code: str | None = None,
         already_optimized: bool = False,
+        metadata_stripped: bool = False,
+        metadata_present: bool = False,
         target_bytes: int | None = None,
         target_reached: bool | None = None,
         artifact: FileArtifact | None = None,
@@ -494,6 +500,8 @@ class ImageCompressResult(ArtifactResultMixin):
         object.__setattr__(self, "output_size", output_size)
         object.__setattr__(self, "notice_code", notice_code)
         object.__setattr__(self, "already_optimized", already_optimized)
+        object.__setattr__(self, "metadata_stripped", metadata_stripped)
+        object.__setattr__(self, "metadata_present", metadata_present)
         object.__setattr__(self, "target_bytes", target_bytes)
         object.__setattr__(self, "target_reached", target_reached)
         object.__setattr__(self, "artifact", artifact)
@@ -571,6 +579,8 @@ def compress_image_task(
                             output_size=original_size,
                             notice_code=TARGET_ALREADY_MET,
                             already_optimized=True,
+                            metadata_stripped=False,
+                            metadata_present=has_meta,
                             target_bytes=target_bytes,
                             target_reached=True,
                         )
@@ -592,8 +602,10 @@ def compress_image_task(
                             download_name=download_name,
                             original_size=original_size,
                             output_size=clean_size,
-                            notice_code=TARGET_ALREADY_MET,
+                            notice_code=TARGET_MET_METADATA_STRIPPED,
                             already_optimized=True,
+                            metadata_stripped=True,
+                            metadata_present=has_meta,
                             target_bytes=target_bytes,
                             target_reached=True,
                         )
@@ -833,6 +845,8 @@ def compress_image_task(
                         download_name=download_name,
                         original_size=original_size,
                         output_size=len(best_meeting),
+                        metadata_stripped=bool(strip_metadata and had_metadata),
+                        metadata_present=had_metadata,
                         target_bytes=target_bytes,
                         target_reached=True,
                     )
@@ -850,6 +864,8 @@ def compress_image_task(
                         original_size=original_size,
                         output_size=len(smallest),
                         notice_code=TARGET_NOT_REACHED,
+                        metadata_stripped=bool(strip_metadata and had_metadata),
+                        metadata_present=had_metadata,
                         target_bytes=target_bytes,
                         target_reached=False,
                     )
@@ -938,9 +954,11 @@ def compress_image_task(
                 with open(output_path, "wb") as out_file:
                     out_file.write(smallest_clean_bytes)
                 output_size_val = len(smallest_clean_bytes)
+                was_metadata_stripped = True
             else:
                 os.replace(file_path, output_path)
                 output_size_val = original_size
+                was_metadata_stripped = False
             keep_output = True
             return ImageCompressResult(
                 artifact=FileArtifact(
@@ -953,6 +971,8 @@ def compress_image_task(
                 output_size=output_size_val,
                 notice_code=TARGET_NOT_REACHED,
                 already_optimized=True,
+                metadata_stripped=was_metadata_stripped,
+                metadata_present=had_metadata,
                 target_bytes=target_bytes,
                 target_reached=False,
             )
@@ -975,8 +995,10 @@ def compress_image_task(
                     download_name=download_name,
                     original_size=original_size,
                     output_size=compressed_size,
-                    notice_code=IMAGE_ALREADY_OPTIMIZED,
+                    notice_code=IMAGE_METADATA_STRIPPED_ONLY,
                     already_optimized=True,
+                    metadata_stripped=True,
+                    metadata_present=had_metadata,
                 )
             logger.info(
                 "Image compression made no size improvement (%s -> %s bytes); returning original.",
@@ -996,6 +1018,8 @@ def compress_image_task(
                 output_size=original_size,
                 notice_code=IMAGE_ALREADY_OPTIMIZED,
                 already_optimized=True,
+                metadata_stripped=False,
+                metadata_present=had_metadata,
             )
 
         keep_output = True
@@ -1008,6 +1032,8 @@ def compress_image_task(
             download_name=download_name,
             original_size=original_size,
             output_size=compressed_size,
+            metadata_stripped=bool(strip_metadata and had_metadata),
+            metadata_present=had_metadata,
         )
     except Exception as e:
         logger.error(f"Image compression failed: {e}")
@@ -1373,7 +1399,8 @@ def convert_image_task(
     # SVG conversion paths never apply the raster EXIF-stripping step: SVG->SVG is a byte
     # passthrough (metadata preserved), while SVG rasterisation and PNG-in-SVG wrapping do
     # not carry EXIF metadata at all, so do not claim it was stripped.
-    metadata_stripped = bool(strip_metadata) and input_ext != ".svg" and target_format != "svg"
+    metadata_present = False
+    metadata_stripped = False
 
     output_filename = f"converted_{uuid.uuid4()}{out_ext}"
     output_path = os.path.join(output_dir, output_filename)
@@ -1472,6 +1499,8 @@ def convert_image_task(
             else:
                 with Image.open(file_path) as img:
                     _select_primary_frame(img, input_ext)
+                    metadata_present = image_has_metadata(img)
+                    metadata_stripped = bool(strip_metadata) and metadata_present
                     icc_profile = (img.info or {}).get("icc_profile")
                     preserved_exif = None if strip_metadata else extract_preserved_exif_bytes(img)
                     img = _apply_exif_orientation(img, ext=input_ext)
@@ -1507,7 +1536,10 @@ def convert_image_task(
             path=output_path,
             download_name=download_name,
             cleanup_paths=(output_path,),
-            metadata={"metadata_stripped": metadata_stripped},
+            metadata={
+                "metadata_stripped": metadata_stripped,
+                "metadata_present": metadata_present,
+            },
         )
     except Exception as e:
         logger.error(f"Image conversion failed: {e}")

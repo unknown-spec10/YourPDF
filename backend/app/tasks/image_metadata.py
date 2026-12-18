@@ -5,11 +5,13 @@ from __future__ import annotations
 import io
 import logging
 import os
+import struct
 import uuid
+import zlib
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
-from PIL import ExifTags, Image, ImageCms, ImageOps, IptcImagePlugin
+from PIL import ExifTags, Image, ImageCms, ImageOps, IptcImagePlugin, PngImagePlugin
 
 from app.errors import DomainError, InvalidRequest
 from app.image_formats import register_image_formats
@@ -44,6 +46,8 @@ _EXIF_IFD_TAG = ExifTags.IFD.Exif
 _GPS_IFD_TAG = ExifTags.IFD.GPSInfo
 _XMP_APP1_PREFIX = b"http://ns.adobe.com/xap/1.0/\x00"
 _PHOTOSHOP_APP13_PREFIX = b"Photoshop 3.0\x00"
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_PNG_MAX_CHUNK_LENGTH = 0x7FFFFFFF
 _MAX_TAG_VALUE_LEN = 240
 
 _DECODE_ERROR_TYPES = (
@@ -158,7 +162,192 @@ def _format_exposure_time(value: Any) -> str:
     return f"{sec:.2f}".rstrip("0").rstrip(".") + " s"
 
 
-def _detect_xmp(img: Image.Image) -> bool:
+@dataclass(frozen=True)
+class _PngMetadataScan:
+    text: dict[str, str]
+    has_xmp: bool
+    exif: bytes | None
+
+
+def _safe_png_zlib_decompress(data: bytes, max_length: int) -> bytes:
+    """Decompress a PNG zTXt/iTXt payload with a hard cap matching Pillow's MAX_TEXT_CHUNK."""
+    if max_length <= 0:
+        raise Image.DecompressionBombError(
+            "Decompressed PNG text chunk exceeds PngImagePlugin.MAX_TEXT_CHUNK"
+        )
+    if not data:
+        return b""
+    dobj = zlib.decompressobj()
+    plaintext = dobj.decompress(data, max_length)
+    if dobj.unconsumed_tail:
+        raise Image.DecompressionBombError(
+            "Decompressed PNG text chunk exceeds PngImagePlugin.MAX_TEXT_CHUNK"
+        )
+    return plaintext
+
+
+def _scan_png_chunks(fp: Any) -> _PngMetadataScan:
+    """Scan PNG chunks directly from ``fp`` without decompressing IDAT pixel data.
+
+    Seeks past IDAT and other non-metadata payloads in O(1) while parsing pre- and post-IDAT
+    ``tEXt``, ``zTXt``, ``iTXt``, and ``eXIf`` chunks under Pillow's ``MAX_TEXT_CHUNK`` and
+    ``MAX_TEXT_MEMORY`` limits.
+    """
+    orig_pos = fp.tell()
+    try:
+        fp.seek(0, os.SEEK_END)
+        file_size = fp.tell()
+        fp.seek(0)
+
+        sig = fp.read(len(_PNG_SIGNATURE))
+        if sig != _PNG_SIGNATURE:
+            raise SyntaxError("Invalid PNG signature")
+
+        max_text_chunk = PngImagePlugin.MAX_TEXT_CHUNK
+        max_text_memory = PngImagePlugin.MAX_TEXT_MEMORY
+        text_memory = 0
+        text: dict[str, str] = {}
+        has_xmp = False
+        exif_bytes: bytes | None = None
+
+        while True:
+            header = fp.read(8)
+            if len(header) == 0:
+                raise EOFError("Truncated PNG stream before IEND")
+            if len(header) < 8:
+                raise EOFError("Truncated PNG chunk header")
+
+            length, chunk_type = struct.unpack(">I4s", header)
+            pos = fp.tell()
+            if length > _PNG_MAX_CHUNK_LENGTH or pos + length + 4 > file_size:
+                raise EOFError("Truncated PNG chunk payload")
+
+            if chunk_type == b"IEND":
+                break
+
+            if chunk_type in (b"tEXt", b"zTXt", b"iTXt", b"eXIf"):
+                if length > max_text_memory:
+                    raise Image.DecompressionBombError(
+                        f"PNG {chunk_type.decode('ascii', errors='replace')} chunk exceeds "
+                        "PngImagePlugin.MAX_TEXT_MEMORY"
+                    )
+                payload = fp.read(length)
+                crc = fp.read(4)
+                if len(payload) != length or len(crc) != 4:
+                    raise EOFError("Truncated PNG chunk")
+
+                if chunk_type == b"tEXt":
+                    try:
+                        k, v = payload.split(b"\x00", 1)
+                    except ValueError:
+                        k, v = payload, b""
+                    if k:
+                        k_str = k.decode("latin-1", "strict")
+                        v_str = v.decode("latin-1", "replace")
+                        text_memory += len(v_str)
+                        if text_memory > max_text_memory:
+                            raise Image.DecompressionBombError(
+                                f"Too much memory used in PNG text chunks: "
+                                f"{text_memory}>{max_text_memory}"
+                            )
+                        text[k_str] = v_str
+                        if k == b"XML:com.adobe.xmp":
+                            has_xmp = True
+                elif chunk_type == b"zTXt":
+                    try:
+                        k, v = payload.split(b"\x00", 1)
+                    except ValueError:
+                        k, v = payload, b""
+                    comp_method = v[0] if v else 0
+                    if comp_method != 0:
+                        raise SyntaxError(f"Unknown compression method {comp_method} in zTXt chunk")
+                    try:
+                        decompressed = _safe_png_zlib_decompress(v[1:], max_text_chunk)
+                    except zlib.error:
+                        decompressed = b""
+                    if k:
+                        k_str = k.decode("latin-1", "strict")
+                        v_str = decompressed.decode("latin-1", "replace")
+                        text_memory += len(v_str)
+                        if text_memory > max_text_memory:
+                            raise Image.DecompressionBombError(
+                                f"Too much memory used in PNG text chunks: "
+                                f"{text_memory}>{max_text_memory}"
+                            )
+                        text[k_str] = v_str
+                        if k == b"XML:com.adobe.xmp":
+                            has_xmp = True
+                elif chunk_type == b"iTXt":
+                    if b"\x00" in payload:
+                        k, rest = payload.split(b"\x00", 1)
+                        if len(rest) >= 2:
+                            cf, cm, rest = rest[0], rest[1], rest[2:]
+                            parts = rest.split(b"\x00", 2)
+                            if len(parts) == 3:
+                                lang, tk, v = parts
+                                decompressed_ok = True
+                                if cf != 0:
+                                    if cm == 0:
+                                        try:
+                                            v = _safe_png_zlib_decompress(v, max_text_chunk)
+                                        except zlib.error:
+                                            decompressed_ok = False
+                                    else:
+                                        decompressed_ok = False
+                                if decompressed_ok:
+                                    if k == b"XML:com.adobe.xmp":
+                                        has_xmp = True
+                                    try:
+                                        k_str = k.decode("latin-1", "strict")
+                                        lang.decode("utf-8", "strict")
+                                        tk.decode("utf-8", "strict")
+                                        v_str = v.decode("utf-8", "strict")
+                                    except UnicodeError:
+                                        pass
+                                    else:
+                                        text_memory += len(v_str)
+                                        if text_memory > max_text_memory:
+                                            raise Image.DecompressionBombError(
+                                                f"Too much memory used in PNG text chunks: "
+                                                f"{text_memory}>{max_text_memory}"
+                                            )
+                                        text[k_str] = v_str
+                else:  # b"eXIf"
+                    exif_bytes = b"Exif\x00\x00" + payload
+            else:
+                fp.seek(length + 4, os.SEEK_CUR)
+
+        return _PngMetadataScan(text=text, has_xmp=has_xmp, exif=exif_bytes)
+    finally:
+        fp.seek(orig_pos)
+
+
+def _scan_png_metadata(img: Image.Image) -> _PngMetadataScan:
+    """Return PNG chunk metadata without calling ``img.load()``."""
+    if (img.format or "").upper() != "PNG":
+        return _PngMetadataScan(text={}, has_xmp=False, exif=None)
+
+    fp = getattr(img, "fp", None)
+    if fp is not None and not getattr(fp, "closed", False):
+        return _scan_png_chunks(fp)
+
+    # Fallback when the underlying stream is unavailable/closed (never triggers img.load()).
+    raw_text = getattr(img, "_text", None)
+    text: dict[str, str] = {}
+    if isinstance(raw_text, dict):
+        for k, v in raw_text.items():
+            text[str(k)] = str(v)
+    info = img.info or {}
+    has_xmp = bool(info.get("xmp") or info.get("XML:com.adobe.xmp") or "XML:com.adobe.xmp" in text)
+    exif_raw = info.get("exif")
+    return _PngMetadataScan(
+        text=text,
+        has_xmp=has_xmp,
+        exif=exif_raw if isinstance(exif_raw, bytes) else None,
+    )
+
+
+def _detect_xmp(img: Image.Image, *, png_scan: _PngMetadataScan | None = None) -> bool:
     info = img.info or {}
     if info.get("xmp") or info.get("XML:com.adobe.xmp"):
         return True
@@ -172,9 +361,10 @@ def _detect_xmp(img: Image.Image) -> bool:
         if marker == "APP1" and isinstance(payload, (bytes, bytearray)):
             if payload.startswith(_XMP_APP1_PREFIX) or b"<x:xmpmeta" in payload:
                 return True
-    png_text = getattr(img, "text", None)
-    if isinstance(png_text, dict) and "XML:com.adobe.xmp" in png_text:
-        return True
+    if (img.format or "").upper() == "PNG":
+        scan = png_scan if png_scan is not None else _scan_png_metadata(img)
+        if scan.has_xmp:
+            return True
     return False
 
 
@@ -195,12 +385,14 @@ def _detect_iptc(img: Image.Image) -> bool:
     return False
 
 
-def _extract_png_text(img: Image.Image) -> dict[str, str]:
-    png_text = getattr(img, "text", None)
-    if not isinstance(png_text, dict):
+def _extract_png_text(
+    img: Image.Image, *, png_scan: _PngMetadataScan | None = None
+) -> dict[str, str]:
+    if (img.format or "").upper() != "PNG":
         return {}
+    scan = png_scan if png_scan is not None else _scan_png_metadata(img)
     result: dict[str, str] = {}
-    for key, val in png_text.items():
+    for key, val in scan.text.items():
         if key == "XML:com.adobe.xmp":
             continue
         cleaned_key = _clean_text(key)
@@ -229,6 +421,9 @@ def _extract_icc_profile_name(icc_bytes: bytes | None) -> str:
 
 def image_has_metadata(img: Image.Image) -> bool:
     """Return True if ``img`` carries EXIF, GPS, XMP, IPTC, PNG text, or comment metadata."""
+    png_scan = _scan_png_metadata(img) if (img.format or "").upper() == "PNG" else None
+    if png_scan is not None and png_scan.exif:
+        return True
     try:
         exif = img.getexif()
         if len(exif) > 0:
@@ -238,9 +433,9 @@ def image_has_metadata(img: Image.Image) -> bool:
     except Exception:
         if (img.info or {}).get("exif"):
             return True
-    if _detect_xmp(img) or _detect_iptc(img):
+    if _detect_xmp(img, png_scan=png_scan) or _detect_iptc(img):
         return True
-    if _extract_png_text(img) or _extract_comment(img):
+    if _extract_png_text(img, png_scan=png_scan) or _extract_comment(img):
         return True
     return False
 
@@ -253,10 +448,9 @@ def _strip_metadata_info_in_place(img: Image.Image) -> None:
 
 
 def clean_image_info(img: Image.Image) -> Image.Image:
-    """Return a shallow pixel copy with all metadata entries removed from ``img.info``."""
-    cleaned = img.copy()
-    _strip_metadata_info_in_place(cleaned)
-    return cleaned
+    """Remove all metadata entries from ``img.info`` in place without copying pixels."""
+    _strip_metadata_info_in_place(img)
+    return img
 
 
 def extract_preserved_exif_bytes(img: Image.Image) -> bytes | None:
@@ -359,9 +553,21 @@ def inspect_image_metadata_task(file_path: str) -> ImageMetadataInspectResult:
     file_size = os.path.getsize(resolved)
 
     try:
-        with Image.open(resolved) as img:
+        try:
+            opened_img = Image.open(resolved)
+        except ValueError as exc:
+            raise Image.DecompressionBombError(str(exc)) from exc
+
+        with opened_img as img:
             _select_primary_frame(img, ext)
-            img.load()
+
+            png_scan = _scan_png_metadata(img) if (img.format or "").upper() == "PNG" else None
+            if png_scan is not None:
+                if png_scan.exif:
+                    img.info["exif"] = png_scan.exif
+                xmp_text = png_scan.text.get("XML:com.adobe.xmp")
+                if xmp_text and "XML:com.adobe.xmp" not in img.info:
+                    img.info["XML:com.adobe.xmp"] = xmp_text
 
             fmt_label = _display_format_label(img, ext)
             width, height = img.size
@@ -433,9 +639,9 @@ def inspect_image_metadata_task(file_path: str) -> ImageMetadataInspectResult:
             artist = _clean_text(base_named.get("Artist"))
             copyright_text = _clean_text(base_named.get("Copyright"))
 
-            has_xmp = _detect_xmp(img)
+            has_xmp = _detect_xmp(img, png_scan=png_scan)
             has_iptc = _detect_iptc(img)
-            png_text = _extract_png_text(img)
+            png_text = _extract_png_text(img, png_scan=png_scan)
             comment = _extract_comment(img)
 
             icc_bytes = (img.info or {}).get("icc_profile")
@@ -618,7 +824,7 @@ def _save_clean_image(
         out = cleaned
         if out.mode not in ("RGB", "RGBA", "L"):
             out = out.convert("RGBA" if _has_alpha(out) else "RGB")
-        kwargs = {"quality": 95, "exif": None, "xmp": None}
+        kwargs = {"quality": 95, "exif": None, "xmp": None, "save_all": False}
         if icc_profile:
             kwargs["icc_profile"] = icc_profile
         out.save(output_path, "HEIF", **kwargs)
@@ -626,7 +832,7 @@ def _save_clean_image(
         out = cleaned
         if out.mode not in ("RGB", "RGBA"):
             out = out.convert("RGBA" if _has_alpha(out) else "RGB")
-        kwargs = {"quality": 95}
+        kwargs = {"quality": 95, "save_all": False}
         if icc_profile:
             kwargs["icc_profile"] = icc_profile
         out.save(output_path, "AVIF", **kwargs)

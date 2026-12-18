@@ -4,13 +4,22 @@ from __future__ import annotations
 
 import io
 import struct
+import zlib
+from unittest.mock import patch
 
 import pytest
-from PIL import ExifTags, Image, ImageCms, PngImagePlugin
+from PIL import ExifTags, Image, ImageCms, ImageFile, PngImagePlugin
 from PIL.TiffImagePlugin import IFDRational
 
+from app.errors import InvalidRequest
 from app.image_formats import register_image_formats
 from app.notices import IMAGE_ALREADY_OPTIMIZED, TARGET_ALREADY_MET
+from app.tasks.image_metadata import (
+    _METADATA_INFO_KEYS,
+    clean_image_info,
+    image_has_metadata,
+    inspect_image_metadata_task,
+)
 
 register_image_formats()
 
@@ -503,3 +512,263 @@ def test_metadata_endpoints_reject_invalid_uploads(client):
         files={"file": ("broken.jpg", b"\xff\xd8not-a-real-jpeg", "image/jpeg")},
     )
     assert corrupt.status_code == 400
+
+
+def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
+    crc = zlib.crc32(chunk_type + data) & 0xFFFFFFFF
+    return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", crc)
+
+
+def _inject_png_chunks(
+    png_bytes: bytes,
+    *,
+    before_idat: list[tuple[bytes, bytes]] | None = None,
+    after_idat: list[tuple[bytes, bytes]] | None = None,
+) -> bytes:
+    """Insert custom PNG chunks before the first IDAT and/or right before IEND."""
+    assert png_bytes[:8] == b"\x89PNG\r\n\x1a\n"
+    out = bytearray(png_bytes[:8])
+    pos = 8
+    inserted_before = False
+    while pos < len(png_bytes):
+        length = struct.unpack(">I", png_bytes[pos : pos + 4])[0]
+        ctype = png_bytes[pos + 4 : pos + 8]
+        chunk_end = pos + 12 + length
+        if ctype == b"IDAT" and not inserted_before and before_idat:
+            for bt, bd in before_idat:
+                out.extend(_png_chunk(bt, bd))
+            inserted_before = True
+        if ctype == b"IEND" and after_idat:
+            for at, ad in after_idat:
+                out.extend(_png_chunk(at, ad))
+        out.extend(png_bytes[pos:chunk_end])
+        pos = chunk_end
+    return bytes(out)
+
+
+def _minimal_png_bytes() -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (32, 24), (40, 90, 140)).save(buf, "PNG")
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("fmt", ["JPEG", "PNG", "WEBP", "HEIC", "AVIF"])
+def test_inspect_never_calls_image_load(tmp_path, fmt):
+    """Metadata inspection must read only headers/chunks and never decode pixel buffers."""
+    raw, filename, _mime = _make_image_with_metadata(
+        fmt, include_icc=True, include_xmp_iptc=(fmt == "JPEG")
+    )
+    path = tmp_path / filename
+    path.write_bytes(raw)
+
+    with (
+        patch.object(Image.Image, "load", side_effect=AssertionError("Image.load() called")),
+        patch.object(
+            ImageFile.ImageFile, "load", side_effect=AssertionError("ImageFile.load() called")
+        ),
+        patch.object(
+            PngImagePlugin.PngImageFile,
+            "load",
+            side_effect=AssertionError("PngImageFile.load() called"),
+        ),
+    ):
+        result = inspect_image_metadata_task(str(path))
+
+    assert result.has_metadata is True
+    assert result.has_exif is True
+    assert result.has_gps is True
+    assert result.camera["make"] == "Apple"
+    assert result.has_icc_profile is True
+
+
+def test_inspect_png_detects_pre_and_post_idat_text_xmp_and_trailing_exif_without_load(tmp_path):
+    """PNG chunk scanner detects pre-IDAT and post-IDAT tEXt/zTXt/iTXt/XMP and trailing eXIf."""
+    base_png = _minimal_png_bytes()
+    exif_raw = _build_rich_exif()
+    # PNG eXIf payload is raw TIFF bytes (without the 6-byte "Exif\x00\x00" prefix).
+    tiff_payload = exif_raw[6:] if exif_raw.startswith(b"Exif\x00\x00") else exif_raw
+
+    pre_chunks = [
+        (b"tEXt", b"PreText\x00hello-pre"),
+        (b"zTXt", b"PreZip\x00\x00" + zlib.compress(b"compressed-pre")),
+        (b"iTXt", b"PreIntl\x00\x00\x00en\x00\x00utf8-pre-\xc3\xa9"),
+    ]
+    post_chunks = [
+        (b"tEXt", b"PostText\x00hello-post"),
+        (b"zTXt", b"PostZip\x00\x00" + zlib.compress(b"compressed-post")),
+        (b"iTXt", b"PostIntlZip\x00\x01\x00en\x00\x00" + zlib.compress("utf8-post-✓".encode())),
+        (b"iTXt", b"XML:com.adobe.xmp\x00\x00\x00\x00\x00<x:xmpmeta/>"),
+        (b"eXIf", tiff_payload),
+    ]
+    png_bytes = _inject_png_chunks(base_png, before_idat=pre_chunks, after_idat=post_chunks)
+    path = tmp_path / "chunks.png"
+    path.write_bytes(png_bytes)
+
+    with (
+        patch.object(Image.Image, "load", side_effect=AssertionError("Image.load() called")),
+        patch.object(
+            PngImagePlugin.PngImageFile,
+            "load",
+            side_effect=AssertionError("PngImageFile.load() called"),
+        ),
+    ):
+        # Verify image_has_metadata also works without loading pixels and preserves stream pos.
+        with Image.open(io.BytesIO(png_bytes)) as opened:
+            pos_before = opened.fp.tell()
+            assert image_has_metadata(opened) is True
+            assert opened.fp.tell() == pos_before
+
+        result = inspect_image_metadata_task(str(path))
+
+    assert result.has_metadata is True
+    assert result.has_xmp is True
+    assert result.has_exif is True
+    assert result.has_gps is True
+    assert result.camera["make"] == "Apple"
+    assert set(result.png_text_keys) == {
+        "PreText",
+        "PreZip",
+        "PreIntl",
+        "PostText",
+        "PostZip",
+        "PostIntlZip",
+    }
+    tags_by_name = {t["tag"]: t["value"] for t in result.tags}
+    assert tags_by_name["PNG:PreText"] == "hello-pre"
+    assert tags_by_name["PNG:PreZip"] == "compressed-pre"
+    assert tags_by_name["PNG:PreIntl"] == "utf8-pre-é"
+    assert tags_by_name["PNG:PostText"] == "hello-post"
+    assert tags_by_name["PNG:PostZip"] == "compressed-post"
+    assert tags_by_name["PNG:PostIntlZip"] == "utf8-post-✓"
+
+
+@pytest.mark.parametrize("chunk_kind", ["zTXt", "iTXt"])
+def test_inspect_png_rejects_oversized_compressed_text_chunk(
+    client, tmp_path, monkeypatch, chunk_kind
+):
+    """Oversized post-IDAT zTXt/iTXt payloads exceeding MAX_TEXT_CHUNK fail with HTTP 400."""
+    monkeypatch.setattr(PngImagePlugin, "MAX_TEXT_CHUNK", 1024)
+    big_compressed = zlib.compress(b"A" * 4096)
+    if chunk_kind == "zTXt":
+        chunk = (b"zTXt", b"Bomb\x00\x00" + big_compressed)
+    else:
+        chunk = (b"iTXt", b"Bomb\x00\x01\x00en\x00\x00" + big_compressed)
+
+    png_bytes = _inject_png_chunks(_minimal_png_bytes(), after_idat=[chunk])
+
+    res = client.post(
+        "/api/v1/image/metadata/inspect",
+        files={"file": ("bomb.png", png_bytes, "image/png")},
+    )
+    assert res.status_code == 400
+
+    path = tmp_path / "bomb.png"
+    path.write_bytes(png_bytes)
+    with pytest.raises(InvalidRequest) as exc_info:
+        inspect_image_metadata_task(str(path))
+    assert exc_info.value.http_status == 400
+
+
+def test_inspect_png_rejects_text_chunks_exceeding_max_text_memory(client, monkeypatch):
+    """Cumulative PNG text chunks exceeding MAX_TEXT_MEMORY fail with HTTP 400."""
+    monkeypatch.setattr(PngImagePlugin, "MAX_TEXT_CHUNK", 4096)
+    monkeypatch.setattr(PngImagePlugin, "MAX_TEXT_MEMORY", 512)
+    chunks = [
+        (b"tEXt", b"Part1\x00" + b"x" * 300),
+        (b"tEXt", b"Part2\x00" + b"y" * 300),
+    ]
+    png_bytes = _inject_png_chunks(_minimal_png_bytes(), after_idat=chunks)
+
+    res = client.post(
+        "/api/v1/image/metadata/inspect",
+        files={"file": ("mem.png", png_bytes, "image/png")},
+    )
+    assert res.status_code == 400
+
+
+def test_inspect_png_malformed_compressed_chunks_match_pillow_behavior(client, tmp_path):
+    """Bad zTXt compression method returns 400; corrupt zlib streams fall back safely like Pillow."""
+    bad_method_png = _inject_png_chunks(
+        _minimal_png_bytes(),
+        after_idat=[(b"zTXt", b"BadMethod\x00\x01" + zlib.compress(b"hello"))],
+    )
+    res_bad = client.post(
+        "/api/v1/image/metadata/inspect",
+        files={"file": ("bad_method.png", bad_method_png, "image/png")},
+    )
+    assert res_bad.status_code == 400
+
+    # Corrupt zlib streams in zTXt (safe empty value) and iTXt (skipped) match Pillow behavior.
+    corrupt_zlib_png = _inject_png_chunks(
+        _minimal_png_bytes(),
+        after_idat=[
+            (b"zTXt", b"CorruptZ\x00\x00not-valid-zlib"),
+            (b"iTXt", b"CorruptI\x00\x01\x00en\x00\x00not-valid-zlib"),
+            (b"tEXt", b"ValidKey\x00still-ok"),
+        ],
+    )
+    path = tmp_path / "corrupt_zlib.png"
+    path.write_bytes(corrupt_zlib_png)
+    result = inspect_image_metadata_task(str(path))
+    assert "ValidKey" in result.png_text_keys
+    assert "CorruptZ" in result.png_text_keys
+    assert "CorruptI" not in result.png_text_keys
+
+    # Truncated PNG chunk before IEND returns 400.
+    truncated_png = _minimal_png_bytes()[:-16]
+    trunc_path = tmp_path / "truncated.png"
+    trunc_path.write_bytes(truncated_png)
+    with pytest.raises(InvalidRequest) as exc_info:
+        inspect_image_metadata_task(str(trunc_path))
+    assert exc_info.value.http_status == 400
+
+
+def test_clean_image_info_strips_in_place_without_copy():
+    """clean_image_info removes all metadata info keys in place without calling Image.copy()."""
+    img = Image.new("RGBA", (32, 32), (10, 20, 30, 255))
+    for key in _METADATA_INFO_KEYS:
+        img.info[key] = b"dummy"
+    img.info["dpi"] = (72, 72)
+
+    with patch.object(Image.Image, "copy", side_effect=AssertionError("Image.copy() called")):
+        cleaned = clean_image_info(img)
+
+    assert cleaned is img
+    for key in _METADATA_INFO_KEYS:
+        assert key not in cleaned.info
+    assert cleaned.info.get("dpi") == (72, 72)
+
+
+@pytest.mark.parametrize(
+    ("fmt", "ext", "mime"),
+    [
+        ("JPEG", ".jpg", "image/jpeg"),
+        ("PNG", ".png", "image/png"),
+        ("WEBP", ".webp", "image/webp"),
+        ("HEIC", ".heic", "image/heic"),
+        ("AVIF", ".avif", "image/avif"),
+    ],
+)
+def test_save_clean_image_never_calls_image_copy(client, tmp_path, fmt, ext, mime):
+    """_save_clean_image strips metadata in place without Image.copy() and leaks zero metadata."""
+    from app.tasks.image_metadata import _save_clean_image
+
+    raw, filename, _ = _make_image_with_metadata(
+        fmt, include_icc=True, include_xmp_iptc=(fmt == "JPEG")
+    )
+    out_path = tmp_path / f"clean{ext}"
+
+    with Image.open(io.BytesIO(raw)) as img:
+        icc_profile = (img.info or {}).get("icc_profile")
+        img.load()
+        with patch.object(Image.Image, "copy", side_effect=AssertionError("Image.copy() called")):
+            _save_clean_image(img, str(out_path), ext, icc_profile=icc_profile)
+
+    re_inspect = client.post(
+        "/api/v1/image/metadata/inspect",
+        files={"file": (filename, out_path.read_bytes(), mime)},
+    )
+    assert re_inspect.status_code == 200
+    clean = re_inspect.json()
+    assert clean["has_metadata"] is False
+    assert clean["has_icc_profile"] is True

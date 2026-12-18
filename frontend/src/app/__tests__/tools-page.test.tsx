@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { MAX_BATCH_FILES, MAX_FILE_SIZE_BYTES } from '@/lib/limits'
+import { IMAGE_TOOLS, OFFICE_RELATED_PDF_EXPORT_HREFS, OFFICE_TOOLS, PDF_TOOLS } from '@/lib/tools'
 import ToolsPage from '../tools/page'
 
 const handoffMocks = vi.hoisted(() => ({
@@ -114,6 +115,73 @@ describe('ToolsPage category query parameter', () => {
     expect(navigationState.push).toHaveBeenCalledWith('/tools', { scroll: false })
     rerender(<ToolsPage />)
     expect(searchInput).toHaveValue('')
+  })
+
+  it('renders all 7 Image tools in a flat grid with h2 card headings and no tone subheaders', () => {
+    navigationState.search = 'category=image'
+    render(<ToolsPage />)
+
+    for (const heading of ['Organize', 'Optimize', 'Convert', 'Security']) {
+      expect(screen.queryByRole('heading', { level: 2, name: heading })).not.toBeInTheDocument()
+    }
+    expect(screen.queryByRole('heading', { level: 2, name: 'Related PDF exports' })).not.toBeInTheDocument()
+
+    const h2Headings = screen.getAllByRole('heading', { level: 2 })
+    expect(h2Headings).toHaveLength(IMAGE_TOOLS.length)
+    for (const tool of IMAGE_TOOLS) {
+      expect(screen.getByRole('heading', { level: 2, name: tool.name })).toBeInTheDocument()
+    }
+    expect(screen.queryAllByRole('heading', { level: 3 })).toHaveLength(0)
+  })
+
+  it('renders all 7 Office tools in a flat grid followed by Related PDF exports with h3 cards', () => {
+    navigationState.search = 'category=office'
+    render(<ToolsPage />)
+
+    for (const heading of ['Organize', 'Optimize', 'Convert', 'Security']) {
+      expect(screen.queryByRole('heading', { level: 2, name: heading })).not.toBeInTheDocument()
+    }
+
+    for (const tool of OFFICE_TOOLS) {
+      expect(screen.getByRole('heading', { level: 2, name: tool.name })).toBeInTheDocument()
+    }
+
+    const relatedHeading = screen.getByRole('heading', { level: 2, name: 'Related PDF exports' })
+    const relatedSection = relatedHeading.closest('section')
+    expect(relatedSection).not.toBeNull()
+
+    const relatedCardHeadings = within(relatedSection!).getAllByRole('heading', { level: 3 })
+    expect(relatedCardHeadings).toHaveLength(OFFICE_RELATED_PDF_EXPORT_HREFS.length)
+
+    const relatedLinks = within(relatedSection!).getAllByRole('link')
+    expect(relatedLinks.map((link) => link.getAttribute('href'))).toEqual([
+      ...OFFICE_RELATED_PDF_EXPORT_HREFS,
+    ])
+  })
+
+  it('keeps PDF and All tabs grouped into Organize, Optimize, Convert, and Security with h3 cards', () => {
+    for (const search of ['', 'category=pdf']) {
+      navigationState.search = search
+      const { unmount } = render(<ToolsPage />)
+
+      const sectionHeadings = screen.getAllByRole('heading', { level: 2 }).map((el) => el.textContent)
+      expect(sectionHeadings).toEqual(['Organize', 'Optimize', 'Convert', 'Security'])
+
+      const cardHeadings = screen.getAllByRole('heading', { level: 3 })
+      expect(cardHeadings.length).toBeGreaterThanOrEqual(PDF_TOOLS.length)
+      unmount()
+    }
+  })
+
+  it('keeps search results flat with h2 card headings and hides Related PDF exports', () => {
+    navigationState.search = 'category=office&q=word'
+    render(<ToolsPage />)
+
+    for (const heading of ['Organize', 'Optimize', 'Convert', 'Security', 'Related PDF exports']) {
+      expect(screen.queryByRole('heading', { level: 2, name: heading })).not.toBeInTheDocument()
+    }
+    expect(screen.getByRole('heading', { level: 2, name: 'Word to PDF' })).toBeInTheDocument()
+    expect(screen.queryAllByRole('heading', { level: 3 })).toHaveLength(0)
   })
 })
 

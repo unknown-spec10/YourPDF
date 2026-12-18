@@ -611,3 +611,65 @@ def test_ico_output_small_and_oversized_clamped(client):
     assert out_big.size == (256, 128)
     # Full standard ladder for a 256px-max source: 256/128/64/48/32/16 entries.
     assert _ico_entry_count(r_big.content) == 6
+
+
+@pytest.mark.parametrize("target_format", ["svg", "png"])
+def test_convert_image_task_error_cleans_input_before_output(tmp_path, monkeypatch, target_format):
+    from app.tasks import image_tasks
+
+    src = tmp_path / "broken.png"
+    src.write_bytes(b"not a valid image")
+
+    cleaned: list[tuple[str, ...]] = []
+    real_cleanup = image_tasks.cleanup_paths
+
+    def spy_cleanup(*paths):
+        cleaned.append(tuple(paths))
+        return real_cleanup(*paths)
+
+    monkeypatch.setattr(image_tasks, "cleanup_paths", spy_cleanup)
+
+    with pytest.raises(InvalidRequest):
+        convert_image_task(str(src), target_format, original_filename="broken.png")
+
+    assert len(cleaned) == 2
+    assert cleaned[0] == (str(src.resolve()),)
+    assert len(cleaned[1]) == 1
+    out_path = Path(cleaned[1][0])
+    assert out_path.parent == src.resolve().parent
+    assert out_path.suffix == f".{target_format}"
+    assert not src.exists()
+    assert not out_path.exists()
+
+
+@pytest.mark.parametrize("target_format", ["svg", "png"])
+def test_convert_image_task_cleans_partial_output_on_post_write_failure(
+    tmp_path, monkeypatch, target_format
+):
+    from app.tasks import image_tasks
+
+    src = tmp_path / "valid.png"
+    Image.new("RGB", (16, 16), (10, 20, 30)).save(src, "PNG")
+
+    cleaned: list[tuple[str, ...]] = []
+    real_cleanup = image_tasks.cleanup_paths
+
+    def spy_cleanup(*paths):
+        cleaned.append(tuple(paths))
+        return real_cleanup(*paths)
+
+    def fail_output_name(*args, **kwargs):
+        raise RuntimeError("boom after output write")
+
+    monkeypatch.setattr(image_tasks, "cleanup_paths", spy_cleanup)
+    monkeypatch.setattr(image_tasks, "output_name", fail_output_name)
+
+    with pytest.raises(RuntimeError, match="boom after output write"):
+        convert_image_task(str(src), target_format, original_filename="valid.png")
+
+    assert len(cleaned) == 2
+    assert cleaned[0] == (str(src.resolve()),)
+    out_path = Path(cleaned[1][0])
+    assert out_path.suffix == f".{target_format}"
+    assert not src.exists()
+    assert not out_path.exists()

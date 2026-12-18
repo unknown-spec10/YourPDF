@@ -693,3 +693,34 @@ def test_animated_gif_compress_preserves_frames_and_transparency(tmp_path):
         rgba = out.convert("RGBA")
         assert rgba.getpixel((0, 0))[3] == 0
         assert rgba.getpixel((5, 20))[3] == 255
+
+
+@pytest.mark.parametrize(
+    ("optimized", "best_meeting", "smallest", "target_bytes", "expected_best", "expected_smallest"),
+    [
+        # Existing best_meeting: strict `<` replaces only when strictly smaller.
+        (b"o" * 4, b"b" * 5, b"s" * 5, 10, b"o" * 4, b"s" * 5),
+        (b"o" * 5, b"b" * 5, b"s" * 5, 10, b"b" * 5, b"s" * 5),
+        (b"o" * 6, b"b" * 5, b"s" * 5, 10, b"b" * 5, b"s" * 5),
+        # No best_meeting and no smallest: initializes smallest; `<=` promotes exact target tie.
+        (b"o" * 10, None, None, 10, b"o" * 10, b"o" * 10),
+        (b"o" * 11, None, None, 10, None, b"o" * 11),
+        # No best_meeting with existing smallest: strict `<` for smallest, `<=` for target_bytes.
+        (b"o" * 12, None, b"s" * 12, 10, None, b"s" * 12),
+        (b"o" * 13, None, b"s" * 12, 10, None, b"s" * 12),
+        (b"o" * 11, None, b"s" * 12, 10, None, b"o" * 11),
+        (b"o" * 10, None, b"s" * 12, 10, b"o" * 10, b"o" * 10),
+        # Equal-size tie with smallest at exact target keeps existing smallest, sets best_meeting.
+        (b"o" * 10, None, b"s" * 10, 10, b"o" * 10, b"s" * 10),
+    ],
+)
+def test_update_optimized_candidate_tie_breaking(
+    optimized, best_meeting, smallest, target_bytes, expected_best, expected_smallest
+):
+    from app.tasks.image_tasks import _update_optimized_candidate
+
+    new_best, new_smallest = _update_optimized_candidate(
+        optimized, best_meeting, smallest, target_bytes
+    )
+    assert new_best == expected_best
+    assert new_smallest == expected_smallest

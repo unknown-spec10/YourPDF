@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import InlineOcrSettings from '@/components/ocr/InlineOcrSettings'
 import { useInlineOcrOptions } from '@/hooks/useInlineOcrOptions'
+import { resetOcrLanguagesCache } from '@/lib/ocr'
 
 const SERVER_LANGUAGES = [
   { code: 'eng', label: 'English' },
@@ -21,6 +22,7 @@ function InlineOcrSettingsHarness({
 
 describe('InlineOcrSettings', () => {
   beforeEach(() => {
+    resetOcrLanguagesCache()
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValue({

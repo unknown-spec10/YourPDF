@@ -8,6 +8,7 @@ import {
   useOcrLanguages,
   type InlineOcrMode,
   type OcrLanguageOption,
+  type UseOcrLanguagesOptions,
 } from '@/lib/ocr'
 
 export interface InlineOcrSubmissionFields {
@@ -37,8 +38,14 @@ export interface UseInlineOcrOptionsReturn {
   reset: () => void
 }
 
-export function useInlineOcrOptions(): UseInlineOcrOptionsReturn {
-  const { languages: availableLanguages, maxLanguages, loadedFromServer } = useOcrLanguages()
+export function useInlineOcrOptions(
+  options?: UseOcrLanguagesOptions,
+): UseInlineOcrOptionsReturn {
+  const {
+    languages: availableLanguages,
+    maxLanguages,
+    loadedFromServer,
+  } = useOcrLanguages(options)
   const [selectedLanguages, setSelectedLanguages] = useState<string[]>(['eng'])
   const [ocrMode, setOcrModeState] = useState<InlineOcrMode>('auto')
   const [preprocess, setPreprocess] = useState(true)

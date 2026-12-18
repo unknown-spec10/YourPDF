@@ -54,6 +54,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
   return { ...actual, submitJob: mocks.submitJob }
 })
 
+import { resetOcrLanguagesCache } from '@/lib/ocr'
 import PdfToXlsxPage from '../pdf-to-xlsx/page'
 
 function xlsxResponse() {
@@ -111,6 +112,7 @@ describe('PDF to Excel OCR controls', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    resetOcrLanguagesCache()
     fetchMock = mockFetch()
     mocks.takeFile.mockResolvedValue(null)
     mocks.submitJob.mockResolvedValue(xlsxResponse())
@@ -135,6 +137,21 @@ describe('PDF to Excel OCR controls', () => {
     vi.unstubAllGlobals()
   })
 
+  it('defers fetching /api/v1/ocr/languages until a file is selected', async () => {
+    render(<PdfToXlsxPage />)
+
+    expect(
+      fetchMock.mock.calls.filter(([url]) => String(url).includes('/api/v1/ocr/languages')),
+    ).toHaveLength(0)
+
+    selectFiles(['invoice_scan.pdf'])
+
+    expect(await screen.findByText('3 languages installed on server')).toBeInTheDocument()
+    expect(
+      fetchMock.mock.calls.filter(([url]) => String(url).includes('/api/v1/ocr/languages')),
+    ).toHaveLength(1)
+  })
+
   it('defaults to per_page, Auto OCR, English, clean scans, and removes manual-OCR note', async () => {
     render(<PdfToXlsxPage />)
     selectFiles(['invoice_scan.pdf'])
@@ -143,7 +160,7 @@ describe('PDF to Excel OCR controls', () => {
     await waitFor(() =>
       expect(screen.getByRole('button', { name: 'Convert to Excel' })).not.toBeDisabled(),
     )
-    expect(screen.getByText('3 languages installed on server')).toBeInTheDocument()
+    expect(await screen.findByText('3 languages installed on server')).toBeInTheDocument()
     expect(
       screen.getByText(/One sheet per page · Auto OCR · English · Clean scans/),
     ).toBeInTheDocument()

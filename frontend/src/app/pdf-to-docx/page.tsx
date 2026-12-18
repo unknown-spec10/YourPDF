@@ -39,7 +39,7 @@ const pdfToDocxSubmitter = (args: PdfToDocxArgs) =>
 
 export default function PdfToDocxPage() {
   const [file, setFile] = useState<File | null>(null)
-  const ocr = useInlineOcrOptions()
+  const ocr = useInlineOcrOptions({ enabled: Boolean(file) })
 
   const fileUrl = useObjectUrl(file)
 

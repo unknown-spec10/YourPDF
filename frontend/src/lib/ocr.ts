@@ -201,87 +201,110 @@ export interface OcrLanguagesPayload {
   loadedFromServer: boolean
 }
 
-/** Fetch installed OCR languages from the server, falling back to the curated static list. */
-async function fetchOcrLanguages(
-  signal?: AbortSignal,
-): Promise<OcrLanguagesPayload> {
-  try {
-    const response = await fetch(`${API_URL}/api/v1/ocr/languages`, {
-      method: 'GET',
-      headers: apiKeyHeaders(),
-      signal,
-    })
-    if (!response.ok) {
-      return {
-        languages: [...DEFAULT_OCR_LANGUAGES],
-        maxLanguages: MAX_OCR_LANGUAGES,
-        loadedFromServer: false,
-      }
-    }
-    const payload = (await response.json()) as {
-      languages?: unknown
-      max_languages?: unknown
-    }
-    if (!Array.isArray(payload?.languages) || payload.languages.length === 0) {
-      return {
-        languages: [...DEFAULT_OCR_LANGUAGES],
-        maxLanguages: MAX_OCR_LANGUAGES,
-        loadedFromServer: false,
-      }
-    }
-    const parsed: OcrLanguageOption[] = []
-    for (const item of payload.languages) {
-      if (
-        item &&
-        typeof item === 'object' &&
-        typeof (item as { code?: unknown }).code === 'string' &&
-        typeof (item as { label?: unknown }).label === 'string'
-      ) {
-        parsed.push({
-          code: (item as { code: string }).code,
-          label: (item as { label: string }).label,
-        })
-      }
-    }
-    if (parsed.length === 0) {
-      return {
-        languages: [...DEFAULT_OCR_LANGUAGES],
-        maxLanguages: MAX_OCR_LANGUAGES,
-        loadedFromServer: false,
-      }
-    }
-    const maxLanguages =
-      typeof payload.max_languages === 'number' && payload.max_languages > 0
-        ? payload.max_languages
-        : MAX_OCR_LANGUAGES
-    return { languages: parsed, maxLanguages, loadedFromServer: true }
-  } catch {
-    return {
-      languages: [...DEFAULT_OCR_LANGUAGES],
-      maxLanguages: MAX_OCR_LANGUAGES,
-      loadedFromServer: false,
-    }
-  }
+export interface UseOcrLanguagesOptions {
+  enabled?: boolean
 }
 
-export function useOcrLanguages(): OcrLanguagesPayload {
-  const [state, setState] = useState<OcrLanguagesPayload>({
+let cachedOcrLanguages: OcrLanguagesPayload | null = null
+let inFlightOcrLanguages: Promise<OcrLanguagesPayload> | null = null
+let ocrLanguagesCacheGeneration = 0
+
+function fallbackOcrLanguages(): OcrLanguagesPayload {
+  return {
     languages: [...DEFAULT_OCR_LANGUAGES],
     maxLanguages: MAX_OCR_LANGUAGES,
     loadedFromServer: false,
-  })
+  }
+}
+
+/** Test-only helper to clear the in-memory OCR languages cache and in-flight request. */
+export function resetOcrLanguagesCache(): void {
+  ocrLanguagesCacheGeneration += 1
+  cachedOcrLanguages = null
+  inFlightOcrLanguages = null
+}
+
+/** Fetch installed OCR languages from the server, falling back to the curated static list. */
+async function fetchOcrLanguages(): Promise<OcrLanguagesPayload> {
+  if (cachedOcrLanguages) return cachedOcrLanguages
+  if (inFlightOcrLanguages) return inFlightOcrLanguages
+
+  const generation = ocrLanguagesCacheGeneration
+  const request = (async (): Promise<OcrLanguagesPayload> => {
+    try {
+      const response = await fetch(`${API_URL}/api/v1/ocr/languages`, {
+        method: 'GET',
+        headers: apiKeyHeaders(),
+      })
+      if (!response.ok) {
+        return fallbackOcrLanguages()
+      }
+      const payload = (await response.json()) as {
+        languages?: unknown
+        max_languages?: unknown
+      }
+      if (!Array.isArray(payload?.languages) || payload.languages.length === 0) {
+        return fallbackOcrLanguages()
+      }
+      const parsed: OcrLanguageOption[] = []
+      for (const item of payload.languages) {
+        if (
+          item &&
+          typeof item === 'object' &&
+          typeof (item as { code?: unknown }).code === 'string' &&
+          typeof (item as { label?: unknown }).label === 'string'
+        ) {
+          parsed.push({
+            code: (item as { code: string }).code,
+            label: (item as { label: string }).label,
+          })
+        }
+      }
+      if (parsed.length === 0) {
+        return fallbackOcrLanguages()
+      }
+      const maxLanguages =
+        typeof payload.max_languages === 'number' && payload.max_languages > 0
+          ? payload.max_languages
+          : MAX_OCR_LANGUAGES
+      const result: OcrLanguagesPayload = {
+        languages: parsed,
+        maxLanguages,
+        loadedFromServer: true,
+      }
+      if (generation === ocrLanguagesCacheGeneration) {
+        cachedOcrLanguages = result
+      }
+      return result
+    } catch {
+      return fallbackOcrLanguages()
+    } finally {
+      if (generation === ocrLanguagesCacheGeneration) {
+        inFlightOcrLanguages = null
+      }
+    }
+  })()
+
+  inFlightOcrLanguages = request
+  return request
+}
+
+export function useOcrLanguages(options?: UseOcrLanguagesOptions): OcrLanguagesPayload {
+  const enabled = options?.enabled ?? true
+  const [state, setState] = useState<OcrLanguagesPayload>(
+    () => cachedOcrLanguages ?? fallbackOcrLanguages(),
+  )
 
   useEffect(() => {
-    const controller = new AbortController()
+    if (!enabled || state.loadedFromServer) return
     let active = true
-    void fetchOcrLanguages(controller.signal).then((result) => {
+    void fetchOcrLanguages().then((result) => {
       if (active) setState(result)
     })
     return () => {
       active = false
-      controller.abort()
     }
-  }, [])
+  }, [enabled, state.loadedFromServer])
 
   return state
 }

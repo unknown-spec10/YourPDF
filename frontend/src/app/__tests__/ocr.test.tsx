@@ -30,6 +30,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
   return { ...actual, submitJob: mocks.submitJob }
 })
 
+import { resetOcrLanguagesCache } from '@/lib/ocr'
 import OcrPage from '../ocr/page'
 
 function pdfResponse() {
@@ -94,6 +95,7 @@ function selectFile() {
 describe('OCR page controls and language picker', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    resetOcrLanguagesCache()
     window.history.replaceState({}, '', '/ocr')
     mockLanguagesFetch()
     mocks.takeFile.mockResolvedValue(null)
@@ -112,7 +114,7 @@ describe('OCR page controls and language picker', () => {
     selectFile()
 
     const search = await screen.findByLabelText('Document language')
-    expect(screen.getByText('5 languages installed on server')).toBeInTheDocument()
+    expect(await screen.findByText('5 languages installed on server')).toBeInTheDocument()
 
     fireEvent.focus(search)
     fireEvent.change(search, { target: { value: 'ger' } })
@@ -291,6 +293,21 @@ describe('OCR page controls and language picker', () => {
 
     fireEvent.keyDown(search, { key: 'Enter' })
     expect(screen.getByRole('button', { name: 'Remove Bengali' })).toBeInTheDocument()
+  })
+
+  it('defers fetching /api/v1/ocr/languages until a file is selected', async () => {
+    const fetchMock = vi.mocked(globalThis.fetch)
+    render(<OcrPage />)
+
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    selectFile()
+
+    expect(await screen.findByText('5 languages installed on server')).toBeInTheDocument()
+    const languageCalls = fetchMock.mock.calls.filter(([url]) =>
+      String(url).includes('/api/v1/ocr/languages'),
+    )
+    expect(languageCalls).toHaveLength(1)
   })
 
   it('omits the server-installed count when falling back to static languages', async () => {

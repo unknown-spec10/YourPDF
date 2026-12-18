@@ -32,8 +32,8 @@ const SHEET_MODE_OPTIONS: ReadonlyArray<PdfToOfficeModeOption<SheetMode>> = [
 ]
 
 export default function PdfToXlsxPage() {
-  const ocr = useInlineOcrOptions()
   const [file, setFile] = useState<File | null>(null)
+  const ocr = useInlineOcrOptions({ enabled: Boolean(file) })
   const [pages, setPages] = useState('all')
 
   const fileUrl = useObjectUrl(file)

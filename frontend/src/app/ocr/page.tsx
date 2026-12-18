@@ -78,8 +78,10 @@ function buildOcrFormData({
 const ocrSubmitter = (args: OcrArgs) => submitJob('/api/v1/ocr', buildOcrFormData(args))
 
 export default function OcrPage() {
-  const { languages: availableLanguages, maxLanguages, loadedFromServer } = useOcrLanguages()
   const [file, setFile] = useState<File | null>(null)
+  const { languages: availableLanguages, maxLanguages, loadedFromServer } = useOcrLanguages({
+    enabled: Boolean(file),
+  })
   const [selectedLanguages, setSelectedLanguages] = useState<string[]>(['eng'])
   const [ocrMode, setOcrMode] = useState<OcrMode>('skip')
   const [outputFormat, setOutputFormat] = useState<OcrOutputFormat>('pdf')

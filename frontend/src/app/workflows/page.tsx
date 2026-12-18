@@ -2603,8 +2603,10 @@ function recipeSignature(recipeName: string, recipeSteps: WorkflowStep[]): strin
 }
 
 export default function WorkflowsPage() {
-  const { languages: ocrLanguages, maxLanguages: maxOcrLanguages } = useOcrLanguages()
   const [steps, setSteps] = useState<WorkflowStep[]>([])
+  const { languages: ocrLanguages, maxLanguages: maxOcrLanguages } = useOcrLanguages({
+    enabled: steps.some((step) => step.tool === 'ocr'),
+  })
   const [stepAssets, setStepAssets] = useState<Record<string, File>>({})
   const [name, setName] = useState('')
   const [savedBaseline, setSavedBaseline] = useState<string>(() => recipeSignature('', []))

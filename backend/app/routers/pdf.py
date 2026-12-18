@@ -1572,7 +1572,10 @@ def sign_pdf(
 
 @router.get("/ocr/languages")
 def get_ocr_languages():
-    return list_ocr_languages_payload()
+    return JSONResponse(
+        content=list_ocr_languages_payload(),
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
 
 
 @router.post("/ocr")

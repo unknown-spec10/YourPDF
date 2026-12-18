@@ -22,6 +22,7 @@ from app.tasks.pdf.redact.pii import (
     compile_custom_pattern,
     find_matches,
     flatten_dict,
+    flatten_rawdict,
     mask_preview,
     parse_hex_color,
     rects_for_range,
@@ -110,6 +111,101 @@ def test_flatten_dict_keeps_line_boxes():
     assert flat.text == "abc\ndef\n"
     assert flat.line_ids[:3] == [0, 0, 0]
     assert flat.line_ids[4:7] == [1, 1, 1]
+
+
+def test_flatten_dict_skips_non_text_empty_lines_and_reuses_span_box():
+    raw = {
+        "blocks": [
+            {"type": 1, "lines": [{"spans": [{"text": "img", "bbox": (0, 0, 10, 10)}]}]},
+            {
+                "type": 0,
+                "lines": [
+                    {"spans": [{"text": "", "bbox": (0, 0, 10, 10)}]},
+                    {
+                        "spans": [
+                            {"text": "ab", "bbox": [1, 2, 11, 12]},
+                            {"text": "c", "bbox": ()},
+                        ]
+                    },
+                    {"spans": [{"text": "d"}]},
+                ],
+            },
+        ]
+    }
+    flat = flatten_dict(raw)
+    assert flat.text == "abc\nd\n"
+    assert flat.bboxes == [
+        (1.0, 2.0, 11.0, 12.0),
+        (1.0, 2.0, 11.0, 12.0),
+        None,
+        None,
+        None,
+        None,
+    ]
+    assert flat.bboxes[0] is flat.bboxes[1]
+    assert flat.line_ids == [0, 0, 0, 0, 1, 1]
+
+
+def test_flatten_rawdict_handles_multiline_non_text_missing_boxes_and_empty_chars():
+    raw = {
+        "blocks": [
+            {
+                "type": 1,
+                "lines": [
+                    {"spans": [{"chars": [{"c": "X", "bbox": (0, 0, 5, 5)}]}]},
+                ],
+            },
+            {
+                "type": 0,
+                "lines": [
+                    {"spans": [{"chars": [{"c": ""}, {"c": None}, {}]}]},
+                    {
+                        "spans": [
+                            {
+                                "chars": [
+                                    {"c": "a", "bbox": (0, 0, 10, 10)},
+                                    {"c": "", "bbox": (10, 0, 15, 10)},
+                                    {"c": None, "bbox": (15, 0, 20, 10)},
+                                    {"c": "b", "bbox": [10, 0, 20, 10]},
+                                ]
+                            },
+                            {
+                                "chars": [
+                                    {"c": "c"},
+                                    {"c": "d", "bbox": None},
+                                ]
+                            },
+                        ]
+                    },
+                    {
+                        "spans": [
+                            {
+                                "chars": [
+                                    {"c": "e", "bbox": ()},
+                                    {"c": "f", "bbox": []},
+                                    {"c": "g", "bbox": (0, 12, 10, 22)},
+                                ]
+                            }
+                        ]
+                    },
+                ],
+            },
+        ]
+    }
+    flat = flatten_rawdict(raw)
+    assert flat.text == "abcd\nefg\n"
+    assert flat.bboxes == [
+        (0.0, 0.0, 10.0, 10.0),
+        (10.0, 0.0, 20.0, 10.0),
+        None,
+        None,
+        None,
+        None,
+        None,
+        (0.0, 12.0, 10.0, 22.0),
+        None,
+    ]
+    assert flat.line_ids == [0, 0, 0, 0, 0, 1, 1, 1, 1]
 
 
 def test_pii_categories_and_masking():

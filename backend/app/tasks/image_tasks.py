@@ -26,7 +26,9 @@ from app.limits import (
 from app.notices import (
     IMAGE_ALREADY_OPTIMIZED,
     IMAGE_ALREADY_SMALLER,
+    IMAGE_METADATA_STRIPPED_ONLY,
     TARGET_ALREADY_MET,
+    TARGET_MET_METADATA_STRIPPED,
     TARGET_NOT_REACHED,
 )
 from app.tasks.artifacts import ArtifactResultMixin
@@ -442,6 +444,24 @@ def _encode_gif_bytes(
     return _save_gif_image_bytes(quantized_static, optimize=optimize)
 
 
+def _update_optimized_candidate(
+    optimized: bytes,
+    best_meeting: bytes | None,
+    smallest: bytes | None,
+    target_bytes: int,
+) -> tuple[bytes | None, bytes | None]:
+    """Update ``(best_meeting, smallest)`` after a final ``optimize=True`` encode pass."""
+    if best_meeting is not None:
+        if len(optimized) < len(best_meeting):
+            best_meeting = optimized
+    else:
+        if smallest is None or len(optimized) < len(smallest):
+            smallest = optimized
+        if len(optimized) <= target_bytes:
+            best_meeting = optimized
+    return best_meeting, smallest
+
+
 @dataclass(frozen=True)
 class ImageCompressResult(ArtifactResultMixin):
     """Compressed file artifact plus the size facts the router reports back."""
@@ -453,6 +473,8 @@ class ImageCompressResult(ArtifactResultMixin):
     output_size: int
     notice_code: str | None = None
     already_optimized: bool = False
+    metadata_stripped: bool = False
+    metadata_present: bool = False
     target_bytes: int | None = None
     target_reached: bool | None = None
     artifact: FileArtifact | None = None
@@ -466,6 +488,8 @@ class ImageCompressResult(ArtifactResultMixin):
         output_size: int,
         notice_code: str | None = None,
         already_optimized: bool = False,
+        metadata_stripped: bool = False,
+        metadata_present: bool = False,
         target_bytes: int | None = None,
         target_reached: bool | None = None,
         artifact: FileArtifact | None = None,
@@ -476,6 +500,8 @@ class ImageCompressResult(ArtifactResultMixin):
         object.__setattr__(self, "output_size", output_size)
         object.__setattr__(self, "notice_code", notice_code)
         object.__setattr__(self, "already_optimized", already_optimized)
+        object.__setattr__(self, "metadata_stripped", metadata_stripped)
+        object.__setattr__(self, "metadata_present", metadata_present)
         object.__setattr__(self, "target_bytes", target_bytes)
         object.__setattr__(self, "target_reached", target_reached)
         object.__setattr__(self, "artifact", artifact)
@@ -553,6 +579,8 @@ def compress_image_task(
                             output_size=original_size,
                             notice_code=TARGET_ALREADY_MET,
                             already_optimized=True,
+                            metadata_stripped=False,
+                            metadata_present=has_meta,
                             target_bytes=target_bytes,
                             target_reached=True,
                         )
@@ -574,8 +602,10 @@ def compress_image_task(
                             download_name=download_name,
                             original_size=original_size,
                             output_size=clean_size,
-                            notice_code=TARGET_ALREADY_MET,
+                            notice_code=TARGET_MET_METADATA_STRIPPED,
                             already_optimized=True,
+                            metadata_stripped=True,
+                            metadata_present=has_meta,
                             target_bytes=target_bytes,
                             target_reached=True,
                         )
@@ -664,14 +694,9 @@ def compress_image_task(
                             optimize=True,
                             **lossy_meta_kwargs,
                         )
-                        if best_meeting is not None:
-                            if len(optimized) < len(best_meeting):
-                                best_meeting = optimized
-                        else:
-                            if smallest is None or len(optimized) < len(smallest):
-                                smallest = optimized
-                            if len(optimized) <= target_bytes:
-                                best_meeting = optimized
+                        best_meeting, smallest = _update_optimized_candidate(
+                            optimized, best_meeting, smallest, target_bytes
+                        )
                 elif ext == ".png":
                     if img.mode in _PNG_PALETTE_MODES and not getattr(img, "is_animated", False):
                         palette_source = img.convert("RGBA") if img.mode in ("LA", "PA") else img
@@ -725,14 +750,9 @@ def compress_image_task(
                                 icc_profile=icc_profile,
                                 strip_metadata=strip_metadata,
                             )
-                            if best_meeting is not None:
-                                if len(optimized) < len(best_meeting):
-                                    best_meeting = optimized
-                            else:
-                                if smallest is None or len(optimized) < len(smallest):
-                                    smallest = optimized
-                                if len(optimized) <= target_bytes:
-                                    best_meeting = optimized
+                            best_meeting, smallest = _update_optimized_candidate(
+                                optimized, best_meeting, smallest, target_bytes
+                            )
                     else:
                         candidate = _encode_png_bytes(
                             img,
@@ -808,14 +828,9 @@ def compress_image_task(
                         )
                     else:
                         optimized = _save_gif_image_bytes(selected_gif, optimize=True)
-                    if best_meeting is not None:
-                        if len(optimized) < len(best_meeting):
-                            best_meeting = optimized
-                    else:
-                        if smallest is None or len(optimized) < len(smallest):
-                            smallest = optimized
-                        if len(optimized) <= target_bytes:
-                            best_meeting = optimized
+                    best_meeting, smallest = _update_optimized_candidate(
+                        optimized, best_meeting, smallest, target_bytes
+                    )
 
                 if best_meeting is not None:
                     with open(output_path, "wb") as out_file:
@@ -830,6 +845,8 @@ def compress_image_task(
                         download_name=download_name,
                         original_size=original_size,
                         output_size=len(best_meeting),
+                        metadata_stripped=bool(strip_metadata and had_metadata),
+                        metadata_present=had_metadata,
                         target_bytes=target_bytes,
                         target_reached=True,
                     )
@@ -847,6 +864,8 @@ def compress_image_task(
                         original_size=original_size,
                         output_size=len(smallest),
                         notice_code=TARGET_NOT_REACHED,
+                        metadata_stripped=bool(strip_metadata and had_metadata),
+                        metadata_present=had_metadata,
                         target_bytes=target_bytes,
                         target_reached=False,
                     )
@@ -935,9 +954,11 @@ def compress_image_task(
                 with open(output_path, "wb") as out_file:
                     out_file.write(smallest_clean_bytes)
                 output_size_val = len(smallest_clean_bytes)
+                was_metadata_stripped = True
             else:
                 os.replace(file_path, output_path)
                 output_size_val = original_size
+                was_metadata_stripped = False
             keep_output = True
             return ImageCompressResult(
                 artifact=FileArtifact(
@@ -950,6 +971,8 @@ def compress_image_task(
                 output_size=output_size_val,
                 notice_code=TARGET_NOT_REACHED,
                 already_optimized=True,
+                metadata_stripped=was_metadata_stripped,
+                metadata_present=had_metadata,
                 target_bytes=target_bytes,
                 target_reached=False,
             )
@@ -972,8 +995,10 @@ def compress_image_task(
                     download_name=download_name,
                     original_size=original_size,
                     output_size=compressed_size,
-                    notice_code=IMAGE_ALREADY_OPTIMIZED,
+                    notice_code=IMAGE_METADATA_STRIPPED_ONLY,
                     already_optimized=True,
+                    metadata_stripped=True,
+                    metadata_present=had_metadata,
                 )
             logger.info(
                 "Image compression made no size improvement (%s -> %s bytes); returning original.",
@@ -993,6 +1018,8 @@ def compress_image_task(
                 output_size=original_size,
                 notice_code=IMAGE_ALREADY_OPTIMIZED,
                 already_optimized=True,
+                metadata_stripped=False,
+                metadata_present=had_metadata,
             )
 
         keep_output = True
@@ -1005,6 +1032,8 @@ def compress_image_task(
             download_name=download_name,
             original_size=original_size,
             output_size=compressed_size,
+            metadata_stripped=bool(strip_metadata and had_metadata),
+            metadata_present=had_metadata,
         )
     except Exception as e:
         logger.error(f"Image compression failed: {e}")
@@ -1370,13 +1399,16 @@ def convert_image_task(
     # SVG conversion paths never apply the raster EXIF-stripping step: SVG->SVG is a byte
     # passthrough (metadata preserved), while SVG rasterisation and PNG-in-SVG wrapping do
     # not carry EXIF metadata at all, so do not claim it was stripped.
-    metadata_stripped = bool(strip_metadata) and input_ext != ".svg" and target_format != "svg"
+    metadata_present = False
+    metadata_stripped = False
 
-    # SVG target: pass-through for SVG inputs, PNG-in-SVG wrapper otherwise.
-    if target_format == "svg":
-        output_path = os.path.join(output_dir, f"converted_{uuid.uuid4()}{out_ext}")
-        keep_output = False
-        try:
+    output_filename = f"converted_{uuid.uuid4()}{out_ext}"
+    output_path = os.path.join(output_dir, output_filename)
+
+    keep_output = False
+    try:
+        # SVG target: pass-through for SVG inputs, PNG-in-SVG wrapper otherwise.
+        if target_format == "svg":
             if input_ext == ".svg":
                 from app.svg_security import validate_svg_security
 
@@ -1405,117 +1437,98 @@ def convert_image_task(
                         f"</svg>"
                     )
                     write_text(output_path, svg_text)
-            download_name = output_name("converted", original_filename, extension=out_ext)
-            keep_output = True
-            return FileArtifact(
-                path=output_path,
-                download_name=download_name,
-                cleanup_paths=(output_path,),
-                metadata={"metadata_stripped": metadata_stripped},
-            )
-        except Exception as e:
-            logger.error(f"Image conversion failed: {e}")
-            _raise_if_decode_error(e)
-        finally:
-            cleanup_paths(file_path)
-            if not keep_output:
-                cleanup_paths(output_path)
+        else:
+            pillow_format = valid_formats[target_format]
+            if input_ext == ".svg":
+                with open(file_path, "rb") as f:
+                    raw_svg = f.read()
+                svg_text = raw_svg.decode("utf-8", errors="ignore")
+                try:
+                    import resvg_py
 
-    pillow_format = valid_formats[target_format]
+                    # Defense in depth: reject DTDs, entities, and external/filesystem hrefs
+                    # before resvg_py sees the markup (resources_dir alone does not block
+                    # absolute filesystem paths in resvg_py).
+                    from app.svg_security import validate_svg_security
 
-    output_filename = f"converted_{uuid.uuid4()}{out_ext}"
-    output_path = os.path.join(output_dir, output_filename)
+                    # Render at explicit, budget-checked dimensions. With no render_width resvg
+                    # uses the SVG's declared intrinsic size, which the upload controls: a tiny
+                    # file declaring width="120000" was a single-request OOM. The height follows
+                    # the aspect ratio, so an extreme intrinsic aspect can still produce a
+                    # skyscraper even under a small render_width — both sides are capped.
+                    from app.svg_size import svg_intrinsic_size, svg_render_dimensions
 
-    keep_output = False
-    try:
-        if input_ext == ".svg":
-            with open(file_path, "rb") as f:
-                raw_svg = f.read()
-            svg_text = raw_svg.decode("utf-8", errors="ignore")
-            try:
-                import resvg_py
-
-                # Defense in depth: reject DTDs, entities, and external/filesystem hrefs
-                # before resvg_py sees the markup (resources_dir alone does not block
-                # absolute filesystem paths in resvg_py).
-                from app.svg_security import validate_svg_security
-
-                # Render at explicit, budget-checked dimensions. With no render_width resvg
-                # uses the SVG's declared intrinsic size, which the upload controls: a tiny
-                # file declaring width="120000" was a single-request OOM. The height follows
-                # the aspect ratio, so an extreme intrinsic aspect can still produce a
-                # skyscraper even under a small render_width — both sides are capped.
-                from app.svg_size import svg_intrinsic_size, svg_render_dimensions
-
-                validate_svg_security(raw_svg)
-                intrinsic = svg_intrinsic_size(svg_text)
-                render_dims = svg_render_dimensions(intrinsic, render_width)
-                if render_dims is None:
+                    svg_root = validate_svg_security(raw_svg)
+                    intrinsic = svg_intrinsic_size(svg_root)
+                    render_dims = svg_render_dimensions(intrinsic, render_width)
+                    if render_dims is None:
+                        raise InvalidRequest(
+                            status_code=400,
+                            detail="SVG could not be rendered. Check that the file is a valid SVG.",
+                        )
+                    render_w, render_h = render_dims
+                    if render_w > MAX_IMAGE_DIMENSION or render_h > MAX_IMAGE_DIMENSION:
+                        raise InvalidRequest(
+                            status_code=400,
+                            detail=(
+                                f"This SVG would render at {render_w} x {render_h} pixels, over the "
+                                f"{MAX_IMAGE_DIMENSION}-pixel per-side limit. Use a smaller custom "
+                                "render width or a smaller SVG."
+                            ),
+                        )
+                    png_bytes = resvg_py.svg_to_bytes(
+                        svg_string=svg_text, width=render_w, height=render_h
+                    )
+                except DomainError:
+                    raise
+                except InvalidRequest:
+                    raise
+                except Exception:
                     raise InvalidRequest(
                         status_code=400,
                         detail="SVG could not be rendered. Check that the file is a valid SVG.",
                     )
-                render_w, render_h = render_dims
-                if render_w > MAX_IMAGE_DIMENSION or render_h > MAX_IMAGE_DIMENSION:
-                    raise InvalidRequest(
-                        status_code=400,
-                        detail=(
-                            f"This SVG would render at {render_w} x {render_h} pixels, over the "
-                            f"{MAX_IMAGE_DIMENSION}-pixel per-side limit. Use a smaller custom "
-                            "render width or a smaller SVG."
-                        ),
+                with Image.open(io.BytesIO(png_bytes)) as img:
+                    _save_converted_image(
+                        img,
+                        output_path,
+                        pillow_format,
+                        quality=quality,
+                        matte_rgb=matte_rgb,
                     )
-                png_bytes = resvg_py.svg_to_bytes(
-                    svg_string=svg_text, width=render_w, height=render_h
-                )
-            except DomainError:
-                raise
-            except InvalidRequest:
-                raise
-            except Exception:
-                raise InvalidRequest(
-                    status_code=400,
-                    detail="SVG could not be rendered. Check that the file is a valid SVG.",
-                )
-            with Image.open(io.BytesIO(png_bytes)) as img:
-                _save_converted_image(
-                    img,
-                    output_path,
-                    pillow_format,
-                    quality=quality,
-                    matte_rgb=matte_rgb,
-                )
-        else:
-            with Image.open(file_path) as img:
-                _select_primary_frame(img, input_ext)
-                icc_profile = (img.info or {}).get("icc_profile")
-                preserved_exif = None if strip_metadata else extract_preserved_exif_bytes(img)
-                img = _apply_exif_orientation(img, ext=input_ext)
-                img.load()
-                if strip_metadata:
-                    if input_ext not in _HEIF_AVIF_EXTS and getattr(img, "is_animated", False):
-                        for _meta_key in (
-                            "exif",
-                            "xmp",
-                            "XML:com.adobe.xmp",
-                            "iptc",
-                            "photoshop",
-                            "comment",
-                            "metadata",
-                        ):
-                            img.info.pop(_meta_key, None)
-                    else:
-                        img = clean_image_info(img)
-                _save_converted_image(
-                    img,
-                    output_path,
-                    pillow_format,
-                    quality=quality,
-                    matte_rgb=matte_rgb,
-                    exif=preserved_exif,
-                    icc_profile=icc_profile,
-                    strip_metadata=strip_metadata,
-                )
+            else:
+                with Image.open(file_path) as img:
+                    _select_primary_frame(img, input_ext)
+                    metadata_present = image_has_metadata(img)
+                    metadata_stripped = bool(strip_metadata) and metadata_present
+                    icc_profile = (img.info or {}).get("icc_profile")
+                    preserved_exif = None if strip_metadata else extract_preserved_exif_bytes(img)
+                    img = _apply_exif_orientation(img, ext=input_ext)
+                    img.load()
+                    if strip_metadata:
+                        if input_ext not in _HEIF_AVIF_EXTS and getattr(img, "is_animated", False):
+                            for _meta_key in (
+                                "exif",
+                                "xmp",
+                                "XML:com.adobe.xmp",
+                                "iptc",
+                                "photoshop",
+                                "comment",
+                                "metadata",
+                            ):
+                                img.info.pop(_meta_key, None)
+                        else:
+                            img = clean_image_info(img)
+                    _save_converted_image(
+                        img,
+                        output_path,
+                        pillow_format,
+                        quality=quality,
+                        matte_rgb=matte_rgb,
+                        exif=preserved_exif,
+                        icc_profile=icc_profile,
+                        strip_metadata=strip_metadata,
+                    )
 
         download_name = output_name("converted", original_filename, extension=out_ext)
         keep_output = True
@@ -1523,7 +1536,10 @@ def convert_image_task(
             path=output_path,
             download_name=download_name,
             cleanup_paths=(output_path,),
-            metadata={"metadata_stripped": metadata_stripped},
+            metadata={
+                "metadata_stripped": metadata_stripped,
+                "metadata_present": metadata_present,
+            },
         )
     except Exception as e:
         logger.error(f"Image conversion failed: {e}")

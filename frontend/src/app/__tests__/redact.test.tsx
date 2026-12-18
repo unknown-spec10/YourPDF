@@ -6,7 +6,6 @@ const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
   push: vi.fn(),
   stashFile: vi.fn(),
-  takeFile: vi.fn(),
   clearHandoff: vi.fn(),
   scrollToPage: vi.fn(() => true),
   pageRenderCounts: new Map<number, number>(),
@@ -33,11 +32,7 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
   stashFiles: vi.fn().mockResolvedValue(undefined),
-  takeFile: mocks.takeFile,
-  takeFiles: async (path: string) => {
-    const file = await mocks.takeFile(path)
-    return file ? [file] : []
-  },
+  takeFiles: vi.fn().mockResolvedValue([]),
   clearHandoff: mocks.clearHandoff,
 }))
 
@@ -186,7 +181,6 @@ function selectFile() {
 describe('Redact page', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mocks.takeFile.mockResolvedValue(null)
     mocks.submitJob.mockImplementation((endpoint: string) => {
       if (endpoint.includes('detect-pii')) {
         return Promise.resolve(

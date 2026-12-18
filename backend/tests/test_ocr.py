@@ -209,6 +209,8 @@ def test_get_ocr_languages_returns_installed_packs_excluding_osd(client: TestCli
 
     assert legacy.status_code == 200
     assert versioned.status_code == 200
+    assert legacy.headers["cache-control"] == "private, max-age=3600"
+    assert versioned.headers["cache-control"] == "private, max-age=3600"
     assert legacy.json() == versioned.json()
     payload = versioned.json()
     assert payload["max_languages"] == 3

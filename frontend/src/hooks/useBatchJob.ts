@@ -95,6 +95,7 @@ export interface BatchJob {
   clearZipError: () => void
   addFiles: (incoming: File[]) => AddFilesResult
   removeFile: (id: string) => void
+  replaceFile: (id: string, file: File) => void
   start: () => Promise<void>
   retryFailed: () => Promise<void>
   retryItem: (id: string) => Promise<void>
@@ -382,6 +383,29 @@ export function useBatchJob({
     [commit, revoke],
   )
 
+  const replaceFile = useCallback(
+    (id: string, nextFile: File) => {
+      if (runningRef.current) return
+      const target = itemsRef.current.find((item) => item.id === id)
+      if (!target || target.status === 'processing') return
+      revoke(target)
+      setDownloadedIds((prev) => {
+        if (!prev.has(id)) return prev
+        const next = new Set(prev)
+        next.delete(id)
+        return next
+      })
+      setZipError(null)
+      setAddMessage(null)
+      commit((current) =>
+        current.map((item) =>
+          item.id === id ? { id: item.id, file: nextFile, status: 'queued' } : item,
+        ),
+      )
+    },
+    [commit, revoke],
+  )
+
   const processItem = useCallback(
     async (id: string, token: number, config: RunConfig) => {
       const item = itemsRef.current.find((candidate) => candidate.id === id)
@@ -603,7 +627,7 @@ export function useBatchJob({
     async (id: string) => {
       if (runningRef.current) return
       const target = itemsRef.current.find((item) => item.id === id)
-      if (!target || target.status !== 'error') return
+      if (!target || (target.status !== 'error' && target.status !== 'queued')) return
 
       setZipError(null)
       setAddMessage(null)
@@ -808,6 +832,7 @@ export function useBatchJob({
       clearZipError,
       addFiles,
       removeFile,
+      replaceFile,
       start,
       retryFailed,
       retryItem,
@@ -830,6 +855,7 @@ export function useBatchJob({
       clearZipError,
       addFiles,
       removeFile,
+      replaceFile,
       start,
       retryFailed,
       retryItem,

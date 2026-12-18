@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   pathname: '/sign',
-  takeFile: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
 }))
@@ -18,11 +17,7 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
   stashFiles: vi.fn().mockResolvedValue(undefined),
-  takeFile: mocks.takeFile,
-  takeFiles: async (path: string) => {
-    const file = await mocks.takeFile(path)
-    return file ? [file] : []
-  },
+  takeFiles: vi.fn().mockResolvedValue([]),
   clearHandoff: mocks.clearHandoff,
 }))
 
@@ -56,7 +51,6 @@ function stubMobileViewport(matches: boolean) {
 describe('ToolShell mobile layout modes', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mocks.takeFile.mockResolvedValue(null)
     mocks.stashFile.mockResolvedValue(undefined)
     mocks.clearHandoff.mockResolvedValue(undefined)
     document.body.style.overflow = ''
@@ -217,11 +211,15 @@ describe('ToolShell mobile layout modes', () => {
     expect(titleEl).toHaveClass('sm:truncate')
     expect(titleEl).not.toHaveClass('truncate')
 
-    // Sticky mobile bottom bar has Settings trigger and primary CTA
+    // Sticky mobile bottom bar has Settings trigger, primary CTA, and submitHint directly below
     const bottomBar = screen.getByTestId('mobile-bottom-bar')
     expect(bottomBar).toBeInTheDocument()
     const settingsBtn = within(bottomBar).getByRole('button', { name: 'Settings' })
     const submitBtn = within(bottomBar).getByRole('button', { name: 'Sign PDF' })
+    expect(within(bottomBar).getByText('1 field placed')).toBeInTheDocument()
+
+    // Workspace container keeps extra bottom clearance when submitHint is shown in canvas-first mode
+    expect(screen.getByRole('region', { name: 'Sign PDF workspace' })).toHaveClass('pb-32')
 
     // Submitting from sticky bottom bar invokes onSubmit directly
     fireEvent.click(submitBtn)

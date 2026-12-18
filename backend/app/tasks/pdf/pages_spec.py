@@ -691,12 +691,18 @@ def validate_crop_bounds(
     return fx0, fy0, fx1, fy1
 
 
-def validate_page_rotations_syntax(raw: str | dict) -> dict[str, float]:
-    """Validate ``page_rotations`` syntax without requiring a page count.
+def _parse_page_rotations_core(
+    raw: str | dict,
+    *,
+    total_pages: int | None,
+) -> dict[int, float]:
+    """Decode and validate a ``page_rotations`` payload into ``{page_num: angle}``.
 
-    Accepts a non-empty dict (or JSON object string) mapping 1-based ASCII page numbers
-    to finite non-zero angles strictly in ``(-360, 360)``. Returns a normalized
-    ``{page_str: angle}`` map suitable for JSON serialization.
+    Shared core for ``validate_page_rotations_syntax`` (``total_pages=None``) and
+    ``parse_page_rotations`` (with document page bounds). Enforces ``source_page_cap()``
+    on entry count, 1-based ASCII page keys via ``_PAGE_NUMBER_RE``, optional upper
+    bounds against ``total_pages``, finite angles strictly in ``(-360, 360)``, and at
+    least one non-zero angle.
     """
     if isinstance(raw, str):
         if not raw.strip():
@@ -721,7 +727,7 @@ def validate_page_rotations_syntax(raw: str | dict) -> dict[str, float]:
     if max_entries > 0 and len(parsed) > max_entries:
         raise InvalidRequest(f"page_rotations may contain at most {max_entries} page entries.")
 
-    normalized: dict[str, float] = {}
+    result: dict[int, float] = {}
     for key, val in parsed.items():
         if isinstance(key, bool):
             raise InvalidRequest(
@@ -740,6 +746,8 @@ def validate_page_rotations_syntax(raw: str | dict) -> dict[str, float]:
             raise InvalidRequest(
                 f"Invalid page number {key!r} in page_rotations: must be a 1-based integer."
             )
+        if total_pages is not None and page_num > total_pages:
+            raise InvalidRequest(f"Page {page_num} out of range: file has {total_pages} pages.")
 
         if isinstance(val, bool) or not isinstance(val, (int, float)):
             raise InvalidRequest(
@@ -754,9 +762,36 @@ def validate_page_rotations_syntax(raw: str | dict) -> dict[str, float]:
             raise InvalidRequest(
                 f"Invalid rotation angle {val} for page {page_num}: must be between -360 and 360 degrees."
             )
-        normalized[str(page_num)] = angle
+        result[page_num] = angle
 
-    if all(angle == 0 for angle in normalized.values()):
+    if all(angle == 0 for angle in result.values()):
         raise InvalidRequest("At least one page must have a non-zero rotation angle.")
 
-    return normalized
+    return result
+
+
+def validate_page_rotations_syntax(raw: str | dict) -> dict[str, float]:
+    """Validate ``page_rotations`` syntax without requiring a page count.
+
+    Accepts a non-empty dict (or JSON object string) mapping 1-based ASCII page numbers
+    to finite non-zero angles strictly in ``(-360, 360)``. Returns a normalized
+    ``{page_str: angle}`` map suitable for JSON serialization.
+    """
+    parsed = _parse_page_rotations_core(raw, total_pages=None)
+    return {str(page_num): angle for page_num, angle in parsed.items()}
+
+
+def parse_page_rotations(
+    raw: str | dict | None,
+    total_pages: int,
+) -> dict[int, float] | None:
+    """Parse ``page_rotations`` into a 1-based ``{page_num: angle}`` map.
+
+    Returns ``None`` when ``raw`` is ``None`` or a blank string; otherwise delegates
+    to ``_parse_page_rotations_core`` with ``total_pages`` upper-bound validation.
+    """
+    if raw is None:
+        return None
+    if isinstance(raw, str) and not raw.strip():
+        return None
+    return _parse_page_rotations_core(raw, total_pages=total_pages)

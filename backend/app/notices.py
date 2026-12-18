@@ -20,8 +20,10 @@ CODE_HEADER = "X-Job-Code"
 # Compress ---------------------------------------------------------------------------------
 ALREADY_OPTIMIZED = "ALREADY_OPTIMIZED"
 IMAGE_ALREADY_OPTIMIZED = "IMAGE_ALREADY_OPTIMIZED"
+IMAGE_METADATA_STRIPPED_ONLY = "IMAGE_METADATA_STRIPPED_ONLY"
 IMAGE_ALREADY_SMALLER = "IMAGE_ALREADY_SMALLER"
 TARGET_ALREADY_MET = "TARGET_ALREADY_MET"
+TARGET_MET_METADATA_STRIPPED = "TARGET_MET_METADATA_STRIPPED"
 TARGET_NOT_REACHED = "TARGET_NOT_REACHED"
 
 # Compare ----------------------------------------------------------------------------------
@@ -55,8 +57,10 @@ SCANNED_NO_TABLES = "SCANNED_NO_TABLES"
 _MESSAGES: dict[str, str] = {
     ALREADY_OPTIMIZED: "This PDF is already optimized; original file returned.",
     IMAGE_ALREADY_OPTIMIZED: "This image is already optimized at this level, so it was not compressed further.",
+    IMAGE_METADATA_STRIPPED_ONLY: "This image was already optimized, so it was re-encoded only to strip metadata.",
     IMAGE_ALREADY_SMALLER: "This image is already smaller than the target dimensions; the original file was returned.",
     TARGET_ALREADY_MET: "The file is already at or below the target size, so it was not compressed further.",
+    TARGET_MET_METADATA_STRIPPED: "This image was already at or below the target size, so it was re-encoded only to strip metadata.",
     TARGET_NOT_REACHED: "The target size could not be reached; the closest result is returned.",
     COMPARE_TIMED_OUT: "Comparison stopped early; showing partial results.",
     COMPARE_TRUNCATED: "Some change highlights were omitted because there were too many.",

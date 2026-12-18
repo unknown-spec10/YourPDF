@@ -6,7 +6,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   pathname: '/compress',
-  takeFile: vi.fn(),
   takeFiles: vi.fn(),
   stashFile: vi.fn(),
   stashFiles: vi.fn(),
@@ -22,6 +21,7 @@ const mocks = vi.hoisted(() => ({
     error: null as string | null,
     isEncrypted: false,
   },
+  encryptedFileNames: new Set<string>(),
   submitJob: vi.fn(),
 }))
 
@@ -30,6 +30,10 @@ vi.mock('@/components/pdf/usePdfDocument', () => ({
     source
       ? mocks.pdfDocState
       : { doc: null, pageCount: 0, loading: false, error: null, isEncrypted: false },
+  usePdfEncryptedFiles: (files: ReadonlyArray<File>, enabled = true) =>
+    enabled
+      ? new Set(files.filter((file) => mocks.encryptedFileNames.has(file.name)))
+      : new Set<File>(),
 }))
 
 vi.mock('@/lib/api', async (importOriginal) => {
@@ -45,7 +49,6 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
   stashFiles: mocks.stashFiles,
-  takeFile: mocks.takeFile,
   takeFiles: mocks.takeFiles,
   clearHandoff: mocks.clearHandoff,
 }))
@@ -142,11 +145,10 @@ vi.mock('fflate', async (importOriginal) => {
 import ImageResultGallery from '../ImageResultGallery'
 import ToolShell, { ToolShellResetButton } from '../ToolShell'
 
-// Shared defaults for describes that don't set their own: takeFile must
+// Shared defaults for describes that don't set their own: takeFiles must
 // resolve (mount effect chains .then on it) and stash/clear must not throw.
 beforeEach(() => {
   mocks.pathname = '/compress'
-  mocks.takeFile.mockResolvedValue(null)
   mocks.takeFiles.mockResolvedValue([])
   mocks.stashFile.mockResolvedValue(undefined)
   mocks.stashFiles.mockResolvedValue(undefined)
@@ -233,7 +235,6 @@ function renderShell(overrides: Partial<Parameters<typeof ToolShell>[0]> = {}) {
 describe('ToolShell batch mode', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mocks.takeFile.mockResolvedValue(null)
     URL.createObjectURL = vi.fn(() => 'blob:batch-result')
     URL.revokeObjectURL = vi.fn()
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
@@ -354,7 +355,6 @@ describe('ToolShell batch mode', () => {
 describe('ToolShell result screen', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mocks.takeFile.mockResolvedValue(null)
     mocks.stashFile.mockResolvedValue(undefined)
   })
 
@@ -555,7 +555,6 @@ describe('ToolShell result screen', () => {
 describe('ToolShell batch post-run actions', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mocks.takeFile.mockResolvedValue(null)
     mocks.stashFile.mockResolvedValue(undefined)
     URL.createObjectURL = vi.fn(() => 'blob:batch-result')
     URL.revokeObjectURL = vi.fn()
@@ -1771,7 +1770,6 @@ describe('ToolShell encrypted PDF unlock handoff', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.pathname = '/compress'
-    mocks.takeFile.mockResolvedValue(null)
     mocks.stashFile.mockResolvedValue(undefined)
     mocks.pdfDocState = {
       doc: null,
@@ -2096,10 +2094,13 @@ describe('ToolShell encrypted PDF unlock handoff', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
 
     await waitFor(() => expect(screen.getByText('Done')).toBeInTheDocument())
-    const unlockButton = await screen.findByRole('button', { name: /Unlock PDF/i })
-    // With undownloaded finished items, Unlock PDF is clickable and asks for inline confirmation.
-    expect(unlockButton).not.toBeDisabled()
-    fireEvent.click(unlockButton)
+    // Inline unlock card opens automatically below the ENCRYPTED_PDF error banner.
+    expect(await screen.findByTestId('inline-pdf-unlock-card')).toBeInTheDocument()
+
+    // With undownloaded finished items, Open Unlock PDF fallback asks for inline confirmation.
+    const fallbackButton = screen.getByRole('button', { name: 'Open Unlock PDF' })
+    expect(fallbackButton).not.toBeDisabled()
+    fireEvent.click(fallbackButton)
     expect(
       screen.getByText(/1 finished file has not been downloaded yet\. Leave this queue to unlock\?/i),
     ).toBeInTheDocument()
@@ -2107,16 +2108,82 @@ describe('ToolShell encrypted PDF unlock handoff', () => {
 
     // Dismissing confirmation keeps the user in the queue.
     fireEvent.click(screen.getByRole('button', { name: 'Stay' }))
-    expect(screen.queryByRole('button', { name: 'Open Unlock PDF' })).toBeNull()
+    expect(
+      screen.queryByText(/1 finished file has not been downloaded yet\. Leave this queue to unlock\?/i),
+    ).toBeNull()
 
     // Downloading the finished item marks it downloaded without removing the row,
-    // so Unlock PDF proceeds directly on click.
+    // so Open Unlock PDF proceeds directly on click.
     fireEvent.click(screen.getByRole('link', { name: /Download compressed_normal\.pdf/i }))
     expect(screen.getByText('normal.pdf')).toBeInTheDocument()
 
-    fireEvent.click(unlockButton)
+    fireEvent.click(screen.getByRole('button', { name: 'Open Unlock PDF' }))
     await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledWith('/unlock', lockedFile))
     expect(mocks.push).toHaveBeenCalledWith('/unlock?returnTo=%2Fcompress')
+  })
+
+  it('detects encrypted PDFs upfront in batch mode, unlocks in place, and auto-retries post-error ENCRYPTED_PDF rows', async () => {
+    mocks.encryptedFileNames = new Set(['locked.pdf'])
+    mocks.submitJob.mockReset()
+    mocks.submitJob.mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: { get: () => 'application/pdf' },
+      blob: async () => new Blob(['%PDF-1.4 unlocked-bytes'], { type: 'application/pdf' }),
+      json: async () => ({}),
+    })
+
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const file = (init?.body as FormData).get('file') as File
+      if (file.name === 'locked.pdf' && file.size < 12) {
+        return {
+          ok: false,
+          status: 422,
+          headers: { get: () => 'application/json' },
+          json: async () => ({
+            detail: 'Unlock this PDF before compressing it.',
+            code: 'ENCRYPTED_PDF',
+          }),
+          blob: async () => new Blob(),
+        }
+      }
+      return pdfResponse(`compressed_${file.name}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    try {
+      renderShell()
+      const normalFile = new File(['%PDF-1.4 ok'], 'normal.pdf', { type: 'application/pdf' })
+      const lockedFile = new File(['%PDF-enc'], 'locked.pdf', { type: 'application/pdf' })
+      dropFiles([normalFile, lockedFile])
+
+      // Upfront encryption detection marks only locked.pdf as Password-protected before Process.
+      expect(await screen.findByText('Password-protected')).toBeInTheDocument()
+      expect(screen.getByText('Queued')).toBeInTheDocument()
+      expect(screen.queryByTestId('inline-pdf-unlock-card')).toBeNull()
+
+      // Running without unlocking first completes normal.pdf and opens inline unlock on locked.pdf.
+      fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+      await waitFor(() => expect(screen.getByText('Done')).toBeInTheDocument())
+      expect(await screen.findByTestId('inline-pdf-unlock-card')).toBeInTheDocument()
+
+      // Unlocking in place replaces locked.pdf, preserves normal.pdf download, and auto-retries only locked.pdf.
+      mocks.encryptedFileNames = new Set()
+      fireEvent.change(screen.getByLabelText('PDF password'), {
+        target: { value: 'unlock-secret' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: /Unlock & continue/i }))
+
+      await waitFor(() => expect(screen.getAllByText('Done')).toHaveLength(2))
+      expect(screen.queryByTestId('inline-pdf-unlock-card')).toBeNull()
+      expect(screen.getByRole('link', { name: /Download compressed_normal\.pdf/i })).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: /Download compressed_locked\.pdf/i })).toBeInTheDocument()
+      // normal.pdf was processed once; locked.pdf was processed twice (initial fail + auto-retry).
+      expect(fetchMock).toHaveBeenCalledTimes(3)
+    } finally {
+      mocks.encryptedFileNames = new Set()
+      vi.unstubAllGlobals()
+    }
   })
 })
 
@@ -2124,7 +2191,6 @@ describe('ToolShell single-file batch escalation', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.pathname = '/compress'
-    mocks.takeFile.mockResolvedValue(null)
     mocks.stashFile.mockResolvedValue(undefined)
     mocks.clearHandoff.mockResolvedValue(undefined)
   })
@@ -2328,7 +2394,6 @@ describe('ToolShell batch resilience guards', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.pathname = '/compress'
-    mocks.takeFile.mockResolvedValue(null)
     mocks.stashFile.mockResolvedValue(undefined)
     mocks.clearHandoff.mockResolvedValue(undefined)
     mocks.failZip = false

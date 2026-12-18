@@ -2,7 +2,11 @@
 
 import { useState } from 'react'
 import { Key, Unlock } from 'lucide-react'
-import { ReturnContinueButton, ReturnHandoffError } from '@/components/tool/ReturnHandoff'
+import {
+  ReturnContinueButton,
+  ReturnHandoffError,
+  ReturnOriginBanner,
+} from '@/components/tool/ReturnHandoff'
 import ToolShell from '@/components/tool/ToolShell'
 import FormField from '@/components/tool/FormField'
 import PasswordInput from '@/components/tool/PasswordInput'
@@ -102,6 +106,14 @@ export default function UnlockPage() {
         enablePdfPreview
         previewFileName={downloadFileName}
         errorTitle="Decryption Failed"
+        contextBanner={
+          returnTool ? (
+            <ReturnOriginBanner
+              message={`Sent from ${returnTool.name} after a password-protected PDF error. Once unlocked, you can continue directly in ${returnTool.name}.`}
+              onChangeFile={handleReset}
+            />
+          ) : null
+        }
         settings={
           <>
             <span className="text-[13px] font-semibold">01 — Password</span>

@@ -574,15 +574,6 @@ export function usePdfPageCountsWithStatus(
   return { counts, encryptedKeys }
 }
 
-/**
- * Shared ref-counted page-count hook for multi-file workspaces (e.g. `/merge`).
- */
-export function usePdfPageCounts(
-  entries: ReadonlyArray<PdfPageCountEntry>,
-): Record<string, number> {
-  return usePdfPageCountsWithStatus(entries).counts
-}
-
 export interface CachedPdfDocument {
   doc: PDFDocumentProxy | null
   pageCount: number
@@ -713,14 +704,16 @@ export function usePdfDocumentCache(
 }
 
 interface ActiveEncryptionRecord {
-  cacheEntry: CacheEntry
-  cancelled: boolean
+  encrypted: boolean
 }
 
+const ENCRYPTION_PROBE_CONCURRENCY = 2
+
 /**
- * Shared ref-counted encryption detector for multi-file workspaces (e.g. `/workflows`).
- * Acquires entries from the shared PDF.js document cache without issuing `/api/v1/pdf-info`
- * fallbacks and returns the set of `File` instances that triggered `PasswordException`.
+ * Shared encryption detector for multi-file workspaces (e.g. `/workflows`, batch queue).
+ * Acquires documents from the shared PDF.js document cache two at a time, releases each
+ * cache reference immediately after classification, and returns the set of `File`
+ * instances that triggered `PasswordException`.
  */
 function isPdfFile(file: File): boolean {
   return file.type === 'application/pdf' || /\.pdf$/i.test(file.name)
@@ -731,18 +724,17 @@ export function usePdfEncryptedFiles(
   enabled = true,
 ): ReadonlySet<File> {
   const [encryptedFiles, setEncryptedFiles] = useState<Set<File>>(() => new Set())
-  const activeRef = useRef<Map<File, ActiveEncryptionRecord>>(new Map())
+  const classifiedRef = useRef<Map<File, ActiveEncryptionRecord>>(new Map())
+  const activeEntriesRef = useRef<Map<File, CacheEntry>>(new Map())
 
   useEffect(() => {
-    const active = activeRef.current
+    const activeEntries = activeEntriesRef.current
     const targetFiles = enabled ? new Set(files.filter(isPdfFile)) : new Set<File>()
 
     let removedAny = false
-    for (const [file, record] of active.entries()) {
+    for (const file of [...classifiedRef.current.keys()]) {
       if (!targetFiles.has(file)) {
-        record.cancelled = true
-        releaseDocument(record.cacheEntry)
-        active.delete(file)
+        classifiedRef.current.delete(file)
         removedAny = true
       }
     }
@@ -751,7 +743,7 @@ export function usePdfEncryptedFiles(
         let changed = false
         const next = new Set<File>()
         for (const file of prev) {
-          if (targetFiles.has(file)) {
+          if (targetFiles.has(file) && classifiedRef.current.get(file)?.encrypted) {
             next.add(file)
           } else {
             changed = true
@@ -763,48 +755,58 @@ export function usePdfEncryptedFiles(
 
     if (!enabled) return
 
-    for (const file of targetFiles) {
-      if (active.has(file)) continue
+    const pending = [...targetFiles].filter((file) => !classifiedRef.current.has(file))
+    if (pending.length === 0) return
+
+    let cancelled = false
+    const probe = async (file: File) => {
       const cacheEntry = acquireDocument(file)
-      const record: ActiveEncryptionRecord = {
-        cacheEntry,
-        cancelled: false,
+      activeEntries.set(file, cacheEntry)
+      try {
+        if (!cacheEntry.doc) await cacheEntry.promise
+        if (!cancelled) {
+          classifiedRef.current.set(file, { encrypted: false })
+        }
+      } catch (reason) {
+        if (cancelled) return
+        const err = reason as { name?: string } | undefined
+        if (err?.name === 'PasswordException') {
+          classifiedRef.current.set(file, { encrypted: true })
+          setEncryptedFiles((prev) => {
+            if (prev.has(file)) return prev
+            const next = new Set(prev)
+            next.add(file)
+            return next
+          })
+        } else {
+          classifiedRef.current.set(file, { encrypted: false })
+        }
+      } finally {
+        if (activeEntries.get(file) === cacheEntry) {
+          activeEntries.delete(file)
+          releaseDocument(cacheEntry)
+        }
       }
-      active.set(file, record)
+    }
 
-      if (cacheEntry.doc) continue
+    const worker = async () => {
+      while (!cancelled) {
+        const file = pending.shift()
+        if (!file) return
+        await probe(file)
+      }
+    }
+    const workerCount = Math.min(ENCRYPTION_PROBE_CONCURRENCY, pending.length)
+    void Promise.all(Array.from({ length: workerCount }, () => worker()))
 
-      cacheEntry.promise.then(
-        () => {
-          // Opened cleanly — not encrypted.
-        },
-        (reason) => {
-          if (record.cancelled) return
-          const err = reason as { name?: string } | undefined
-          if (err?.name === 'PasswordException') {
-            setEncryptedFiles((prev) => {
-              if (prev.has(file)) return prev
-              const next = new Set(prev)
-              next.add(file)
-              return next
-            })
-          }
-        },
-      )
+    return () => {
+      cancelled = true
+      for (const [file, entry] of activeEntries) {
+        activeEntries.delete(file)
+        releaseDocument(entry)
+      }
     }
   }, [enabled, files])
 
-  useEffect(() => {
-    const active = activeRef.current
-    return () => {
-      for (const record of active.values()) {
-        record.cancelled = true
-        releaseDocument(record.cacheEntry)
-      }
-      active.clear()
-    }
-  }, [])
-
   return encryptedFiles
 }
-

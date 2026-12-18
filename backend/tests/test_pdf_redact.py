@@ -1161,3 +1161,65 @@ def test_detect_pii_probe_short_circuits_with_max_matches_one(tmp_path, monkeypa
     assert recorded_calls[1][1] > 0
     assert recorded_calls[1][2] == pii.MAX_PII_MATCHES
     assert len(result["matches"]) == 4
+
+
+def test_detect_pii_get_text_clears_text_preserve_images(tmp_path, monkeypatch):
+    import app.tasks.pdf.redact.engine as engine
+
+    img = PILImage.new("RGB", (64, 64), (30, 120, 200))
+    img_buf = io.BytesIO()
+    img.save(img_buf, format="PNG")
+    img_bytes = img_buf.getvalue()
+
+    pdf_path = tmp_path / "mixed_density_images.pdf"
+    doc = pymupdf.open()
+
+    # Page 0: default (len(plain) <= 4000) -> rawdict branch.
+    page0 = doc.new_page(width=595, height=842)
+    page0.insert_image(pymupdf.Rect(50, 50, 200, 200), stream=img_bytes)
+    page0.insert_text((50, 250), "Contact alice@example.com for details.", fontsize=12)
+
+    # Page 1: dense (len(plain) > 4000) -> dict branch.
+    page1 = doc.new_page(width=595, height=842)
+    page1.insert_image(pymupdf.Rect(50, 50, 200, 200), stream=img_bytes)
+    page1.insert_text((50, 240), "Contact bob@example.com for details.", fontsize=12)
+    filler = " ".join(f"word{i:04d}" for i in range(520))
+    page1.insert_textbox(pymupdf.Rect(50, 260, 545, 810), filler, fontsize=7)
+
+    assert len(doc[0].get_text("text")) <= 4000
+    assert len(doc[1].get_text("text")) > 4000
+    doc.save(pdf_path)
+    doc.close()
+
+    orig_get_text = pymupdf.Page.get_text
+    calls: list[tuple[int, str, int | None]] = []
+
+    def spy_get_text(self, option="text", *args, **kwargs):
+        calls.append((self.number, option, kwargs.get("flags")))
+        return orig_get_text(self, option, *args, **kwargs)
+
+    expected_dict_flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+    expected_rawdict_flags = pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+    monkeypatch.setattr(pymupdf.Page, "get_text", spy_get_text)
+
+    result = engine.detect_pii(
+        str(pdf_path),
+        categories=["email"],
+        custom_terms=[],
+    )
+
+    assert calls == [
+        (0, "text", None),
+        (0, "rawdict", expected_rawdict_flags),
+        (1, "text", None),
+        (1, "dict", expected_dict_flags),
+    ]
+    assert result["scanned_pages"] == []
+    assert len(result["matches"]) == 2
+    assert [m["page"] for m in result["matches"]] == [0, 1]
+    for match in result["matches"]:
+        assert match["category"] == "email"
+        assert match["rects"]
+        x0, y0, x1, y1 = match["bbox"]
+        assert 0.0 <= x0 < x1 <= 1.0
+        assert 0.0 <= y0 < y1 <= 1.0

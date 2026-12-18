@@ -47,6 +47,7 @@ vi.mock('@/components/pdf/PdfFirstPage', () => ({
 vi.mock('@/components/pdf/usePdfDocument', () => ({
   usePdfDocument: () => mocks.pdfDocState,
   usePdfPageCount: () => mocks.pageCountState,
+  usePdfEncryptedFiles: () => new Set<File>(),
 }))
 
 vi.mock('@/lib/api', async (importOriginal) => {

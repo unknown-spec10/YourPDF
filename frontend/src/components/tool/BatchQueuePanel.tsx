@@ -1,14 +1,15 @@
 'use client'
 
-import type { ReactNode } from 'react'
+import { useCallback, useMemo, type ReactNode } from 'react'
 import { AlertTriangle } from 'lucide-react'
 
+import { usePdfEncryptedFiles } from '@/components/pdf/usePdfDocument'
 import AlertBanner from '@/components/tool/AlertBanner'
 import { BatchItemRow, BatchToolbar } from '@/components/tool/BatchParts'
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import type { BatchItem, BatchJob } from '@/hooks/useBatchJob'
 import type { RecoveryCode } from '@/hooks/useToolHandoffs'
-import type { Tool } from '@/lib/tools'
+import { normalizeToolRoute, type Tool } from '@/lib/tools'
 
 export interface BatchQueuePanelProps {
   batchJob: BatchJob
@@ -20,6 +21,10 @@ export interface BatchQueuePanelProps {
   onClear: () => void
   onRemove: (id: string) => void
   route?: string
+  /** Enable client-side encryption pre-scan and per-row inline unlock drawer. */
+  inlineUnlockEnabled?: boolean
+  /** Verb inserted into InlinePdfUnlockCard ("unlock and continue <verb> in place"). */
+  unlockActionVerb?: string
   /** Optional batch-wide chaining targets for `BatchToolbar`. */
   chainableTools?: Tool[]
   busyChainAllTarget?: string | null
@@ -71,6 +76,8 @@ export default function BatchQueuePanel({
   onClear,
   onRemove,
   route = '',
+  inlineUnlockEnabled = false,
+  unlockActionVerb,
   chainableTools,
   busyChainAllTarget = null,
   onChainAll,
@@ -98,6 +105,22 @@ export default function BatchQueuePanel({
   listClassName = 'flex max-h-[62vh] flex-col gap-2 overflow-y-auto p-3',
 }: BatchQueuePanelProps) {
   const noticeCount = batchJob.items.filter((item) => Boolean(item.notice)).length
+  const canInlineUnlock = inlineUnlockEnabled && normalizeToolRoute(route) !== '/unlock'
+  const queueFiles = useMemo(() => batchJob.items.map((item) => item.file), [batchJob.items])
+  const encryptedFiles = usePdfEncryptedFiles(queueFiles, canInlineUnlock)
+
+  const handleInlineUnlock = useCallback(
+    (item: BatchItem, unlockedFile: File) => {
+      if (batchJob.isRunning || item.status === 'processing') return
+      const shouldAutoRetry =
+        item.status === 'error' && item.errorCode === 'ENCRYPTED_PDF' && canStart
+      batchJob.replaceFile(item.id, unlockedFile)
+      if (shouldAutoRetry) {
+        void batchJob.retryItem(item.id)
+      }
+    },
+    [batchJob, canStart],
+  )
 
   const queueCard = (
     <div
@@ -133,12 +156,15 @@ export default function BatchQueuePanel({
               ocrDisabled={batchJob.isRunning}
               undownloadedDoneCount={batchJob.undownloadedDoneCount}
               isDownloaded={batchJob.downloadedIds.has(item.id)}
+              isEncrypted={canInlineUnlock && encryptedFiles.has(item.file)}
+              unlockActionVerb={unlockActionVerb}
               onDownload={(id) => batchJob.markDownloaded([id])}
               onRetry={(id) => void batchJob.retryItem(id)}
               onRemove={onRemove}
               onChain={onChainItem}
               onRecover={onRecoverItem}
               onUnlock={onUnlockItem}
+              onInlineUnlock={canInlineUnlock ? handleInlineUnlock : undefined}
               onOcr={onOcrItem}
             />
           )

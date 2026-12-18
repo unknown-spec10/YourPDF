@@ -1,5 +1,30 @@
-import { fireEvent, render, screen } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const panelMocks = vi.hoisted(() => ({
+  push: vi.fn(),
+  submitJob: vi.fn(),
+  encryptedNames: new Set<string>(),
+  usePdfEncryptedFilesSpy: vi.fn(),
+}))
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: panelMocks.push }),
+  usePathname: () => '/compress',
+}))
+
+vi.mock('@/lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api')>()
+  return { ...actual, submitJob: panelMocks.submitJob }
+})
+
+vi.mock('@/components/pdf/usePdfDocument', () => ({
+  usePdfEncryptedFiles: (files: ReadonlyArray<File>, enabled = true) => {
+    panelMocks.usePdfEncryptedFilesSpy(files, enabled)
+    if (!enabled) return new Set<File>()
+    return new Set(files.filter((file) => panelMocks.encryptedNames.has(file.name)))
+  },
+}))
 
 import BatchQueuePanel from '../BatchQueuePanel'
 import type { BatchItem, BatchJob } from '@/hooks/useBatchJob'
@@ -31,6 +56,7 @@ function createBatchJob(overrides: Partial<BatchJob> = {}): BatchJob {
     hasUnprotectedResults: false,
     addFiles: vi.fn(),
     removeFile: vi.fn(),
+    replaceFile: vi.fn(),
     start: vi.fn().mockResolvedValue(undefined),
     cancel: vi.fn(),
     retryItem: vi.fn().mockResolvedValue(undefined),
@@ -44,6 +70,11 @@ function createBatchJob(overrides: Partial<BatchJob> = {}): BatchJob {
 }
 
 describe('BatchQueuePanel', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    panelMocks.encryptedNames = new Set()
+  })
+
   it('renders BatchToolbar, alerts, LiveStatusRegion addMessage, and BatchItemRow items', () => {
     const clearZipError = vi.fn()
     const onDismissChainError = vi.fn()
@@ -140,5 +171,121 @@ describe('BatchQueuePanel', () => {
     expect(screen.getByTestId('custom-header')).toBeInTheDocument()
     expect(screen.getByTestId('custom-footer')).toBeInTheDocument()
     expect(screen.getByTestId('batch-queue')).toBeInTheDocument()
+  })
+
+  it('pre-scans encrypted PDFs when inlineUnlockEnabled, unlocks in place without retrying queued items, and skips pre-scan on /unlock', async () => {
+    panelMocks.encryptedNames = new Set(['beta.pdf'])
+    panelMocks.submitJob.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => 'application/pdf' },
+      blob: async () => new Blob(['%PDF-1.4 unlocked'], { type: 'application/pdf' }),
+      json: async () => ({}),
+    })
+
+    const replaceFile = vi.fn()
+    const retryItem = vi.fn().mockResolvedValue(undefined)
+    const batchJob = createBatchJob({ replaceFile, retryItem })
+
+    const { rerender } = render(
+      <BatchQueuePanel
+        batchJob={batchJob}
+        canStart
+        zipStem="compress_batch"
+        onZipStemChange={vi.fn()}
+        resolvedZipName="compress_batch.zip"
+        onClear={vi.fn()}
+        onRemove={vi.fn()}
+        route="/compress"
+        inlineUnlockEnabled
+        unlockActionVerb="compressing"
+      />,
+    )
+
+    expect(panelMocks.usePdfEncryptedFilesSpy).toHaveBeenCalledWith(
+      batchJob.items.map((item) => item.file),
+      true,
+    )
+    expect(screen.getByText('Password-protected')).toBeInTheDocument()
+    expect(screen.getByText('Queued')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /Unlock beta\.pdf/i }))
+    fireEvent.change(screen.getByLabelText('PDF password'), { target: { value: 'unlock-secret' } })
+    fireEvent.click(screen.getByRole('button', { name: /Unlock & continue/i }))
+
+    await waitFor(() => expect(replaceFile).toHaveBeenCalledTimes(1))
+    expect(replaceFile.mock.calls[0][0]).toBe('item-2')
+    expect((replaceFile.mock.calls[0][1] as File).name).toBe('beta.pdf')
+    expect(retryItem).not.toHaveBeenCalled()
+
+    // On /unlock, encryption pre-scan is disabled even if inlineUnlockEnabled is passed.
+    panelMocks.usePdfEncryptedFilesSpy.mockClear()
+    rerender(
+      <BatchQueuePanel
+        batchJob={batchJob}
+        canStart
+        zipStem="unlock_batch"
+        onZipStemChange={vi.fn()}
+        resolvedZipName="unlock_batch.zip"
+        onClear={vi.fn()}
+        onRemove={vi.fn()}
+        route="/unlock"
+        inlineUnlockEnabled
+      />,
+    )
+    expect(panelMocks.usePdfEncryptedFilesSpy).toHaveBeenCalledWith(
+      batchJob.items.map((item) => item.file),
+      false,
+    )
+    expect(screen.queryByText('Password-protected')).toBeNull()
+  })
+
+  it('auto-retries an ENCRYPTED_PDF failed row after inline unlock when idle and canStart is true', async () => {
+    panelMocks.submitJob.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => 'application/pdf' },
+      blob: async () => new Blob(['%PDF-1.4 unlocked'], { type: 'application/pdf' }),
+      json: async () => ({}),
+    })
+
+    const replaceFile = vi.fn()
+    const retryItem = vi.fn().mockResolvedValue(undefined)
+    const lockedFile = new File(['%PDF-1.4'], 'locked.pdf', { type: 'application/pdf' })
+    const batchJob = createBatchJob({
+      items: [
+        {
+          id: 'item-err',
+          file: lockedFile,
+          status: 'error',
+          error: 'This PDF is password-protected.',
+          errorCode: 'ENCRYPTED_PDF',
+        },
+      ],
+      replaceFile,
+      retryItem,
+    })
+
+    render(
+      <BatchQueuePanel
+        batchJob={batchJob}
+        canStart
+        zipStem="workflow_batch"
+        onZipStemChange={vi.fn()}
+        resolvedZipName="workflow_batch.zip"
+        onClear={vi.fn()}
+        onRemove={vi.fn()}
+        route="/workflows"
+        inlineUnlockEnabled
+        unlockActionVerb="running this workflow"
+      />,
+    )
+
+    expect(screen.getByTestId('inline-pdf-unlock-card')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('PDF password'), { target: { value: 'unlock-secret' } })
+    fireEvent.click(screen.getByRole('button', { name: /Unlock & continue/i }))
+
+    await waitFor(() => expect(replaceFile).toHaveBeenCalledTimes(1))
+    expect(retryItem).toHaveBeenCalledWith('item-err')
   })
 })

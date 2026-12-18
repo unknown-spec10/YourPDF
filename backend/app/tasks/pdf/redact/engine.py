@@ -115,9 +115,11 @@ def detect_pii(
             # Dense pages are disproportionately expensive in rawdict. Span boxes still
             # give correct line-level redaction rectangles after normalization.
             if len(plain) > 4000:
-                flat = pii.flatten_dict(page.get_text("dict"))
+                dict_flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+                flat = pii.flatten_dict(page.get_text("dict", flags=dict_flags))
             else:
-                flat = pii.flatten_rawdict(page.get_text("rawdict"))
+                rawdict_flags = pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+                flat = pii.flatten_rawdict(page.get_text("rawdict", flags=rawdict_flags))
             if budget_exhausted():
                 truncated = True
                 timed_out = True

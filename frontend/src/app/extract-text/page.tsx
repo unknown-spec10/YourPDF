@@ -1,7 +1,6 @@
 'use client'
 
 import { useDeferredValue, useMemo, useState } from 'react'
-import { useRouter } from 'next/navigation'
 import {
   FileText,
   RefreshCw,
@@ -11,18 +10,18 @@ import {
   Download,
   SlidersHorizontal,
 } from 'lucide-react'
+import AlertBanner from '@/components/tool/AlertBanner'
 import ToolShell from '@/components/tool/ToolShell'
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import FormField from '@/components/tool/FormField'
 import { useFileJob } from '@/hooks/useFileJob'
+import { useToolHandoffs } from '@/hooks/useToolHandoffs'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
-import { useAppStore } from '@/lib/store'
 import { outputFileName } from '@/lib/filenames'
 import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
-import { stashFile } from '@/lib/handoff'
 
 type ExtractTextArgs = { file: File; export_txt: boolean }
 
@@ -33,7 +32,6 @@ const HIGHLIGHT_LIMIT = 200
 const NO_TEXT_SENTINEL = 'No text could be extracted from this document.'
 
 export default function ExtractTextPage() {
-  const router = useRouter()
   const [file, setFile] = useState<File | null>(null)
 
   // Text display states
@@ -43,6 +41,7 @@ export default function ExtractTextPage() {
   const fileUrl = useObjectUrl(file)
 
   const job = useFileJob<ExtractTextArgs>(extractTextSubmitter)
+  const { ocrBusy, ocrError, clearOcrError, handoffToOcr } = useToolHandoffs('/extract-text')
 
   // Derived, not copied into state: a failed re-submit clears `job.data`, and a local copy
   // would keep showing the previous document's text.
@@ -57,26 +56,27 @@ export default function ExtractTextPage() {
   // "extracted content" produced 8 words / 46 characters for a scan. Treat it as a zero result.
   const hasText = extractedText.trim().length > 0 && extractedText.trim() !== NO_TEXT_SENTINEL
 
-  const handleOcrHandoff = async () => {
-    if (!file) return
-    await stashFile('/ocr', file)
-    useAppStore.getState().clearDirtyWorkspace('/extract-text')
-    router.push('/ocr')
+  const handleFileAccepted = (nextFile: File) => {
+    clearOcrError()
+    setFile(nextFile)
   }
 
   const handleSubmit = async () => {
     if (!file) return
+    clearOcrError()
     await job.submit({ file, export_txt: false })
   }
 
   const handleReset = () => {
     setFile(null)
+    clearOcrError()
     job.reset()
     setSearchQuery('')
     setCopied(false)
   }
 
   const handleAdjustSettings = () => {
+    clearOcrError()
     setSearchQuery('')
     setCopied(false)
     job.reset()
@@ -258,19 +258,29 @@ export default function ExtractTextPage() {
               searchable, or try another file.
             </p>
             <button
-              onClick={() => void handleOcrHandoff()}
-              className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover cursor-pointer"
+              type="button"
+              disabled={!file || Boolean(ocrBusy)}
+              onClick={() => {
+                if (file) void handoffToOcr(file)
+              }}
+              className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:opacity-50 cursor-pointer"
             >
-              <FileText className="h-4 w-4" />
-              <span>Run OCR first</span>
+              <FileText className="h-4 w-4" aria-hidden="true" />
+              <span>{ocrBusy ? 'Opening OCR PDF...' : 'Run OCR first'}</span>
             </button>
             <button
+              type="button"
               onClick={handleReset}
               className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-border px-4 text-sm font-semibold transition-colors hover:bg-surface-2 cursor-pointer"
             >
-              <RefreshCw className="h-4 w-4 text-muted" />
+              <RefreshCw className="h-4 w-4 text-muted" aria-hidden="true" />
               <span>Try Another File</span>
             </button>
+            {ocrError ? (
+              <AlertBanner tone="danger" className="mt-1 w-full max-w-md" onDismiss={clearOcrError}>
+                {ocrError}
+              </AlertBanner>
+            ) : null}
           </div>
         </div>
       )
@@ -284,7 +294,7 @@ export default function ExtractTextPage() {
         title="Extract Text"
         subtitle="Extract text content from PDF files and download as txt or view instantly."
         file={file}
-        onFileAccepted={setFile}
+        onFileAccepted={handleFileAccepted}
         supportsBatch
         batch={{
           endpoint: '/api/v1/extract-text',

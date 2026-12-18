@@ -12,10 +12,13 @@ import {
   OFFICE_TOOLS,
   PDF_TOOLS,
   SEARCHABLE_TOOLS,
+  SUITE_DISPLAY_MODE,
   TOOL_COUNT,
+  TOOL_SUITE_LAYOUTS,
   TOOLS,
   getBatchChainableTools,
   getChainableTools,
+  getSuiteLayout,
   getToolSearchBadgeLabel,
   groupToolsByTone,
   searchTools,
@@ -415,5 +418,52 @@ describe('tool catalog', () => {
     expect(getToolSearchBadgeLabel(PDF_TOOLS[0])).toBe('PDF')
     expect(getToolSearchBadgeLabel(IMAGE_TOOLS[0])).toBe('Image')
     expect(getToolSearchBadgeLabel(OFFICE_TOOLS[0])).toBe('Office')
+  })
+
+  it('exposes shared suite display modes and layout helpers for browse surfaces', () => {
+    expect(SUITE_DISPLAY_MODE).toEqual({
+      all: 'grouped',
+      pdf: 'grouped',
+      image: 'flat',
+      office: 'flat',
+    })
+
+    const allLayout = getSuiteLayout('all')
+    expect(allLayout.displayMode).toBe('grouped')
+    expect(allLayout.tools).toEqual(TOOLS)
+    expect(allLayout.sections.map((section) => section.label)).toEqual([
+      'Organize',
+      'Optimize',
+      'Convert',
+      'Security',
+    ])
+
+    const pdfLayout = getSuiteLayout('pdf')
+    expect(pdfLayout.displayMode).toBe('grouped')
+    expect(pdfLayout.tools).toEqual(PDF_TOOLS)
+    expect(pdfLayout.sections.map((section) => section.label)).toEqual([
+      'Organize',
+      'Optimize',
+      'Convert',
+      'Security',
+    ])
+    expect(pdfLayout.sections.reduce((sum, section) => sum + section.tools.length, 0)).toBe(
+      PDF_TOOLS.length,
+    )
+
+    const imageLayout = getSuiteLayout('image')
+    expect(imageLayout.displayMode).toBe('flat')
+    expect(imageLayout.tools).toEqual(IMAGE_TOOLS)
+    expect(imageLayout.sections).toEqual([])
+
+    const officeLayout = getSuiteLayout('office')
+    expect(officeLayout.displayMode).toBe('flat')
+    expect(officeLayout.tools).toEqual(OFFICE_TOOLS)
+    expect(officeLayout.sections).toEqual([])
+
+    expect(TOOL_SUITE_LAYOUTS.map((suite) => suite.id)).toEqual(['pdf', 'image', 'office'])
+    for (const layout of [allLayout, ...TOOL_SUITE_LAYOUTS]) {
+      expect(layout.tools.some((tool) => tool.href === '/workflows')).toBe(false)
+    }
   })
 })

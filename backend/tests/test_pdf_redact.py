@@ -22,6 +22,7 @@ from app.tasks.pdf.redact.pii import (
     compile_custom_pattern,
     find_matches,
     flatten_dict,
+    flatten_rawdict,
     mask_preview,
     parse_hex_color,
     rects_for_range,
@@ -110,6 +111,101 @@ def test_flatten_dict_keeps_line_boxes():
     assert flat.text == "abc\ndef\n"
     assert flat.line_ids[:3] == [0, 0, 0]
     assert flat.line_ids[4:7] == [1, 1, 1]
+
+
+def test_flatten_dict_skips_non_text_empty_lines_and_reuses_span_box():
+    raw = {
+        "blocks": [
+            {"type": 1, "lines": [{"spans": [{"text": "img", "bbox": (0, 0, 10, 10)}]}]},
+            {
+                "type": 0,
+                "lines": [
+                    {"spans": [{"text": "", "bbox": (0, 0, 10, 10)}]},
+                    {
+                        "spans": [
+                            {"text": "ab", "bbox": [1, 2, 11, 12]},
+                            {"text": "c", "bbox": ()},
+                        ]
+                    },
+                    {"spans": [{"text": "d"}]},
+                ],
+            },
+        ]
+    }
+    flat = flatten_dict(raw)
+    assert flat.text == "abc\nd\n"
+    assert flat.bboxes == [
+        (1.0, 2.0, 11.0, 12.0),
+        (1.0, 2.0, 11.0, 12.0),
+        None,
+        None,
+        None,
+        None,
+    ]
+    assert flat.bboxes[0] is flat.bboxes[1]
+    assert flat.line_ids == [0, 0, 0, 0, 1, 1]
+
+
+def test_flatten_rawdict_handles_multiline_non_text_missing_boxes_and_empty_chars():
+    raw = {
+        "blocks": [
+            {
+                "type": 1,
+                "lines": [
+                    {"spans": [{"chars": [{"c": "X", "bbox": (0, 0, 5, 5)}]}]},
+                ],
+            },
+            {
+                "type": 0,
+                "lines": [
+                    {"spans": [{"chars": [{"c": ""}, {"c": None}, {}]}]},
+                    {
+                        "spans": [
+                            {
+                                "chars": [
+                                    {"c": "a", "bbox": (0, 0, 10, 10)},
+                                    {"c": "", "bbox": (10, 0, 15, 10)},
+                                    {"c": None, "bbox": (15, 0, 20, 10)},
+                                    {"c": "b", "bbox": [10, 0, 20, 10]},
+                                ]
+                            },
+                            {
+                                "chars": [
+                                    {"c": "c"},
+                                    {"c": "d", "bbox": None},
+                                ]
+                            },
+                        ]
+                    },
+                    {
+                        "spans": [
+                            {
+                                "chars": [
+                                    {"c": "e", "bbox": ()},
+                                    {"c": "f", "bbox": []},
+                                    {"c": "g", "bbox": (0, 12, 10, 22)},
+                                ]
+                            }
+                        ]
+                    },
+                ],
+            },
+        ]
+    }
+    flat = flatten_rawdict(raw)
+    assert flat.text == "abcd\nefg\n"
+    assert flat.bboxes == [
+        (0.0, 0.0, 10.0, 10.0),
+        (10.0, 0.0, 20.0, 10.0),
+        None,
+        None,
+        None,
+        None,
+        None,
+        (0.0, 12.0, 10.0, 22.0),
+        None,
+    ]
+    assert flat.line_ids == [0, 0, 0, 0, 0, 1, 1, 1, 1]
 
 
 def test_pii_categories_and_masking():
@@ -576,6 +672,90 @@ def test_encrypted_pdf_is_422_and_source_cap(tmp_path, monkeypatch):
     with pytest.raises(InvalidRequest) as excinfo:
         detect_pii_task(source, categories=["email"], custom_terms=[])
     assert excinfo.value.http_status == 400
+
+
+def _multipage_pdf(path, page_count: int) -> str:
+    doc = pymupdf.open()
+    for _ in range(page_count):
+        doc.new_page(width=200, height=200)
+    doc.save(path)
+    doc.close()
+    return str(path)
+
+
+def test_apply_redaction_enforces_max_source_pages(tmp_path, monkeypatch):
+    one_redaction = [{"page": 0, "x0": 0.1, "y0": 0.1, "x1": 0.2, "y1": 0.2}]
+
+    monkeypatch.setattr(settings, "max_source_pages", 2)
+    oversized = _multipage_pdf(tmp_path / "three_over.pdf", 3)
+    with pytest.raises(InvalidRequest) as excinfo:
+        apply_redaction_task(
+            oversized,
+            redactions=one_redaction,
+            strip_metadata=True,
+            fill_color="#000000",
+            original_filename="three.pdf",
+        )
+    assert excinfo.value.http_status == 400
+    assert excinfo.value.code == "SOURCE_BUDGET_EXCEEDED"
+
+    # At the configured limit: succeeds.
+    monkeypatch.setattr(settings, "max_source_pages", 3)
+    at_limit = _multipage_pdf(tmp_path / "three_ok.pdf", 3)
+    result = apply_redaction_task(
+        at_limit,
+        redactions=one_redaction,
+        strip_metadata=True,
+        fill_color="#000000",
+        original_filename="three.pdf",
+    )
+    out = pymupdf.open(stream=result.data, filetype="pdf")
+    assert out.page_count == 3
+    out.close()
+
+    # Limit disabled (0): succeeds.
+    monkeypatch.setattr(settings, "max_source_pages", 0)
+    unlimited = _multipage_pdf(tmp_path / "three_unlimited.pdf", 3)
+    result = apply_redaction_task(
+        unlimited,
+        redactions=one_redaction,
+        strip_metadata=True,
+        fill_color="#000000",
+        original_filename="three.pdf",
+    )
+    out = pymupdf.open(stream=result.data, filetype="pdf")
+    assert out.page_count == 3
+    out.close()
+
+
+def test_redact_apply_endpoint_enforces_max_source_pages(client: TestClient, tmp_path, monkeypatch):
+    pdf_bytes = open(_multipage_pdf(tmp_path / "three_ep.pdf", 3), "rb").read()
+    one_redaction = json.dumps([{"page": 0, "x0": 0.1, "y0": 0.1, "x1": 0.2, "y1": 0.2}])
+
+    monkeypatch.setattr(settings, "max_source_pages", 2)
+    response = client.post(
+        "/api/v1/redact/apply",
+        files={"file": ("oversized.pdf", pdf_bytes, "application/pdf")},
+        data={"redactions": one_redaction},
+    )
+    assert response.status_code == 400
+    assert response.json().get("code") == "SOURCE_BUDGET_EXCEEDED"
+
+    monkeypatch.setattr(settings, "max_source_pages", 3)
+    response = client.post(
+        "/api/v1/redact/apply",
+        files={"file": ("within.pdf", pdf_bytes, "application/pdf")},
+        data={"redactions": one_redaction},
+    )
+    assert response.status_code == 200, response.text
+
+    monkeypatch.setattr(settings, "max_source_pages", 0)
+    response = client.post(
+        "/api/v1/redact/apply",
+        files={"file": ("unlimited.pdf", pdf_bytes, "application/pdf")},
+        data={"redactions": one_redaction},
+    )
+    assert response.status_code == 200, response.text
 
 
 def test_redact_endpoints(client: TestClient, tmp_path):
@@ -1065,3 +1245,65 @@ def test_detect_pii_probe_short_circuits_with_max_matches_one(tmp_path, monkeypa
     assert recorded_calls[1][1] > 0
     assert recorded_calls[1][2] == pii.MAX_PII_MATCHES
     assert len(result["matches"]) == 4
+
+
+def test_detect_pii_get_text_clears_text_preserve_images(tmp_path, monkeypatch):
+    import app.tasks.pdf.redact.engine as engine
+
+    img = PILImage.new("RGB", (64, 64), (30, 120, 200))
+    img_buf = io.BytesIO()
+    img.save(img_buf, format="PNG")
+    img_bytes = img_buf.getvalue()
+
+    pdf_path = tmp_path / "mixed_density_images.pdf"
+    doc = pymupdf.open()
+
+    # Page 0: default (len(plain) <= 4000) -> rawdict branch.
+    page0 = doc.new_page(width=595, height=842)
+    page0.insert_image(pymupdf.Rect(50, 50, 200, 200), stream=img_bytes)
+    page0.insert_text((50, 250), "Contact alice@example.com for details.", fontsize=12)
+
+    # Page 1: dense (len(plain) > 4000) -> dict branch.
+    page1 = doc.new_page(width=595, height=842)
+    page1.insert_image(pymupdf.Rect(50, 50, 200, 200), stream=img_bytes)
+    page1.insert_text((50, 240), "Contact bob@example.com for details.", fontsize=12)
+    filler = " ".join(f"word{i:04d}" for i in range(520))
+    page1.insert_textbox(pymupdf.Rect(50, 260, 545, 810), filler, fontsize=7)
+
+    assert len(doc[0].get_text("text")) <= 4000
+    assert len(doc[1].get_text("text")) > 4000
+    doc.save(pdf_path)
+    doc.close()
+
+    orig_get_text = pymupdf.Page.get_text
+    calls: list[tuple[int, str, int | None]] = []
+
+    def spy_get_text(self, option="text", *args, **kwargs):
+        calls.append((self.number, option, kwargs.get("flags")))
+        return orig_get_text(self, option, *args, **kwargs)
+
+    expected_dict_flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+    expected_rawdict_flags = pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+    monkeypatch.setattr(pymupdf.Page, "get_text", spy_get_text)
+
+    result = engine.detect_pii(
+        str(pdf_path),
+        categories=["email"],
+        custom_terms=[],
+    )
+
+    assert calls == [
+        (0, "text", None),
+        (0, "rawdict", expected_rawdict_flags),
+        (1, "text", None),
+        (1, "dict", expected_dict_flags),
+    ]
+    assert result["scanned_pages"] == []
+    assert len(result["matches"]) == 2
+    assert [m["page"] for m in result["matches"]] == [0, 1]
+    for match in result["matches"]:
+        assert match["category"] == "email"
+        assert match["rects"]
+        x0, y0, x1, y1 = match["bbox"]
+        assert 0.0 <= x0 < x1 <= 1.0
+        assert 0.0 <= y0 < y1 <= 1.0

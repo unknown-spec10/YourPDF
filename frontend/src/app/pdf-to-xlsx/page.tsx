@@ -32,8 +32,9 @@ const SHEET_MODE_OPTIONS: ReadonlyArray<PdfToOfficeModeOption<SheetMode>> = [
 ]
 
 export default function PdfToXlsxPage() {
-  const ocr = useInlineOcrOptions()
   const [file, setFile] = useState<File | null>(null)
+  const [batchActive, setBatchActive] = useState(false)
+  const ocr = useInlineOcrOptions({ enabled: Boolean(file) || batchActive })
   const [pages, setPages] = useState('all')
 
   const fileUrl = useObjectUrl(file)
@@ -151,6 +152,7 @@ export default function PdfToXlsxPage() {
       fileUrl={fileUrl}
       onFileChange={handleFileChange}
       onReset={handleReset}
+      onBatchModeChange={setBatchActive}
       fileMeta={(selectedOption) =>
         `${isAllPages ? 'All pages' : `Pages ${effectivePages}`} · ${selectedOption.label} · ${ocrSummary}`
       }

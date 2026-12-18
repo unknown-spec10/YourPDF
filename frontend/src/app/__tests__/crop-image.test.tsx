@@ -5,7 +5,6 @@ import type { Crop, PercentCrop, PixelCrop } from 'react-image-crop'
 const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
   push: vi.fn(),
-  takeFile: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
   latestOnChange: null as ((pixelCrop: PixelCrop, percentCrop?: PercentCrop) => void) | null,
@@ -21,11 +20,7 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
   stashFiles: vi.fn().mockResolvedValue(undefined),
-  takeFile: mocks.takeFile,
-  takeFiles: async (path: string) => {
-    const file = await mocks.takeFile(path)
-    return file ? [file] : []
-  },
+  takeFiles: vi.fn().mockResolvedValue([]),
   clearHandoff: mocks.clearHandoff,
 }))
 
@@ -130,7 +125,6 @@ describe('CropImagePage', () => {
     mocks.latestOnChange = null
     mocks.latestCrop = undefined
     mocks.latestAspect = undefined
-    mocks.takeFile.mockResolvedValue(null)
     mocks.submitJob.mockResolvedValue(imageResponse())
     URL.createObjectURL = vi.fn(() => 'blob:photo')
     URL.revokeObjectURL = vi.fn()

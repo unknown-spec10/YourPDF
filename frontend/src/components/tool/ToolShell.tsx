@@ -6,7 +6,6 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { Accept } from 'react-dropzone'
 import {
   AlertTriangle,
-  Eye,
   FileText,
   Lock,
   Plus,
@@ -115,6 +114,8 @@ export interface ToolShellProps {
   batch?: BatchConfig
   /** Invoked when single-file mode escalates into batch mode without calling `onReset`. */
   onBatchEscalate?: () => void
+  /** Reports whether the batch queue is currently active (used for deferred option fetches). */
+  onBatchModeChange?: (active: boolean) => void
 
   // Selected file(s): pass `file` for a single-file tool, `files` for a multi-file one.
   file?: File | null
@@ -353,6 +354,7 @@ export default function ToolShell({
   supportsBatch = false,
   batch,
   onBatchEscalate,
+  onBatchModeChange,
   file,
   files,
   onFileAccepted,
@@ -458,6 +460,9 @@ export default function ToolShell({
   )
   const batchJob = useBatchJob(batchConfig)
   const batchMode = batchEnabled && batchJob.items.length > 0
+  useEffect(() => {
+    onBatchModeChange?.(batchMode)
+  }, [batchMode, onBatchModeChange])
   const hasFiles = selected.length > 0 || batchMode
   const isActive = editorMode || hasFiles
   const overBudget = exceedsUploadBudget(selected)
@@ -2046,19 +2051,6 @@ export function ToolShellResetButton({
       }}
     >
       {children}
-    </button>
-  )
-}
-
-/** Internal "Preview PDF" action rendered by ToolShell in the success state. */
-function PreviewAction({ onClick }: { onClick: () => void }) {
-  return (
-    <button
-      onClick={onClick}
-      className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-border px-6 text-sm font-semibold hover:bg-surface-2 transition-colors cursor-pointer"
-    >
-      <Eye className="h-4 w-4" />
-      <span>Preview PDF</span>
     </button>
   )
 }

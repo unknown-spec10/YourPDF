@@ -60,6 +60,7 @@ export interface PdfToOfficePageProps<TMode extends string> {
   ) => PdfToOfficeDoneOverride | null | undefined
   onStateTransition?: () => void
   onReset?: () => void
+  onBatchModeChange?: (active: boolean) => void
 }
 
 type PdfToOfficeArgs<TMode extends string> = {
@@ -96,6 +97,7 @@ export function PdfToOfficePage<TMode extends string>({
   getDoneOverride,
   onStateTransition,
   onReset,
+  onBatchModeChange,
 }: PdfToOfficePageProps<TMode>) {
   const isControlledFile = controlledFile !== undefined
   const [internalFile, setInternalFile] = useState<File | null>(null)
@@ -179,6 +181,7 @@ export function PdfToOfficePage<TMode extends string>({
       batch={batch}
       onReset={handleReset}
       onRetry={handleRetry}
+      onBatchModeChange={onBatchModeChange}
       fileMeta={resolvedFileMeta}
       job={job}
       onSubmit={handleSubmit}

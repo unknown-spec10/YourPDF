@@ -1,6 +1,6 @@
 import { stashFile, stashFiles } from '@/lib/handoff'
 import { MAX_BATCH_FILES, MAX_FILE_SIZE_BYTES, MAX_TOTAL_UPLOAD_BYTES } from '@/lib/limits'
-import { AGGREGATE_TOOL_HREFS } from '@/lib/tools'
+import { AGGREGATE_TOOL_HREFS } from '@/lib/toolRoutes'
 
 /** Wrap a finished job Blob as a File suitable for Web Share or IndexedDB handoff. */
 export function blobToFile(

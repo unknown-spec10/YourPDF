@@ -758,3 +758,50 @@ export function buildEditPageOverlays(
   return nextMap
 }
 
+export function createEditPageOverlayCache(): (
+  input: EditPageOverlayInput,
+) => ReadonlyMap<number, PageOverlayPayload> {
+  let prevOverlays: ReadonlyMap<number, PageOverlayPayload> = EMPTY_PAGE_OVERLAYS
+  return (input: EditPageOverlayInput): ReadonlyMap<number, PageOverlayPayload> => {
+    const next = buildEditPageOverlays(prevOverlays, input)
+    prevOverlays = next
+    return next
+  }
+}
+
+export function findUnreferencedImageAssetIds(
+  activeAssetIds: Iterable<string>,
+  presentAnnotations: readonly AnnotationItem[],
+  past: readonly EditSnapshot[],
+  future: readonly EditSnapshot[],
+): string[] {
+  const unreferenced = new Set<string>(activeAssetIds)
+  if (unreferenced.size === 0) return []
+
+  const scan = (items: readonly AnnotationItem[]): boolean => {
+    for (const item of items) {
+      if (item.type === 'image' && unreferenced.delete(item.assetId)) {
+        if (unreferenced.size === 0) return true
+      }
+    }
+    return false
+  }
+
+  if (!scan(presentAnnotations)) {
+    let allFound = false
+    for (let i = past.length - 1; i >= 0; i -= 1) {
+      if (scan(past[i].annotations)) {
+        allFound = true
+        break
+      }
+    }
+    if (!allFound) {
+      for (const snap of future) {
+        if (scan(snap.annotations)) break
+      }
+    }
+  }
+
+  return Array.from(unreferenced)
+}
+

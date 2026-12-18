@@ -1314,6 +1314,20 @@ def test_pdf_to_docx_pages_slicing_dedupes_and_converts_subset(client):
     assert response.headers["x-ocr-applied"] == "0"
 
 
+def test_pdf_to_docx_always_ocr_enforces_render_budget(client, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "max_render_pages", 2)
+    response = _post(
+        client,
+        _make_multipage_digital_pdf(pages=3),
+        name="multi.pdf",
+        data={"ocr_mode": "always", "preprocess": "false"},
+    )
+    assert response.status_code == 400, response.text
+    assert "limit" in response.json()["detail"].lower()
+
+
 @pytest.mark.parametrize("bad_pages", ["1--3", "-2", "99", "abc"])
 def test_pdf_to_docx_rejects_invalid_page_range(client, bad_pages):
     pdf_bytes = _make_multipage_digital_pdf(pages=3)

@@ -1,13 +1,25 @@
 import { describe, expect, it } from 'vitest'
 import {
   appendBaseWatermarkFormData,
+  IMAGE_WATERMARK_EXTENSIONS,
   imageFormatLabel,
   MAX_WATERMARK_IMAGE_BYTES,
+  PDF_WATERMARK_COLOR_HEX,
+  PDF_WATERMARK_COLOR_OPTIONS,
+  PDF_WATERMARK_IMAGE_EXTENSIONS,
   POSITION_LABEL,
   POSITION_OPTIONS,
   previewFontSize,
   validateWatermarkImage,
+  WATERMARK_FONT_OPTIONS,
+  WATERMARK_FONT_SIZE_MAX,
+  WATERMARK_FONT_SIZE_MIN,
+  WATERMARK_IMAGE_SCALE_MAX,
+  WATERMARK_IMAGE_SCALE_MIN,
+  WATERMARK_LAYER_OPTIONS,
   WATERMARK_REF_WIDTH,
+  WATERMARK_ROTATION_MAX,
+  WATERMARK_ROTATION_MIN,
   type BaseWatermarkArgs,
 } from '@/lib/watermark'
 
@@ -23,6 +35,41 @@ describe('watermark helpers', () => {
     expect(POSITION_LABEL['top-left']).toBe('Top Left')
     expect(POSITION_LABEL.center).toBe('Center')
     expect(POSITION_LABEL['bottom-right']).toBe('Bottom Right')
+  })
+
+  it('exports separate PDF and image watermark extension lists', () => {
+    expect(PDF_WATERMARK_IMAGE_EXTENSIONS).toEqual(['.png', '.jpg', '.jpeg', '.webp'])
+    expect(IMAGE_WATERMARK_EXTENSIONS).toEqual([
+      '.png',
+      '.jpg',
+      '.jpeg',
+      '.webp',
+      '.heic',
+      '.heif',
+      '.avif',
+    ])
+  })
+
+  it('exports shared PDF watermark colors, layers, fonts, and bounds', () => {
+    expect(PDF_WATERMARK_COLOR_OPTIONS).toHaveLength(5)
+    expect(PDF_WATERMARK_COLOR_HEX).toEqual({
+      gray: '#808080',
+      red: '#DC2626',
+      green: '#16A34A',
+      blue: '#2563EB',
+      black: '#111111',
+    })
+    expect(WATERMARK_LAYER_OPTIONS).toEqual([
+      { value: 'over', label: 'Over content' },
+      { value: 'below', label: 'Below content' },
+    ])
+    expect(WATERMARK_FONT_OPTIONS).toHaveLength(12)
+    expect(WATERMARK_IMAGE_SCALE_MIN).toBe(0.05)
+    expect(WATERMARK_IMAGE_SCALE_MAX).toBe(1.0)
+    expect(WATERMARK_ROTATION_MIN).toBe(0)
+    expect(WATERMARK_ROTATION_MAX).toBe(359)
+    expect(WATERMARK_FONT_SIZE_MIN).toBe(12)
+    expect(WATERMARK_FONT_SIZE_MAX).toBe(200)
   })
 
   describe('imageFormatLabel', () => {

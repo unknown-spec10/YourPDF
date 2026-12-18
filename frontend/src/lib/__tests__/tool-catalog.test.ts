@@ -12,15 +12,22 @@ import {
   OFFICE_TOOLS,
   PDF_TOOLS,
   SEARCHABLE_TOOLS,
+  SUITE_DISPLAY_MODE,
   TOOL_COUNT,
+  TOOL_SUITE_LAYOUTS,
   TOOLS,
   getBatchChainableTools,
   getChainableTools,
+  getSuiteLayout,
   getToolSearchBadgeLabel,
   groupToolsByTone,
   searchTools,
 } from '@/lib/tools'
-import { KNOWN_TOOL_ROUTES } from '@/lib/toolRoutes'
+import {
+  KNOWN_TOOL_ROUTE_NAMES,
+  KNOWN_TOOL_ROUTES,
+  resolveReturnTool,
+} from '@/lib/toolRoutes'
 
 /**
  * The tool catalog and the App Router are two hand-maintained lists of the same thing.
@@ -79,6 +86,16 @@ describe('tool catalog', () => {
   it('keeps KNOWN_TOOL_ROUTES in exact parity with TOOLS and excludes /workflows', () => {
     expect([...KNOWN_TOOL_ROUTES].sort()).toEqual(catalogHrefs())
     expect(KNOWN_TOOL_ROUTES).not.toContain('/workflows')
+  })
+
+  it('keeps KNOWN_TOOL_ROUTE_NAMES in exact parity with TOOLS and resolves /workflows', () => {
+    const expectedByHref = Object.fromEntries(TOOLS.map((tool) => [tool.href, tool.name]))
+    expect(KNOWN_TOOL_ROUTE_NAMES).toEqual(expectedByHref)
+    expect('/workflows' in KNOWN_TOOL_ROUTE_NAMES).toBe(false)
+    expect(resolveReturnTool('/workflows')).toEqual({
+      href: '/workflows',
+      name: 'Custom Workflows',
+    })
   })
 
   it('every chainable tool route resolves to a real tool page', () => {
@@ -144,11 +161,12 @@ describe('tool catalog', () => {
     }
   })
 
-  it('chain targets cover all 26 PDF-accepting tools and exclude non-PDF inputs', () => {
+  it('chain targets cover all 27 PDF-accepting tools and exclude non-PDF inputs', () => {
     const hrefs = new Set(CHAIN_TARGETS.map((target) => target.href))
 
-    expect(CHAIN_TARGETS).toHaveLength(26)
+    expect(CHAIN_TARGETS).toHaveLength(27)
     expect(hrefs.has('/nup')).toBe(true)
+    expect(hrefs.has('/resize-pdf')).toBe(true)
     expect(hrefs.has('/pdf-to-xlsx')).toBe(true)
     expect(hrefs.has('/pdf-to-pptx')).toBe(true)
     expect(hrefs.has('/images-to-pdf')).toBe(false)
@@ -196,6 +214,9 @@ describe('tool catalog', () => {
     expect(names('spreadsheet')).toEqual(expect.arrayContaining(['Excel to PDF', 'PDF to Excel']))
     expect(names('pdf to ppt')).toContain('PDF to PPT')
     expect(names('resize')).toContain('Resize Image')
+    expect(names('resize')).toContain('Resize PDF Pages')
+    expect(names('a4')).toContain('Resize PDF Pages')
+    expect(names('standardize')).toContain('Resize PDF Pages')
     expect(names('crop')).toContain('Crop Image')
     expect(names('heic')).toContain('Convert Image')
     expect(names('heic')).toContain('Images to PDF')
@@ -415,5 +436,52 @@ describe('tool catalog', () => {
     expect(getToolSearchBadgeLabel(PDF_TOOLS[0])).toBe('PDF')
     expect(getToolSearchBadgeLabel(IMAGE_TOOLS[0])).toBe('Image')
     expect(getToolSearchBadgeLabel(OFFICE_TOOLS[0])).toBe('Office')
+  })
+
+  it('exposes shared suite display modes and layout helpers for browse surfaces', () => {
+    expect(SUITE_DISPLAY_MODE).toEqual({
+      all: 'grouped',
+      pdf: 'grouped',
+      image: 'flat',
+      office: 'flat',
+    })
+
+    const allLayout = getSuiteLayout('all')
+    expect(allLayout.displayMode).toBe('grouped')
+    expect(allLayout.tools).toEqual(TOOLS)
+    expect(allLayout.sections.map((section) => section.label)).toEqual([
+      'Organize',
+      'Optimize',
+      'Convert',
+      'Security',
+    ])
+
+    const pdfLayout = getSuiteLayout('pdf')
+    expect(pdfLayout.displayMode).toBe('grouped')
+    expect(pdfLayout.tools).toEqual(PDF_TOOLS)
+    expect(pdfLayout.sections.map((section) => section.label)).toEqual([
+      'Organize',
+      'Optimize',
+      'Convert',
+      'Security',
+    ])
+    expect(pdfLayout.sections.reduce((sum, section) => sum + section.tools.length, 0)).toBe(
+      PDF_TOOLS.length,
+    )
+
+    const imageLayout = getSuiteLayout('image')
+    expect(imageLayout.displayMode).toBe('flat')
+    expect(imageLayout.tools).toEqual(IMAGE_TOOLS)
+    expect(imageLayout.sections).toEqual([])
+
+    const officeLayout = getSuiteLayout('office')
+    expect(officeLayout.displayMode).toBe('flat')
+    expect(officeLayout.tools).toEqual(OFFICE_TOOLS)
+    expect(officeLayout.sections).toEqual([])
+
+    expect(TOOL_SUITE_LAYOUTS.map((suite) => suite.id)).toEqual(['pdf', 'image', 'office'])
+    for (const layout of [allLayout, ...TOOL_SUITE_LAYOUTS]) {
+      expect(layout.tools.some((tool) => tool.href === '/workflows')).toBe(false)
+    }
   })
 })

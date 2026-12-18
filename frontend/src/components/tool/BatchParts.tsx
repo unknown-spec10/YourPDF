@@ -10,6 +10,7 @@ import {
   FileArchive,
   FileText,
   Loader2,
+  Lock,
   Pencil,
   Play,
   RefreshCw,
@@ -22,6 +23,7 @@ import {
 } from 'lucide-react'
 import type { ReactNode } from 'react'
 
+import InlinePdfUnlockCard from '@/components/pdf/InlinePdfUnlockCard'
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import type { BatchItem, BatchItemStatus, BatchSummary } from '@/hooks/useBatchJob'
 import { isRecoveryCode, type RecoveryCode } from '@/hooks/useToolHandoffs'
@@ -110,12 +112,16 @@ export function BatchItemRow({
   ocrDisabled = false,
   undownloadedDoneCount = 0,
   isDownloaded = false,
+  isEncrypted = false,
+  unlockActionVerb,
   onDownload,
   onRetry,
   onRemove,
   onChain,
   onRecover,
   onUnlock,
+  onInlineUnlock,
+  onInlineUnlockBusyChange,
   onRepair,
   onOcr,
 }: {
@@ -137,16 +143,23 @@ export function BatchItemRow({
   undownloadedDoneCount?: number
   /** Whether this specific row's result has already been downloaded. */
   isDownloaded?: boolean
+  /** True when client-side pre-scan detected this PDF is password-protected. */
+  isEncrypted?: boolean
+  /** Verb inserted into InlinePdfUnlockCard ("unlock and continue <verb> in place"). */
+  unlockActionVerb?: string
   onDownload?: (id: string) => void
   onRetry?: (id: string) => void
   onRemove: (id: string) => void
   onChain?: (item: BatchItem, href: string) => void
   onRecover?: (item: BatchItem, code: RecoveryCode) => void
   onUnlock?: (item: BatchItem) => void
+  onInlineUnlock?: (item: BatchItem, unlockedFile: File) => void
+  onInlineUnlockBusyChange?: (itemId: string, busy: boolean) => void
   onRepair?: (item: BatchItem) => void
   onOcr?: (item: BatchItem) => void
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
+  const [expandedUnlockFile, setExpandedUnlockFile] = useState<File | null>(null)
   const [confirmRecovery, setConfirmRecovery] = useState(false)
   const [confirmOcr, setConfirmOcr] = useState(false)
   const [pendingChainTool, setPendingChainTool] = useState<{ href: string; name: string } | null>(
@@ -219,6 +232,28 @@ export function BatchItemRow({
   }, [menuOpen])
 
   const displayName = item.downloadName ?? item.file.name
+  const normalizedRoute = normalizeToolRoute(route)
+  const canInlineUnlock = Boolean(onInlineUnlock) && normalizedRoute !== '/unlock'
+  const isEncryptedError = item.status === 'error' && item.errorCode === 'ENCRYPTED_PDF'
+  const isPreScanLocked =
+    canInlineUnlock &&
+    isEncrypted &&
+    item.status !== 'done' &&
+    item.status !== 'processing' &&
+    !isEncryptedError
+  const unlockOpen = expandedUnlockFile === item.file
+  const showInlineUnlock =
+    canInlineUnlock &&
+    item.status !== 'done' &&
+    item.status !== 'processing' &&
+    (isEncryptedError || (isPreScanLocked && unlockOpen))
+  const triggerUnlockFallback = useMemo(() => {
+    if (normalizedRoute === '/unlock') return null
+    if (onUnlock) return () => onUnlock(item)
+    if (onRecover) return () => onRecover(item, 'ENCRYPTED_PDF')
+    return null
+  }, [item, normalizedRoute, onRecover, onUnlock])
+
   const recoveryCode: RecoveryCode | null =
     item.status === 'error' && isRecoveryCode(item.errorCode) ? item.errorCode : null
   const recoveryMeta = recoveryCode ? RECOVERY_ACTION_META[recoveryCode] : null
@@ -235,15 +270,17 @@ export function BatchItemRow({
   }, [item, onRecover, onRepair, onUnlock, recoveryCode])
   const canRecover =
     Boolean(recoveryMeta) &&
-    normalizeToolRoute(route) !== recoveryMeta?.excludedRoute &&
-    Boolean(triggerRecovery)
+    normalizedRoute !== recoveryMeta?.excludedRoute &&
+    Boolean(triggerRecovery) &&
+    !(recoveryCode === 'ENCRYPTED_PDF' && canInlineUnlock)
   const effectiveIsRecovering = isRecovering || isUnlocking
   const effectiveRecoveryDisabled = recoveryDisabled || unlockDisabled
   const RecoveryIcon = recoveryMeta?.Icon ?? Unlock
+  const unlockPanelId = `batch-unlock-${item.id}`
   const canOcr =
     item.status === 'done' &&
     item.noticeCode === 'SCANNED_NO_TABLES' &&
-    normalizeToolRoute(route) !== '/ocr' &&
+    normalizedRoute !== '/ocr' &&
     Boolean(onOcr)
 
   return (
@@ -258,7 +295,39 @@ export function BatchItemRow({
         <span className="shrink-0 font-mono text-[10px] tabular-nums text-muted">
           {formatBytes(item.file.size)}
         </span>
-        <BatchStatusPill status={item.status} />
+        {isPreScanLocked ? (
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-danger/40 bg-danger-subtle px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-danger">
+            <Lock className="h-2.5 w-2.5" aria-hidden="true" />
+            Password-protected
+          </span>
+        ) : (
+          <BatchStatusPill status={item.status} />
+        )}
+        {isPreScanLocked ? (
+          <button
+            type="button"
+            aria-expanded={unlockOpen}
+            aria-controls={unlockPanelId}
+            aria-label={`${unlockOpen ? 'Hide unlock form for' : 'Unlock'} ${item.file.name}`}
+            onClick={() => {
+              setConfirmRecovery(false)
+              setExpandedUnlockFile((prev) => (prev === item.file ? null : item.file))
+            }}
+            className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition-colors cursor-pointer ${
+              unlockOpen
+                ? 'border-accent bg-accent-subtle text-accent-text'
+                : 'border-border text-muted hover:border-accent/50 hover:bg-surface-2 hover:text-foreground'
+            }`}
+          >
+            <Unlock className="h-3 w-3" aria-hidden="true" />
+            <span>Unlock</span>
+            {unlockOpen ? (
+              <ChevronUp className="h-3 w-3" aria-hidden="true" />
+            ) : (
+              <ChevronDown className="h-3 w-3" aria-hidden="true" />
+            )}
+          </button>
+        ) : null}
         {chainableTools.length > 0 && onChain ? (
           <button
             type="button"
@@ -547,6 +616,77 @@ export function BatchItemRow({
             </div>
           ) : null}
         </>
+      ) : null}
+
+      {showInlineUnlock && onInlineUnlock ? (
+        <div id={unlockPanelId} className="mt-2.5">
+          <InlinePdfUnlockCard
+            file={item.file}
+            route={route}
+            actionVerb={unlockActionVerb}
+            compact
+            disabled={effectiveRecoveryDisabled || item.status === 'processing'}
+            chooseAnotherLabel="Remove file"
+            onChooseAnotherFile={() => onRemove(item.id)}
+            onUnlockBusyChange={(busy) => onInlineUnlockBusyChange?.(item.id, busy)}
+            onUnlocked={(unlockedFile) => {
+              setExpandedUnlockFile(null)
+              setConfirmRecovery(false)
+              onInlineUnlock(item, unlockedFile)
+            }}
+            onOpenUnlockFallback={
+              triggerUnlockFallback
+                ? () => {
+                    if (undownloadedDoneCount > 0) {
+                      setConfirmRecovery(true)
+                    } else {
+                      setConfirmRecovery(false)
+                      triggerUnlockFallback()
+                    }
+                  }
+                : undefined
+            }
+            fallbackBusy={effectiveIsRecovering}
+            hideFallbackButton={
+              Boolean(triggerUnlockFallback) &&
+              confirmRecovery &&
+              undownloadedDoneCount > 0 &&
+              !effectiveRecoveryDisabled
+            }
+          />
+          {triggerUnlockFallback &&
+          confirmRecovery &&
+          undownloadedDoneCount > 0 &&
+          !effectiveRecoveryDisabled ? (
+            <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface px-2.5 py-2 text-[11px] text-foreground">
+              <p className="min-w-0 flex-1 text-muted">
+                {undownloadedDoneCount} finished{' '}
+                {undownloadedDoneCount === 1 ? 'file has' : 'files have'} not been downloaded yet.
+                Leave this queue to unlock?
+              </p>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={effectiveIsRecovering}
+                  onClick={() => {
+                    setConfirmRecovery(false)
+                    triggerUnlockFallback()
+                  }}
+                  className="inline-flex h-6 items-center rounded-md border border-border bg-surface-2 px-2.5 text-[11px] font-semibold text-foreground transition-colors hover:border-accent/50 hover:bg-background disabled:opacity-50 cursor-pointer"
+                >
+                  Open Unlock PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmRecovery(false)}
+                  className="inline-flex h-6 items-center rounded-md border border-border px-2.5 text-[11px] font-semibold text-muted transition-colors hover:bg-surface-2 hover:text-foreground cursor-pointer"
+                >
+                  Stay
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </div>
       ) : null}
     </li>
   )

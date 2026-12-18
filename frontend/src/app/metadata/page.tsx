@@ -9,25 +9,25 @@ import { useFileJob } from '@/hooks/useFileJob'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { networkErrorMessage, parseJobError } from '@/lib/job-errors'
 import {
+  INVALID_PDF_NAME_RE,
+  MAX_CUSTOM_METADATA_ENTRIES,
+  MAX_CUSTOM_METADATA_KEY_LENGTH,
+  MAX_CUSTOM_METADATA_VALUE_LENGTH,
+  METADATA_MODE_OPTIONS,
+  METADATA_RESERVED_INFO_KEYS,
+  METADATA_STANDARD_FIELD_KEYS,
+  METADATA_STANDARD_FIELD_LABELS,
+  type MetadataMode,
+  type MetadataStandardFieldKey,
+} from '@/lib/metadata'
+import {
   formatPdfDateForDisplay,
   isUnparseablePdfDate,
   localInputToPdfDate,
   pdfDateToLocalInput,
 } from '@/lib/pdfDate'
 
-type MetadataMode = 'edit' | 'scrub'
-
-type StandardFieldKey =
-  | 'title'
-  | 'author'
-  | 'subject'
-  | 'keywords'
-  | 'creator'
-  | 'producer'
-  | 'creation_date'
-  | 'mod_date'
-
-type StandardFields = Record<StandardFieldKey, string>
+type StandardFields = Record<MetadataStandardFieldKey, string>
 
 interface CustomFieldRow {
   id: string
@@ -71,50 +71,6 @@ const EMPTY_STANDARD_FIELDS: StandardFields = {
   mod_date: '',
 }
 
-const STANDARD_FIELD_LABELS: Record<StandardFieldKey, string> = {
-  title: 'Title',
-  author: 'Author',
-  subject: 'Subject',
-  keywords: 'Keywords',
-  creator: 'Creator',
-  producer: 'Producer',
-  creation_date: 'Creation date',
-  mod_date: 'Modification date',
-}
-
-const STANDARD_FIELD_ORDER: readonly StandardFieldKey[] = [
-  'title',
-  'author',
-  'subject',
-  'keywords',
-  'creator',
-  'producer',
-  'creation_date',
-  'mod_date',
-]
-
-const RESERVED_INFO_KEYS_LOWER = new Set([
-  'title',
-  'author',
-  'subject',
-  'keywords',
-  'creator',
-  'producer',
-  'creationdate',
-  'moddate',
-  'trapped',
-])
-
-const INVALID_PDF_NAME_RE = /[\x00-\x20\x7f-\xff()<>[\]{}/%#]/
-const MAX_CUSTOM_ENTRIES = 50
-const MAX_CUSTOM_KEY_LENGTH = 128
-const MAX_CUSTOM_VALUE_LENGTH = 1000
-
-const MODE_OPTIONS: ReadonlyArray<{ value: MetadataMode; label: string }> = [
-  { value: 'edit', label: 'Edit fields' },
-  { value: 'scrub', label: 'Scrub all' },
-]
-
 interface MetadataApplyArgs {
   file: File
   mode: MetadataMode
@@ -142,8 +98,8 @@ const metadataApplySubmitter = ({
 
 function validateCustomRows(rows: CustomFieldRow[]): string | null {
   const nonEmpty = rows.filter((row) => row.key.trim() !== '' || row.value !== '')
-  if (nonEmpty.length > MAX_CUSTOM_ENTRIES) {
-    return `At most ${MAX_CUSTOM_ENTRIES} custom metadata entries are allowed.`
+  if (nonEmpty.length > MAX_CUSTOM_METADATA_ENTRIES) {
+    return `At most ${MAX_CUSTOM_METADATA_ENTRIES} custom metadata entries are allowed.`
   }
   const seen = new Set<string>()
   for (const row of nonEmpty) {
@@ -151,21 +107,21 @@ function validateCustomRows(rows: CustomFieldRow[]): string | null {
     if (!key) {
       return 'Every custom metadata row needs a key name.'
     }
-    if (key.length > MAX_CUSTOM_KEY_LENGTH) {
-      return `Custom key "${key.slice(0, 24)}..." exceeds ${MAX_CUSTOM_KEY_LENGTH} characters.`
+    if (key.length > MAX_CUSTOM_METADATA_KEY_LENGTH) {
+      return `Custom key "${key.slice(0, 24)}..." exceeds ${MAX_CUSTOM_METADATA_KEY_LENGTH} characters.`
     }
     if (INVALID_PDF_NAME_RE.test(key)) {
       return `Custom key "${key}" can only use standard letters, numbers, and basic symbols without spaces.`
     }
-    if (RESERVED_INFO_KEYS_LOWER.has(key.toLowerCase())) {
+    if (METADATA_RESERVED_INFO_KEYS.has(key.toLowerCase())) {
       return `Custom key "${key}" conflicts with a standard document property.`
     }
     if (seen.has(key)) {
       return `Duplicate custom metadata key "${key}".`
     }
     seen.add(key)
-    if (row.value.length > MAX_CUSTOM_VALUE_LENGTH) {
-      return `Value for "${key}" must be ${MAX_CUSTOM_VALUE_LENGTH} characters or fewer.`
+    if (row.value.length > MAX_CUSTOM_METADATA_VALUE_LENGTH) {
+      return `Value for "${key}" must be ${MAX_CUSTOM_METADATA_VALUE_LENGTH} characters or fewer.`
     }
   }
   return null
@@ -299,14 +255,16 @@ export default function MetadataPage() {
     job.reset()
   }, [file, inspectError, job, runInspect])
 
-  const updateStandardField = (key: StandardFieldKey, value: string) => {
+  const updateStandardField = (key: MetadataStandardFieldKey, value: string) => {
     setStandardFields((prev) => ({ ...prev, [key]: value }))
     setValidationError(null)
   }
 
   const addCustomField = () => {
-    if (customRows.length >= MAX_CUSTOM_ENTRIES) {
-      setValidationError(`At most ${MAX_CUSTOM_ENTRIES} custom metadata entries are allowed.`)
+    if (customRows.length >= MAX_CUSTOM_METADATA_ENTRIES) {
+      setValidationError(
+        `At most ${MAX_CUSTOM_METADATA_ENTRIES} custom metadata entries are allowed.`,
+      )
       return
     }
     setCustomRows((prev) => [
@@ -329,16 +287,16 @@ export default function MetadataPage() {
   const pendingChanges = useMemo<PendingChangeRow[]>(() => {
     if (!inspectData) return []
 
-    const formatFieldValue = (key: StandardFieldKey, value: string): string =>
+    const formatFieldValue = (key: MetadataStandardFieldKey, value: string): string =>
       key === 'creation_date' || key === 'mod_date' ? formatPdfDateForDisplay(value) : value
 
     if (mode === 'scrub') {
       const changes: PendingChangeRow[] = []
-      for (const key of STANDARD_FIELD_ORDER) {
+      for (const key of METADATA_STANDARD_FIELD_KEYS) {
         const orig = inspectData[key] ?? ''
         if (orig) {
           changes.push({
-            field: STANDARD_FIELD_LABELS[key],
+            field: METADATA_STANDARD_FIELD_LABELS[key],
             original: formatFieldValue(key, orig),
             next: '(stripped)',
           })
@@ -375,12 +333,12 @@ export default function MetadataPage() {
     }
 
     const changes: PendingChangeRow[] = []
-    for (const key of STANDARD_FIELD_ORDER) {
+    for (const key of METADATA_STANDARD_FIELD_KEYS) {
       const orig = inspectData[key] ?? ''
       const next = standardFields[key] ?? ''
       if (orig !== next) {
         changes.push({
-          field: STANDARD_FIELD_LABELS[key],
+          field: METADATA_STANDARD_FIELD_LABELS[key],
           original: formatFieldValue(key, orig) || '(empty)',
           next: formatFieldValue(key, next) || '(cleared)',
         })
@@ -522,7 +480,7 @@ export default function MetadataPage() {
           <div className="flex flex-col gap-3">
             <SegmentedControl
               ariaLabel="Metadata mode"
-              options={MODE_OPTIONS}
+              options={METADATA_MODE_OPTIONS}
               value={mode}
               onChange={(next) => {
                 setMode(next)
@@ -725,7 +683,7 @@ export default function MetadataPage() {
                     <button
                       type="button"
                       onClick={addCustomField}
-                      disabled={customRows.length >= MAX_CUSTOM_ENTRIES}
+                      disabled={customRows.length >= MAX_CUSTOM_METADATA_ENTRIES}
                       className="inline-flex items-center gap-1 text-xs font-semibold text-accent-text hover:underline disabled:opacity-50 cursor-pointer"
                     >
                       <Plus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -746,7 +704,7 @@ export default function MetadataPage() {
                             type="text"
                             aria-label={`Custom metadata key ${index + 1}`}
                             value={row.key}
-                            maxLength={MAX_CUSTOM_KEY_LENGTH}
+                            maxLength={MAX_CUSTOM_METADATA_KEY_LENGTH}
                             onChange={(e) => updateCustomRow(row.id, { key: e.target.value })}
                             placeholder="Key"
                             className="w-2/5 h-8 px-2.5 rounded-lg border border-input-border bg-background text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-xs font-mono"
@@ -755,7 +713,7 @@ export default function MetadataPage() {
                             type="text"
                             aria-label={`Custom metadata value ${index + 1}`}
                             value={row.value}
-                            maxLength={MAX_CUSTOM_VALUE_LENGTH}
+                            maxLength={MAX_CUSTOM_METADATA_VALUE_LENGTH}
                             onChange={(e) => updateCustomRow(row.id, { value: e.target.value })}
                             placeholder="Value"
                             className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-input-border bg-background text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-xs"

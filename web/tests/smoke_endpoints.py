@@ -472,6 +472,13 @@ def build_cases(pdf: bytes) -> list[Case]:
         ),
         Case("pdf/rotate", "/api/v1/rotate", pdf_file, {"rotation": "90"}, expect_type=PDF),
         Case(
+            "pdf/resize-pdf",
+            "/api/v1/resize-pdf",
+            pdf_file,
+            {"paper_size": "a4", "scale_mode": "fit", "margin": "0"},
+            expect_type=PDF,
+        ),
+        Case(
             "pdf/organize", "/api/v1/organize", pdf_file, {"page_order": "3,1,2"}, expect_type=PDF
         ),
         Case(

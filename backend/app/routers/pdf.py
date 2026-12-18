@@ -56,6 +56,7 @@ from app.tasks import (
     pdf_to_xlsx_task,
     preprocess_ocr_task,
     repair_pdf_task,
+    resize_pdf_task,
     resolve_watermark_color,
     rotate_pdf_task,
     sign_pdf_task,
@@ -63,6 +64,7 @@ from app.tasks import (
     validate_crop_bounds,
     validate_nup_options,
     validate_page_number_options,
+    validate_resize_options,
     validate_sign_placements,
     validate_watermark_font,
     watermark_pdf_task,
@@ -174,6 +176,46 @@ def nup_pdf(
         spacing=opts.spacing,
         border=opts.border,
         border_color=opts.border_color,
+        pages=opts.pages,
+        original_filename=file.filename,
+    )
+    return file_response(artifact, headers=_artifact_sig_headers(artifact))
+
+
+@router.post("/resize-pdf")
+def resize_pdf(
+    file: UploadFile = File(...),
+    paper_size: str = Form("a4"),
+    width: float | None = Form(None),
+    height: float | None = Form(None),
+    unit: str = Form("mm"),
+    orientation: str = Form("auto"),
+    scale_mode: str = Form("fit"),
+    margin: float = Form(0.0),
+    pages: str = Form("all"),
+):
+    validate_pdf_upload(file)
+    opts = validate_resize_options(
+        paper_size=paper_size,
+        width=width,
+        height=height,
+        unit=unit,
+        orientation=orientation,
+        scale_mode=scale_mode,
+        margin=margin,
+        pages=pages,
+    )
+
+    relative_path = save_upload_file(file, ".pdf")
+    artifact = resize_pdf_task(
+        relative_path,
+        paper_size=opts.paper_size,
+        width=opts.width,
+        height=opts.height,
+        unit=opts.unit,
+        orientation=opts.orientation,
+        scale_mode=opts.scale_mode,
+        margin=opts.margin,
         pages=opts.pages,
         original_filename=file.filename,
     )
@@ -845,12 +887,35 @@ def pdf_to_images(
     return file_response(artifact)
 
 
+def _parse_image_rotations(rotations: str | None, expected_count: int) -> list[int]:
+    if rotations is None:
+        return [0] * expected_count
+    try:
+        parsed = json.loads(rotations)
+    except json.JSONDecodeError as exc:
+        raise InvalidRequest(
+            "Invalid rotations. Provide a JSON array of clockwise degrees (0, 90, 180, or 270)."
+        ) from exc
+    if not isinstance(parsed, list):
+        raise InvalidRequest(
+            "Invalid rotations. Provide a JSON array of clockwise degrees (0, 90, 180, or 270)."
+        )
+    if len(parsed) != expected_count:
+        raise InvalidRequest(
+            f"Rotations length ({len(parsed)}) must match the number of uploaded files ({expected_count})."
+        )
+    from app.tasks.pdf.rasterise import validate_image_rotation
+
+    return [validate_image_rotation(angle) for angle in parsed]
+
+
 @router.post("/images-to-pdf")
 def images_to_pdf(
     files: list[UploadFile] = File(...),
     page_size: str = Form("fit"),
     orientation: str = Form("auto"),
     margin: str = Form("none"),
+    rotations: str | None = Form(None),
 ):
     page_size_norm = page_size.strip().lower()
     validate_choice(
@@ -870,6 +935,7 @@ def images_to_pdf(
         {"none", "small", "large"},
         "Invalid margin. Choose none, small, or large.",
     )
+    parsed_rotations = _parse_image_rotations(rotations, len(files))
 
     for file in files:
         validate_file_size(file)
@@ -908,6 +974,7 @@ def images_to_pdf(
         page_size=page_size_norm,
         orientation=orientation_norm,
         margin=margin_norm,
+        rotations=parsed_rotations,
     )
     return file_response(artifact)
 
@@ -1094,9 +1161,14 @@ def pdf_to_pptx(
         {"editable", "images"},
         "Invalid conversion mode. Choose editable or images.",
     )
+    parsed_preprocess, parsed_ocr_mode, parsed_language = _parse_doc_ocr_params(
+        preprocess, ocr_mode, language
+    )
     if resolved_mode == "editable":
-        preprocess_scans, resolved_ocr_mode, resolved_language = _parse_doc_ocr_params(
-            preprocess, ocr_mode, language
+        preprocess_scans, resolved_ocr_mode, resolved_language = (
+            parsed_preprocess,
+            parsed_ocr_mode,
+            parsed_language,
         )
     else:
         preprocess_scans, resolved_ocr_mode, resolved_language = False, "off", "eng"
@@ -1591,7 +1663,10 @@ def sign_pdf(
 
 @router.get("/ocr/languages")
 def get_ocr_languages():
-    return list_ocr_languages_payload()
+    return JSONResponse(
+        content=list_ocr_languages_payload(),
+        headers={"Cache-Control": "private, max-age=3600"},
+    )
 
 
 @router.post("/ocr")

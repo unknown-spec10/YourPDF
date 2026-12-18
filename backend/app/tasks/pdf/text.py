@@ -17,7 +17,7 @@ from pypdf import PdfReader, PdfWriter
 
 from app.config import settings
 from app.errors import DomainError, InvalidRequest
-from app.limits import validate_pdf_page_pixels, validate_source_pages
+from app.limits import validate_pdf_page_pixels, validate_render_budget, validate_source_pages
 from app.tasks.artifacts import run_worker_session
 from app.tasks.common import (
     FileArtifact,
@@ -291,6 +291,7 @@ def pdf_to_docx_task(
         if resolved_ocr_mode == "always":
             layout = None
             validate_pdf_embedded_images(selected_path)
+            validate_render_budget(len(selected_indices), unit="pages")
         else:
             layout, images_validated = _pdf_text_layout_with_status(
                 selected_path, validate_images=True

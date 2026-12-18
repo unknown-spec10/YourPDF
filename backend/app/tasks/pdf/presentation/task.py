@@ -113,10 +113,12 @@ def pdf_to_pptx_task(
     if resolved_mode not in _VALID_MODES:
         raise InvalidRequest("Invalid conversion mode. Choose editable or images.")
 
+    validated_ocr_mode, validated_language = validate_doc_ocr_options(
+        preprocess, ocr_mode, language
+    )
     if resolved_mode == "editable":
-        resolved_ocr_mode, resolved_language = validate_doc_ocr_options(
-            preprocess, ocr_mode, language
-        )
+        resolved_ocr_mode = validated_ocr_mode
+        resolved_language = validated_language
     else:
         preprocess = False
         resolved_ocr_mode = "off"

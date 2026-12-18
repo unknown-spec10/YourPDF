@@ -204,6 +204,7 @@ describe('GlobalNavigationGuard', () => {
       expect(nextListener).not.toHaveBeenCalled()
       expect(useAppStore.getState().pendingNavigation).toEqual({
         href: '/workflows?tab=run',
+        fromPopState: true,
       })
       expect(window.location.pathname).toBe('/sign')
       expect(window.location.search).toBe('?draft=1')
@@ -220,7 +221,7 @@ describe('GlobalNavigationGuard', () => {
     }
   })
 
-  it('completes a guarded Back/Forward navigation only after Leave and discard', () => {
+  it('completes a guarded Back/Forward navigation via window.history.go(-1) after Leave and discard', () => {
     window.history.replaceState({ from: 'sign' }, '', '/sign')
     useAppStore.getState().setDirtyWorkspace({
       route: '/sign',
@@ -230,18 +231,29 @@ describe('GlobalNavigationGuard', () => {
     })
     render(<GlobalNavigationGuard />)
 
-    act(() => {
-      window.history.replaceState({ from: 'workflows' }, '', '/workflows')
-      window.dispatchEvent(new PopStateEvent('popstate', { state: { from: 'workflows' } }))
+    let dirtyStateDuringHistoryGo: unknown = 'not-called'
+    const historyGoSpy = vi.spyOn(window.history, 'go').mockImplementation(() => {
+      dirtyStateDuringHistoryGo = useAppStore.getState().dirtyWorkspace
     })
-    expect(screen.getByText('Leave Sign PDF and discard unsaved edits?')).toBeInTheDocument()
+    try {
+      act(() => {
+        window.history.replaceState({ from: 'workflows' }, '', '/workflows')
+        window.dispatchEvent(new PopStateEvent('popstate', { state: { from: 'workflows' } }))
+      })
+      expect(screen.getByText('Leave Sign PDF and discard unsaved edits?')).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Leave and discard' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Leave and discard' }))
 
-    expect(useAppStore.getState().dirtyWorkspace).toBeNull()
-    expect(useAppStore.getState().pendingNavigation).toBeNull()
-    expect(navigationState.push).toHaveBeenCalledTimes(1)
-    expect(navigationState.push).toHaveBeenCalledWith('/workflows', undefined)
+      expect(dirtyStateDuringHistoryGo).toBeNull()
+      expect(useAppStore.getState().dirtyWorkspace).toBeNull()
+      expect(useAppStore.getState().pendingNavigation).toBeNull()
+      expect(historyGoSpy).toHaveBeenCalledTimes(1)
+      expect(historyGoSpy).toHaveBeenCalledWith(-1)
+      expect(navigationState.push).not.toHaveBeenCalled()
+      expect(navigationState.replace).not.toHaveBeenCalled()
+    } finally {
+      historyGoSpy.mockRestore()
+    }
   })
 
   it('lets clean and same-route popstate events through without prompting', () => {

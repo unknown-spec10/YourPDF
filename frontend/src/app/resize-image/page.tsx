@@ -134,9 +134,19 @@ export default function ResizeImagePage() {
   const parsedPercentage = parsePositiveInt(percentageInput)
   const effectivePercentage = parsedPercentage ?? 50
 
+  const resetEdits = () => {
+    setMode('pixels')
+    setWidth('')
+    setHeight('')
+    setMaintainAspect(true)
+    setDoNotEnlarge(true)
+    setPercentageInput('50')
+  }
+
   const handleFileAccepted = (nextFile: File | null) => {
     setFile(nextFile)
     setSourceDims(null)
+    resetEdits()
   }
 
   const handleDimensionsLoad = (dims: Dimensions) => {
@@ -206,12 +216,8 @@ export default function ResizeImagePage() {
   const handleReset = () => {
     setFile(null)
     setSourceDims(null)
+    resetEdits()
     job.reset()
-    setWidth('')
-    setHeight('')
-    setMaintainAspect(true)
-    setDoNotEnlarge(true)
-    setPercentageInput('50')
   }
 
   const missingDimensions = mode === 'pixels' && !width && !height
@@ -271,6 +277,15 @@ export default function ResizeImagePage() {
       ? `${percentageInput || '0'}%`
       : undefined
 
+  const hasResizeChanges =
+    mode !== 'pixels' ||
+    width !== '' ||
+    height !== '' ||
+    !maintainAspect ||
+    !doNotEnlarge ||
+    percentageInput !== '50'
+  const hasUnsavedChanges = Boolean(file) && !job.isDone && hasResizeChanges
+
   return (
     <ToolShell
       icon={<Maximize className="h-5 w-5" />}
@@ -302,6 +317,7 @@ export default function ResizeImagePage() {
       }}
       onReset={handleReset}
       onRetry={job.reset}
+      hasUnsavedChanges={hasUnsavedChanges}
       fileMeta={fileMeta}
       job={job}
       onSubmit={handleSubmit}

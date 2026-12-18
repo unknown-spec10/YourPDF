@@ -4,7 +4,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
   getDocument: vi.fn(),
-  takeFile: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
   push: vi.fn(),
@@ -23,11 +22,7 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
   stashFiles: vi.fn().mockResolvedValue(undefined),
-  takeFile: mocks.takeFile,
-  takeFiles: async (path: string) => {
-    const file = await mocks.takeFile(path)
-    return file ? [file] : []
-  },
+  takeFiles: vi.fn().mockResolvedValue([]),
   clearHandoff: mocks.clearHandoff,
 }))
 
@@ -97,7 +92,6 @@ describe('Tool page accessibility primitives', () => {
     vi.clearAllMocks()
     urlSeq = 0
     window.localStorage.clear()
-    mocks.takeFile.mockResolvedValue(null)
     mocks.getDocument.mockImplementation(() => ({
       promise: Promise.resolve({ numPages: 5, getPage: vi.fn() }),
       destroy: vi.fn(),

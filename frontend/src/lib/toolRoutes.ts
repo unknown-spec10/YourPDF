@@ -30,6 +30,7 @@ export const KNOWN_TOOL_ROUTES = [
   '/crop-pdf',
   '/organize',
   '/nup',
+  '/resize-pdf',
   '/watermark',
   '/add-page-numbers',
   '/ocr',

@@ -28,6 +28,7 @@ from app.tasks.pdf.metadata.engine import apply_metadata
 from app.tasks.pdf.nup import nup_pdf_task
 from app.tasks.pdf.ocr import ocr_pdf_task
 from app.tasks.pdf.repair.task import repair_pdf_task
+from app.tasks.pdf.resize import resize_pdf_task
 from app.tasks.pdf.transform import crop_pdf_task, organize_pdf_task, rotate_pdf_task
 from app.tasks.pdf.workflow_spec import validate_files_for_steps, validate_steps
 
@@ -173,6 +174,21 @@ def _run_path_step(
                 spacing=float(options.get("spacing", 12.0)),
                 border=bool(options.get("border", False)),
                 border_color=str(options.get("border_color", "gray")),
+                pages=str(options.get("pages", "all")),
+                original_filename=None,
+            )
+        )
+    if tool == "resize":
+        return _unwrap_step_result(
+            resize_pdf_task(
+                input_path,
+                paper_size=str(options.get("paper_size", "a4")),
+                width=float(options["width"]) if options.get("width") is not None else None,
+                height=float(options["height"]) if options.get("height") is not None else None,
+                unit=str(options.get("unit", "mm")),
+                orientation=str(options.get("orientation", "auto")),
+                scale_mode=str(options.get("scale_mode", "fit")),
+                margin=float(options.get("margin", 0.0)),
                 pages=str(options.get("pages", "all")),
                 original_filename=None,
             )

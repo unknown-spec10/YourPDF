@@ -144,11 +144,12 @@ describe('tool catalog', () => {
     }
   })
 
-  it('chain targets cover all 26 PDF-accepting tools and exclude non-PDF inputs', () => {
+  it('chain targets cover all 27 PDF-accepting tools and exclude non-PDF inputs', () => {
     const hrefs = new Set(CHAIN_TARGETS.map((target) => target.href))
 
-    expect(CHAIN_TARGETS).toHaveLength(26)
+    expect(CHAIN_TARGETS).toHaveLength(27)
     expect(hrefs.has('/nup')).toBe(true)
+    expect(hrefs.has('/resize-pdf')).toBe(true)
     expect(hrefs.has('/pdf-to-xlsx')).toBe(true)
     expect(hrefs.has('/pdf-to-pptx')).toBe(true)
     expect(hrefs.has('/images-to-pdf')).toBe(false)
@@ -196,6 +197,9 @@ describe('tool catalog', () => {
     expect(names('spreadsheet')).toEqual(expect.arrayContaining(['Excel to PDF', 'PDF to Excel']))
     expect(names('pdf to ppt')).toContain('PDF to PPT')
     expect(names('resize')).toContain('Resize Image')
+    expect(names('resize')).toContain('Resize PDF Pages')
+    expect(names('a4')).toContain('Resize PDF Pages')
+    expect(names('standardize')).toContain('Resize PDF Pages')
     expect(names('crop')).toContain('Crop Image')
     expect(names('heic')).toContain('Convert Image')
     expect(names('heic')).toContain('Images to PDF')

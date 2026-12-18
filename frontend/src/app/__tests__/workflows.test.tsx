@@ -190,7 +190,7 @@ describe('Custom Workflows page', () => {
     expect(merge?.disabled).toBe(true)
   })
 
-  it('offers 15 workflow tools including Repair, Crop, Metadata, Extract Pages, Organize Pages, Flatten, and N-up', async () => {
+  it('offers 16 workflow tools including Repair, Crop, Metadata, Extract Pages, Organize Pages, Flatten, N-up, and Resize Pages', async () => {
     render(<WorkflowsPage />)
 
     const add = screen.getByLabelText('Add step') as HTMLSelectElement
@@ -198,8 +198,9 @@ describe('Custom Workflows page', () => {
       .map((option) => option.value)
       .filter(Boolean)
 
-    expect(values).toHaveLength(15)
+    expect(values).toHaveLength(16)
     expect(values).toContain('nup')
+    expect(values).toContain('resize')
     expect(values).toContain('split_range')
     expect(values).toContain('organize')
     expect(values).toContain('flatten')

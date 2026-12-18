@@ -16,6 +16,19 @@ import {
   NUP_PAPER_SIZE_OPTIONS,
 } from '@/lib/nupLayout'
 import { parsePageSpec } from '@/lib/pageRanges'
+import {
+  RESIZE_MAX_CUSTOM_PT,
+  RESIZE_MAX_MARGIN_PT,
+  RESIZE_MIN_CUSTOM_PT,
+  RESIZE_ORIENTATION_OPTIONS,
+  RESIZE_PAPER_DIMENSIONS_PT,
+  RESIZE_PAPER_PRESETS,
+  RESIZE_SCALE_MODE_OPTIONS,
+  RESIZE_UNIT_OPTIONS,
+  toPoints,
+  type ResizePresetPaperSize,
+  type ResizeUnit,
+} from '@/lib/resizeLayout'
 import { normalizeHexColor } from '@/lib/watermarkTypography'
 
 export type WorkflowTool =
@@ -26,6 +39,7 @@ export type WorkflowTool =
   | 'rotate'
   | 'crop'
   | 'nup'
+  | 'resize'
   | 'watermark'
   | 'page_numbers'
   | 'ocr'
@@ -65,6 +79,7 @@ export const TOOL_LABELS: Record<WorkflowTool, string> = {
   rotate: 'Rotate',
   crop: 'Crop',
   nup: 'Multiple Pages per Sheet',
+  resize: 'Resize Pages',
   watermark: 'Watermark',
   page_numbers: 'Page Numbers',
   ocr: 'OCR',
@@ -259,6 +274,10 @@ const NUP_PAPERS = new Set<string>(NUP_PAPER_SIZE_OPTIONS.map((o) => o.value))
 const NUP_ORIENTATIONS = new Set<string>(NUP_ORIENTATION_OPTIONS.map((o) => o.value))
 const NUP_ORDERS = new Set<string>(NUP_ORDER_OPTIONS.map((o) => o.value))
 const NUP_BORDER_COLORS = new Set<string>(NUP_BORDER_COLOR_OPTIONS.map((o) => o.value))
+const RESIZE_PAPERS = new Set<string>(RESIZE_PAPER_PRESETS.map((o) => o.value))
+const RESIZE_UNITS = new Set<string>(RESIZE_UNIT_OPTIONS.map((o) => o.value))
+const RESIZE_ORIENTATIONS = new Set<string>(RESIZE_ORIENTATION_OPTIONS.map((o) => o.value))
+const RESIZE_SCALE_MODES = new Set<string>(RESIZE_SCALE_MODE_OPTIONS.map((o) => o.value))
 
 const TOOLS = new Set<WorkflowTool>(Object.keys(TOOL_LABELS) as WorkflowTool[])
 
@@ -293,6 +312,15 @@ function defaultOptions(tool: WorkflowTool): WorkflowStep['options'] {
         spacing: 12,
         border: false,
         border_color: 'gray',
+        pages: 'all',
+      }
+    case 'resize':
+      return {
+        paper_size: 'a4',
+        unit: 'mm',
+        orientation: 'auto',
+        scale_mode: 'fit',
+        margin: 0,
         pages: 'all',
       }
     case 'watermark':
@@ -907,6 +935,89 @@ function validateStepFields(
       const color = String(step.options.border_color).trim().toLowerCase()
       if (!NUP_BORDER_COLORS.has(color)) {
         errors.border_color = 'Border color must be Gray, Black, Blue, or Red.'
+      }
+    }
+    if (step.options.pages !== undefined) {
+      const pages = String(step.options.pages).trim()
+      if (!pages || pages.length > 200) {
+        errors.pages = 'Pages must be a valid page range like 1-4, 7, or all.'
+      } else {
+        const parsed = parsePageSpec(pages, null, { allowOpenStart: false })
+        if (!parsed.valid && parsed.error) {
+          errors.pages = parsed.error
+        }
+      }
+    }
+  }
+
+  if (step.tool === 'resize') {
+    const paper = String(step.options.paper_size ?? 'a4').trim().toLowerCase()
+    if (!RESIZE_PAPERS.has(paper)) {
+      errors.paper_size = 'Paper size must be A4, Letter, Legal, A3, A5, or Custom.'
+    }
+    const unit = String(step.options.unit ?? 'mm').trim().toLowerCase()
+    if (!RESIZE_UNITS.has(unit)) {
+      errors.unit = 'Unit must be mm, in, or pt.'
+    }
+    if (step.options.orientation !== undefined) {
+      const orient = String(step.options.orientation).trim().toLowerCase()
+      if (!RESIZE_ORIENTATIONS.has(orient)) {
+        errors.orientation = 'Orientation must be Auto, Portrait, or Landscape.'
+      }
+    }
+    if (step.options.scale_mode !== undefined) {
+      const mode = String(step.options.scale_mode).trim().toLowerCase()
+      if (!RESIZE_SCALE_MODES.has(mode)) {
+        errors.scale_mode = 'Scaling mode must be fit, fill, or center.'
+      }
+    }
+    let marginNum = 0
+    if (step.options.margin !== undefined) {
+      const raw = String(step.options.margin).trim()
+      const margin = Number(step.options.margin)
+      if (
+        !raw ||
+        typeof step.options.margin === 'boolean' ||
+        !Number.isFinite(margin) ||
+        margin < 0 ||
+        margin > RESIZE_MAX_MARGIN_PT
+      ) {
+        errors.margin = `Margin must be between 0 and ${RESIZE_MAX_MARGIN_PT} pt.`
+      } else {
+        marginNum = margin
+      }
+    }
+    if (paper === 'custom') {
+      const validUnit = RESIZE_UNITS.has(unit) ? (unit as ResizeUnit) : 'mm'
+      let wPt: number | null = null
+      let hPt: number | null = null
+      const rawW = step.options.width === undefined ? '' : String(step.options.width).trim()
+      const numW = Number(step.options.width)
+      if (!rawW || typeof step.options.width === 'boolean' || !Number.isFinite(numW) || numW <= 0) {
+        errors.width = 'Width must be a positive number.'
+      } else {
+        wPt = toPoints(numW, validUnit)
+        if (wPt < RESIZE_MIN_CUSTOM_PT || wPt > RESIZE_MAX_CUSTOM_PT) {
+          errors.width = 'Width must be between 36 and 14400 pt.'
+        }
+      }
+      const rawH = step.options.height === undefined ? '' : String(step.options.height).trim()
+      const numH = Number(step.options.height)
+      if (!rawH || typeof step.options.height === 'boolean' || !Number.isFinite(numH) || numH <= 0) {
+        errors.height = 'Height must be a positive number.'
+      } else {
+        hPt = toPoints(numH, validUnit)
+        if (hPt < RESIZE_MIN_CUSTOM_PT || hPt > RESIZE_MAX_CUSTOM_PT) {
+          errors.height = 'Height must be between 36 and 14400 pt.'
+        }
+      }
+      if (!errors.margin && wPt !== null && hPt !== null && (wPt - 2 * marginNum <= 0 || hPt - 2 * marginNum <= 0)) {
+        errors.margin = 'Margins leave no drawable area on the target page.'
+      }
+    } else if (!errors.margin && RESIZE_PAPERS.has(paper)) {
+      const [shortPt, longPt] = RESIZE_PAPER_DIMENSIONS_PT[paper as ResizePresetPaperSize]
+      if (shortPt - 2 * marginNum <= 0 || longPt - 2 * marginNum <= 0) {
+        errors.margin = 'Margins leave no drawable area on the target page.'
       }
     }
     if (step.options.pages !== undefined) {

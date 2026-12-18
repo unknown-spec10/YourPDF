@@ -56,6 +56,7 @@ from app.tasks import (
     pdf_to_xlsx_task,
     preprocess_ocr_task,
     repair_pdf_task,
+    resize_pdf_task,
     resolve_watermark_color,
     rotate_pdf_task,
     sign_pdf_task,
@@ -63,6 +64,7 @@ from app.tasks import (
     validate_crop_bounds,
     validate_nup_options,
     validate_page_number_options,
+    validate_resize_options,
     validate_sign_placements,
     validate_watermark_font,
     watermark_pdf_task,
@@ -174,6 +176,46 @@ def nup_pdf(
         spacing=opts.spacing,
         border=opts.border,
         border_color=opts.border_color,
+        pages=opts.pages,
+        original_filename=file.filename,
+    )
+    return file_response(artifact, headers=_artifact_sig_headers(artifact))
+
+
+@router.post("/resize-pdf")
+def resize_pdf(
+    file: UploadFile = File(...),
+    paper_size: str = Form("a4"),
+    width: float | None = Form(None),
+    height: float | None = Form(None),
+    unit: str = Form("mm"),
+    orientation: str = Form("auto"),
+    scale_mode: str = Form("fit"),
+    margin: float = Form(0.0),
+    pages: str = Form("all"),
+):
+    validate_pdf_upload(file)
+    opts = validate_resize_options(
+        paper_size=paper_size,
+        width=width,
+        height=height,
+        unit=unit,
+        orientation=orientation,
+        scale_mode=scale_mode,
+        margin=margin,
+        pages=pages,
+    )
+
+    relative_path = save_upload_file(file, ".pdf")
+    artifact = resize_pdf_task(
+        relative_path,
+        paper_size=opts.paper_size,
+        width=opts.width,
+        height=opts.height,
+        unit=opts.unit,
+        orientation=opts.orientation,
+        scale_mode=opts.scale_mode,
+        margin=opts.margin,
         pages=opts.pages,
         original_filename=file.filename,
     )

@@ -1,3 +1,4 @@
+import { Profiler } from 'react'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -184,6 +185,153 @@ describe('BeforeAfterSlider', () => {
     fireEvent.pointerMove(track, { clientX: 140, pointerId: 4 })
     expect(handle).toHaveAttribute('aria-valuenow', '70')
     fireEvent.pointerUp(track, { clientX: 140, pointerId: 4 })
+  })
+
+  it('caches track bounds and updates DOM imperatively without re-rendering during pointermove', () => {
+    const onRender = vi.fn()
+    render(
+      <Profiler id="before-after-slider" onRender={onRender}>
+        <BeforeAfterSlider
+          before={<span />}
+          after={<span />}
+          beforeLabel="Before"
+          afterLabel="After"
+          initialPosition={50}
+        />
+      </Profiler>,
+    )
+
+    const track = screen.getByTestId('slider-track')
+    const beforeLayer = screen.getByTestId('before-layer')
+    const handle = screen.getByRole('slider')
+    const divider = handle.parentElement as HTMLDivElement
+    const beforeLabel = screen.getByText('Before')
+    const afterLabel = screen.getByText('After')
+
+    const rectSpy = vi.fn(() => trackRect(200))
+    track.getBoundingClientRect = rectSpy
+
+    fireEvent.pointerDown(track, { clientX: 50, pointerId: 1, button: 0, pointerType: 'mouse' })
+    expect(rectSpy).toHaveBeenCalledTimes(1)
+    expect(handle).toHaveAttribute('aria-valuenow', '25')
+    expect(beforeLayer.style.clipPath).toBe('inset(0 75% 0 0)')
+    expect(divider.style.left).toBe('25%')
+    expect(beforeLayer.style.transition).toBe('none')
+    expect(divider.style.transition).toBe('none')
+
+    const rendersAfterDown = onRender.mock.calls.length
+
+    // Drag near left edge (10%): beforeLabel fades out, afterLabel stays visible.
+    fireEvent.pointerMove(track, { clientX: 20, pointerId: 1 })
+    expect(handle).toHaveAttribute('aria-valuenow', '10')
+    expect(beforeLayer.style.clipPath).toBe('inset(0 90% 0 0)')
+    expect(divider.style.left).toBe('10%')
+    expect(beforeLabel).toHaveClass('opacity-0')
+    expect(beforeLabel).not.toHaveClass('opacity-100')
+    expect(afterLabel).toHaveClass('opacity-100')
+    expect(afterLabel).not.toHaveClass('opacity-0')
+
+    // Drag to middle (50%): both labels visible.
+    fireEvent.pointerMove(track, { clientX: 100, pointerId: 1 })
+    expect(handle).toHaveAttribute('aria-valuenow', '50')
+    expect(beforeLayer.style.clipPath).toBe('inset(0 50% 0 0)')
+    expect(divider.style.left).toBe('50%')
+    expect(beforeLabel).toHaveClass('opacity-100')
+    expect(afterLabel).toHaveClass('opacity-100')
+
+    // Drag near right edge (90%): afterLabel fades out, beforeLabel stays visible.
+    fireEvent.pointerMove(track, { clientX: 180, pointerId: 1 })
+    expect(handle).toHaveAttribute('aria-valuenow', '90')
+    expect(beforeLayer.style.clipPath).toBe('inset(0 10% 0 0)')
+    expect(divider.style.left).toBe('90%')
+    expect(beforeLabel).toHaveClass('opacity-100')
+    expect(afterLabel).toHaveClass('opacity-0')
+    expect(afterLabel).not.toHaveClass('opacity-100')
+
+    // Zero additional layout reads and zero React renders occurred during pointermove.
+    expect(rectSpy).toHaveBeenCalledTimes(1)
+    expect(onRender).toHaveBeenCalledTimes(rendersAfterDown)
+
+    // Releasing commits the dragged position to React state and restores idle transitions.
+    fireEvent.pointerUp(track, { clientX: 180, pointerId: 1 })
+    expect(rectSpy).toHaveBeenCalledTimes(1)
+    expect(handle).toHaveAttribute('aria-valuenow', '90')
+    expect(beforeLayer.style.clipPath).toBe('inset(0 10% 0 0)')
+    expect(divider.style.left).toBe('90%')
+    expect(beforeLayer.style.transition).toBe('clip-path 160ms ease-out')
+    expect(divider.style.transition).toBe('left 160ms ease-out')
+    expect(afterLabel).toHaveClass('opacity-0')
+
+    // Subsequent pointermove events after drag end are ignored.
+    fireEvent.pointerMove(track, { clientX: 40, pointerId: 1 })
+    expect(handle).toHaveAttribute('aria-valuenow', '90')
+  })
+
+  it('commits dragged position and ends drag on pointercancel and lostpointercapture', () => {
+    render(<BeforeAfterSlider before={<span />} after={<span />} />)
+    const track = screen.getByTestId('slider-track')
+    const beforeLayer = screen.getByTestId('before-layer')
+    const handle = screen.getByRole('slider')
+    track.getBoundingClientRect = () => trackRect(200)
+
+    // End drag via pointercancel.
+    fireEvent.pointerDown(track, { clientX: 40, pointerId: 1, button: 0, pointerType: 'mouse' })
+    fireEvent.pointerMove(track, { clientX: 150, pointerId: 1 })
+    fireEvent.pointerCancel(track, { pointerId: 1 })
+    expect(handle).toHaveAttribute('aria-valuenow', '75')
+    expect(beforeLayer.style.clipPath).toBe('inset(0 25% 0 0)')
+    expect(beforeLayer.style.transition).toBe('clip-path 160ms ease-out')
+
+    fireEvent.pointerMove(track, { clientX: 20, pointerId: 1 })
+    expect(handle).toHaveAttribute('aria-valuenow', '75')
+
+    // End drag via lostpointercapture.
+    fireEvent.pointerDown(track, { clientX: 100, pointerId: 2, button: 0, pointerType: 'mouse' })
+    fireEvent.pointerMove(track, { clientX: 60, pointerId: 2 })
+    fireEvent.lostPointerCapture(track, { pointerId: 2 })
+    expect(handle).toHaveAttribute('aria-valuenow', '30')
+    expect(beforeLayer.style.clipPath).toBe('inset(0 70% 0 0)')
+    expect(beforeLayer.style.transition).toBe('clip-path 160ms ease-out')
+
+    fireEvent.pointerMove(track, { clientX: 180, pointerId: 2 })
+    expect(handle).toHaveAttribute('aria-valuenow', '30')
+  })
+
+  it('refreshes cached track bounds on window resize during an active drag', () => {
+    render(<BeforeAfterSlider before={<span />} after={<span />} />)
+    const track = screen.getByTestId('slider-track')
+    const beforeLayer = screen.getByTestId('before-layer')
+    const handle = screen.getByRole('slider')
+
+    let currentRect: DOMRect = trackRect(200)
+    const rectSpy = vi.fn(() => currentRect)
+    track.getBoundingClientRect = rectSpy
+
+    fireEvent.pointerDown(track, { clientX: 50, pointerId: 1, button: 0, pointerType: 'mouse' })
+    expect(rectSpy).toHaveBeenCalledTimes(1)
+    expect(handle).toHaveAttribute('aria-valuenow', '25')
+
+    // Viewport resizes mid-drag: track shifts to left=100, width=400.
+    currentRect = {
+      ...trackRect(400),
+      left: 100,
+      x: 100,
+      right: 500,
+    } as DOMRect
+    fireEvent(window, new Event('resize'))
+    expect(rectSpy).toHaveBeenCalledTimes(2)
+
+    // clientX=300 on [100, 500] maps to 50%.
+    fireEvent.pointerMove(track, { clientX: 300, pointerId: 1 })
+    expect(rectSpy).toHaveBeenCalledTimes(2)
+    expect(handle).toHaveAttribute('aria-valuenow', '50')
+    expect(beforeLayer.style.clipPath).toBe('inset(0 50% 0 0)')
+
+    fireEvent.pointerUp(track, { clientX: 300, pointerId: 1 })
+
+    // Resizing after drag ends should not read layout.
+    fireEvent(window, new Event('resize'))
+    expect(rectSpy).toHaveBeenCalledTimes(2)
   })
 })
 

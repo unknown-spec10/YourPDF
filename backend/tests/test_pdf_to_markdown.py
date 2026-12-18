@@ -655,3 +655,86 @@ def test_markdown_worker_write_zip_deflates_markdown_and_stores_images(tmp_path)
         assert md_info.compress_size < md_info.file_size
         assert img_info.compress_type == zipfile.ZIP_STORED
         assert img_info.compress_size == img_info.file_size
+
+
+def test_markdown_get_text_clears_text_preserve_images(tmp_path, monkeypatch):
+    from app.tasks.pdf.markdown import engine as md_engine
+
+    def _colored_image(rgb: tuple[int, int, int]) -> io.BytesIO:
+        image = PILImage.new("RGB", (48, 48), rgb)
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG")
+        buffer.seek(0)
+        return buffer
+
+    def draw(c):
+        for page_num, rgb in ((1, (200, 30, 30)), (2, (30, 180, 30))):
+            if page_num > 1:
+                c.showPage()
+            c.drawImage(ImageReader(_colored_image(rgb)), 72, 620, 48, 48)
+            c.setFont("Helvetica-Bold", 18)
+            c.drawString(72, 580, f"Section {page_num}")
+            c.setFont("Helvetica", 12)
+            c.drawString(72, 550, f"Body text on page {page_num}.")
+
+    pdf_path = _write(tmp_path / "with_images.pdf", draw)
+
+    orig_get_text = pymupdf.Page.get_text
+    calls: list[tuple[int, str, int | None]] = []
+
+    def spy_get_text(self, option="text", *args, **kwargs):
+        calls.append((self.number, option, kwargs.get("flags")))
+        return orig_get_text(self, option, *args, **kwargs)
+
+    expected_flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+    monkeypatch.setattr(pymupdf.Page, "get_text", spy_get_text)
+
+    no_img_dir = tmp_path / "out_no_images"
+    no_img_dir.mkdir()
+    no_img_result = md_engine.convert(
+        {
+            "input_path": pdf_path,
+            "output_dir": str(no_img_dir),
+            "include_images": False,
+            "page_separators": True,
+            "pages": "all",
+            "max_pages": 300,
+        }
+    )
+
+    assert calls == [
+        (0, "dict", expected_flags),
+        (1, "dict", expected_flags),
+    ]
+    assert no_img_result.scanned_pages == []
+    assert no_img_result.image_files == []
+    assert "Section 1" in no_img_result.markdown
+    assert "Body text on page 1." in no_img_result.markdown
+    assert "Section 2" in no_img_result.markdown
+    assert "Body text on page 2." in no_img_result.markdown
+
+    calls.clear()
+    with_img_dir = tmp_path / "out_with_images"
+    with_img_dir.mkdir()
+    with_img_result = md_engine.convert(
+        {
+            "input_path": pdf_path,
+            "output_dir": str(with_img_dir),
+            "include_images": True,
+            "page_separators": True,
+            "pages": "all",
+            "max_pages": 300,
+        }
+    )
+
+    assert calls == [
+        (0, "dict", expected_flags),
+        (1, "dict", expected_flags),
+    ]
+    assert with_img_result.scanned_pages == []
+    assert "Section 1" in with_img_result.markdown
+    assert "Section 2" in with_img_result.markdown
+    assert len(with_img_result.image_files) == 2
+    for arcname, file_path in with_img_result.image_files:
+        assert arcname in with_img_result.markdown
+        assert file_path.is_file()

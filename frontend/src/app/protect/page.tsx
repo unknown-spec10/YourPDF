@@ -14,57 +14,17 @@ import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { outputFileName } from '@/lib/filenames'
 import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
+import {
+  ALL_PROTECT_PERMISSIONS_FLAG,
+  DEFAULT_PROTECT_PERMISSIONS,
+  PROTECT_PERMISSION_OPTIONS,
+  computeProtectPermissionsFlag,
+  type ProtectPermissionKey,
+  type ProtectPermissionState,
+} from '@/lib/protect'
 
-type PermissionKey =
-  | 'print'
-  | 'highResPrint'
-  | 'copy'
-  | 'modify'
-  | 'comments'
-  | 'fillForms'
-  | 'assemble'
-
-type PermissionState = Record<PermissionKey, boolean>
-
-interface PermissionOption {
-  key: PermissionKey
-  label: string
-  shortLabel: string
-  bits: number
-}
-
-// Bit values match pypdf.constants.UserAccessPermissions (ISO 32000-1 Table 22).
-const PERMISSION_OPTIONS: readonly PermissionOption[] = [
-  { key: 'print', label: 'Allow printing', shortLabel: 'printing', bits: 4 },
-  { key: 'highResPrint', label: 'High-res printing', shortLabel: 'high-res printing', bits: 2048 },
-  { key: 'copy', label: 'Copy text & images', shortLabel: 'copying', bits: 16 | 512 },
-  { key: 'modify', label: 'Edit document', shortLabel: 'editing', bits: 8 },
-  { key: 'comments', label: 'Add comments', shortLabel: 'comments', bits: 32 },
-  { key: 'fillForms', label: 'Fill forms', shortLabel: 'form filling', bits: 256 },
-  { key: 'assemble', label: 'Assemble pages', shortLabel: 'page assembly', bits: 1024 },
-]
-
-const DEFAULT_PERMISSIONS: PermissionState = {
-  print: true,
-  highResPrint: true,
-  copy: true,
-  modify: true,
-  comments: true,
-  fillForms: true,
-  assemble: true,
-}
-
-const ALL_PERMISSIONS_FLAG = PERMISSION_OPTIONS.reduce((mask, opt) => mask | opt.bits, 0)
-
-function computePermissionsFlag(permissions: PermissionState): number {
-  return PERMISSION_OPTIONS.reduce(
-    (mask, opt) => (permissions[opt.key] ? mask | opt.bits : mask),
-    0,
-  )
-}
-
-function formatRestrictedSummary(permissions: PermissionState): string {
-  const restricted = PERMISSION_OPTIONS.filter((opt) => !permissions[opt.key]).map(
+function formatRestrictedSummary(permissions: ProtectPermissionState): string {
+  const restricted = PROTECT_PERMISSION_OPTIONS.filter((opt) => !permissions[opt.key]).map(
     (opt) => opt.shortLabel,
   )
   if (restricted.length === 0) return ''
@@ -116,7 +76,9 @@ export default function ProtectPage() {
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [ownerPassword, setOwnerPassword] = useState('')
   const [confirmOwnerPassword, setConfirmOwnerPassword] = useState('')
-  const [permissions, setPermissions] = useState<PermissionState>({ ...DEFAULT_PERMISSIONS })
+  const [permissions, setPermissions] = useState<ProtectPermissionState>({
+    ...DEFAULT_PROTECT_PERMISSIONS,
+  })
 
   const [showPreviewPassword, setShowPreviewPassword] = useState(false)
   const fileUrl = useObjectUrl(file)
@@ -126,9 +88,9 @@ export default function ProtectPage() {
 
   const downloadFileName = outputFileName('protected', file?.name)
 
-  const permissionsFlag = computePermissionsFlag(permissions)
-  const hasRestrictions = permissionsFlag !== ALL_PERMISSIONS_FLAG
-  const restrictedCount = PERMISSION_OPTIONS.filter((opt) => !permissions[opt.key]).length
+  const permissionsFlag = computeProtectPermissionsFlag(permissions)
+  const hasRestrictions = permissionsFlag !== ALL_PROTECT_PERMISSIONS_FLAG
+  const restrictedCount = PROTECT_PERMISSION_OPTIONS.filter((opt) => !permissions[opt.key]).length
 
   const hasOpenPassword = password.length > 0
   const hasOwnerPassword = ownerPassword.length > 0
@@ -157,7 +119,7 @@ export default function ProtectPage() {
     ownerPasswordReady &&
     !sameOpenAndOwnerPassword
 
-  const togglePermission = (key: PermissionKey) => {
+  const togglePermission = (key: ProtectPermissionKey) => {
     setPermissions((prev) => ({ ...prev, [key]: !prev[key] }))
   }
 
@@ -172,25 +134,37 @@ export default function ProtectPage() {
     })
   }
 
-  const handleFileAccepted = (nextFile: File) => {
-    setFile(nextFile)
-    setVisibilityResetKey((k) => k + 1)
-  }
-
-  const handleReset = () => {
-    setFile(null)
+  const resetEdits = () => {
     setPassword('')
     setConfirmPassword('')
     setShowAdvanced(false)
     setOwnerPassword('')
     setConfirmOwnerPassword('')
-    setPermissions({ ...DEFAULT_PERMISSIONS })
+    setPermissions({ ...DEFAULT_PROTECT_PERMISSIONS })
     setShowPreviewPassword(false)
     setVisibilityResetKey((k) => k + 1)
+  }
+
+  const handleFileAccepted = (nextFile: File) => {
+    setFile(nextFile)
+    resetEdits()
+  }
+
+  const handleReset = () => {
+    setFile(null)
+    resetEdits()
     job.reset()
   }
 
   const hasPermissionsProtection = hasOwnerPassword || hasRestrictions
+  const hasUnsavedChanges =
+    Boolean(file) &&
+    !job.isDone &&
+    (password.length > 0 ||
+      confirmPassword.length > 0 ||
+      ownerPassword.length > 0 ||
+      confirmOwnerPassword.length > 0 ||
+      hasRestrictions)
 
   const fileMeta = isInputEncrypted
     ? 'Already password-protected'
@@ -253,6 +227,7 @@ export default function ProtectPage() {
         }}
         onReset={handleReset}
         onRetry={job.reset}
+        hasUnsavedChanges={hasUnsavedChanges}
         fileMeta={fileMeta}
         job={job}
         onSubmit={handleSubmit}
@@ -408,7 +383,7 @@ export default function ProtectPage() {
               </div>
 
               <div className="grid grid-cols-2 gap-x-3 gap-y-2 pt-1">
-                {PERMISSION_OPTIONS.map((option) => (
+                {PROTECT_PERMISSION_OPTIONS.map((option) => (
                   <label
                     key={option.key}
                     className="flex items-center gap-2 cursor-pointer select-none text-xs text-foreground leading-snug"

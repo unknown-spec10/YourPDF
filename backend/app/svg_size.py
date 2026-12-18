@@ -16,14 +16,12 @@ from __future__ import annotations
 
 import re
 
+from lxml import etree
+
 # CSS default size of a replaced element with no intrinsic dimensions.
 SVG_DEFAULT_WIDTH = 300
 SVG_DEFAULT_HEIGHT = 150
 
-_ATTR_RE = re.compile(
-    r"""(width|height|viewBox)\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))""",
-    re.IGNORECASE,
-)
 _NUMBER_UNIT_RE = re.compile(r"^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*([a-zA-Z%]*)\s*$")
 _VIEWBOX_SPLIT_RE = re.compile(r"[\s,]+")
 
@@ -78,24 +76,61 @@ def _parse_viewbox(raw: str | None) -> tuple[float, float] | None:
     return width, height
 
 
-def svg_intrinsic_size(svg_text: str) -> tuple[int, int] | None:
+def _xml_localname(name: str) -> str:
+    if name.startswith("{"):
+        return name.rsplit("}", 1)[1]
+    return name
+
+
+def _parse_svg_root(svg_data: bytes | str | etree._Element) -> etree._Element | None:
+    if isinstance(svg_data, etree._Element):
+        root = svg_data
+    else:
+        try:
+            raw = svg_data.encode("utf-8") if isinstance(svg_data, str) else svg_data
+            parser = etree.XMLParser(
+                resolve_entities=False,
+                no_network=True,
+                load_dtd=False,
+                dtd_validation=False,
+                huge_tree=False,
+            )
+            root = etree.fromstring(raw, parser=parser)
+        except (etree.XMLSyntaxError, ValueError):
+            return None
+    if root is None or not isinstance(root.tag, str):
+        return None
+    if _xml_localname(root.tag).lower() != "svg":
+        return None
+    return root
+
+
+def svg_intrinsic_size(svg_data: bytes | str | etree._Element) -> tuple[int, int] | None:
     """Intrinsic (width, height) in pixels for the root ``<svg>`` element.
+
+    Accepts raw XML ``bytes``/``str`` or an already-parsed ``lxml.etree._Element`` so
+    callers that already parsed the SVG do not need to parse it a second time.
 
     Returns None only when the root element itself cannot be read; a root without
     dimensions is bounded by its viewBox (or the 300x150 default).
     """
-    start = svg_text.lower().find("<svg")
-    if start == -1:
+    root = _parse_svg_root(svg_data)
+    if root is None:
         return None
-    end = svg_text.find(">", start)
-    if end == -1:
-        return None
-    tag = svg_text[start : end + 1]
 
     attrs: dict[str, str] = {}
-    for match in _ATTR_RE.finditer(tag):
-        raw = match.group(3) or match.group(4) or match.group(5) or ""
-        attrs.setdefault(match.group(1).lower(), raw)
+    unprefixed: set[str] = set()
+    for attr_name, attr_val in root.attrib.items():
+        if not isinstance(attr_name, str):
+            continue
+        local = _xml_localname(attr_name).lower()
+        if local not in ("width", "height", "viewbox"):
+            continue
+        is_unprefixed = not attr_name.startswith("{")
+        if local not in attrs or (is_unprefixed and local not in unprefixed):
+            attrs[local] = attr_val
+            if is_unprefixed:
+                unprefixed.add(local)
 
     width = _parse_dimension(attrs.get("width"))
     height = _parse_dimension(attrs.get("height"))

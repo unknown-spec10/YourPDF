@@ -6,7 +6,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   pathname: '/compress',
-  takeFile: vi.fn(),
   takeFiles: vi.fn(),
   stashFile: vi.fn(),
   stashFiles: vi.fn(),
@@ -50,7 +49,6 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
   stashFiles: mocks.stashFiles,
-  takeFile: mocks.takeFile,
   takeFiles: mocks.takeFiles,
   clearHandoff: mocks.clearHandoff,
 }))
@@ -147,11 +145,10 @@ vi.mock('fflate', async (importOriginal) => {
 import ImageResultGallery from '../ImageResultGallery'
 import ToolShell, { ToolShellResetButton } from '../ToolShell'
 
-// Shared defaults for describes that don't set their own: takeFile must
+// Shared defaults for describes that don't set their own: takeFiles must
 // resolve (mount effect chains .then on it) and stash/clear must not throw.
 beforeEach(() => {
   mocks.pathname = '/compress'
-  mocks.takeFile.mockResolvedValue(null)
   mocks.takeFiles.mockResolvedValue([])
   mocks.stashFile.mockResolvedValue(undefined)
   mocks.stashFiles.mockResolvedValue(undefined)
@@ -238,7 +235,6 @@ function renderShell(overrides: Partial<Parameters<typeof ToolShell>[0]> = {}) {
 describe('ToolShell batch mode', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mocks.takeFile.mockResolvedValue(null)
     URL.createObjectURL = vi.fn(() => 'blob:batch-result')
     URL.revokeObjectURL = vi.fn()
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
@@ -359,7 +355,6 @@ describe('ToolShell batch mode', () => {
 describe('ToolShell result screen', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mocks.takeFile.mockResolvedValue(null)
     mocks.stashFile.mockResolvedValue(undefined)
   })
 
@@ -560,7 +555,6 @@ describe('ToolShell result screen', () => {
 describe('ToolShell batch post-run actions', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mocks.takeFile.mockResolvedValue(null)
     mocks.stashFile.mockResolvedValue(undefined)
     URL.createObjectURL = vi.fn(() => 'blob:batch-result')
     URL.revokeObjectURL = vi.fn()
@@ -1776,7 +1770,6 @@ describe('ToolShell encrypted PDF unlock handoff', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.pathname = '/compress'
-    mocks.takeFile.mockResolvedValue(null)
     mocks.stashFile.mockResolvedValue(undefined)
     mocks.pdfDocState = {
       doc: null,
@@ -2198,7 +2191,6 @@ describe('ToolShell single-file batch escalation', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.pathname = '/compress'
-    mocks.takeFile.mockResolvedValue(null)
     mocks.stashFile.mockResolvedValue(undefined)
     mocks.clearHandoff.mockResolvedValue(undefined)
   })
@@ -2402,7 +2394,6 @@ describe('ToolShell batch resilience guards', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.pathname = '/compress'
-    mocks.takeFile.mockResolvedValue(null)
     mocks.stashFile.mockResolvedValue(undefined)
     mocks.clearHandoff.mockResolvedValue(undefined)
     mocks.failZip = false

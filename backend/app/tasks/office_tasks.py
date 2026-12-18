@@ -2,9 +2,16 @@
 
 import logging
 import os
+import shutil
 import uuid
 
+from app.config import settings
 from app.errors import DomainError, InvalidRequest
+from app.limits import (
+    MAX_XLSX_LAYOUT_CELLS,
+    MAX_XLSX_LAYOUT_FRAGMENT_MB,
+    MAX_XLSX_LAYOUT_WORKSHEET_MB,
+)
 from app.tasks.common import (
     FileArtifact,
     cleanup_paths,
@@ -15,6 +22,7 @@ from app.tasks.common import (
 )
 from app.tasks.libreoffice import convert_office_to_pdf, run_office_to_pdf_task
 from app.tasks.pdf.rasterise import rasterise_pdf_to_images
+from app.workers.runner import run_json_worker
 
 logger = logging.getLogger(__name__)
 
@@ -166,31 +174,31 @@ def _prepare_xlsx_with_layout(
     """Write a temporary XLSX copy with updated worksheet print settings.
 
     Only used when non-default orientation/scaling is requested; the default path converts the
-    original upload directly. The openpyxl round-trip rewrites the package, so advanced Excel
-    parts it does not model (charts, images, pivot tables, macros) may not survive.
+    original upload directly. Runs a streaming OOXML worksheet XML patcher inside an isolated
+    worker subprocess with a hard timeout so ``<sheetData>`` cells are never materialized in
+    the FastAPI process and charts/images/drawings are preserved unchanged.
     """
-    import openpyxl
-
     prepared_path = os.path.join(output_dir, f"prepared_{uuid.uuid4()}.xlsx")
-    wb = None
+    run = None
     try:
-        wb = openpyxl.load_workbook(file_path)
-        for ws in wb.worksheets:
-            if orientation == "portrait":
-                ws.page_setup.orientation = ws.ORIENTATION_PORTRAIT
-            elif orientation == "landscape":
-                ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
-
-            if fit_to_page == "fit_columns":
-                ws.sheet_properties.pageSetUpPr.fitToPage = True
-                ws.page_setup.fitToWidth = 1
-                ws.page_setup.fitToHeight = 0
-            elif fit_to_page == "fit_sheet":
-                ws.sheet_properties.pageSetUpPr.fitToPage = True
-                ws.page_setup.fitToWidth = 1
-                ws.page_setup.fitToHeight = 1
-
-        wb.save(prepared_path)
+        run = run_json_worker(
+            "app.workers.xlsx_layout_worker",
+            {
+                "version": 1,
+                "input_path": file_path,
+                "orientation": orientation,
+                "fit_to_page": fit_to_page,
+                "max_worksheet_mb": MAX_XLSX_LAYOUT_WORKSHEET_MB,
+                "max_fragment_mb": MAX_XLSX_LAYOUT_FRAGMENT_MB,
+                "max_cells": MAX_XLSX_LAYOUT_CELLS,
+            },
+            timeout_sec=settings.heavy_task_timeout_sec,
+            prefix="xlsx_layout_",
+        )
+        artifact_path = run.file_paths.get("xlsx")
+        if artifact_path is None:
+            raise RuntimeError("The XLSX layout worker returned no workbook.")
+        shutil.move(str(artifact_path), prepared_path)
         return prepared_path
     except DomainError:
         cleanup_paths(prepared_path)
@@ -200,8 +208,8 @@ def _prepare_xlsx_with_layout(
         logger.error("XLSX layout preprocessing failed: %s", e)
         raise InvalidRequest("This spreadsheet could not be opened. It may be corrupt.") from e
     finally:
-        if wb is not None:
-            wb.close()
+        if run is not None:
+            run.cleanup()
 
 
 def xlsx_to_pdf_task(

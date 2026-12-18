@@ -1286,3 +1286,55 @@ def test_layout_fallback_reports_unvalidated_and_convert_defaults_fail_closed(tm
         pdf_docx_worker._handler({"action": "convert", "input_path": str(oversized_pdf)}, tmp_path)
     assert oversized_exc.value.http_status == 400
     assert "8000" in oversized_exc.value.detail
+
+
+def _make_multipage_digital_pdf(pages: int = 4) -> bytes:
+    from reportlab.pdfgen import canvas
+
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=(612, 792))
+    for idx in range(1, pages + 1):
+        c.setFont("Helvetica", 18)
+        c.drawString(72, 700, f"Word Page {idx} Unique Marker")
+        c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
+def test_pdf_to_docx_pages_slicing_dedupes_and_converts_subset(client):
+    pdf_bytes = _make_multipage_digital_pdf(pages=4)
+    response = _post(client, pdf_bytes, name="multi.pdf", data={"pages": "3, 1, 3"})
+
+    assert response.status_code == 200, response.text
+    text = _docx_text(response.content)
+    assert "Word Page 1 Unique Marker" in text
+    assert "Word Page 3 Unique Marker" in text
+    assert "Word Page 2 Unique Marker" not in text
+    assert "Word Page 4 Unique Marker" not in text
+    assert response.headers["x-ocr-applied"] == "0"
+
+
+@pytest.mark.parametrize("bad_pages", ["1--3", "-2", "99", "abc"])
+def test_pdf_to_docx_rejects_invalid_page_range(client, bad_pages):
+    pdf_bytes = _make_multipage_digital_pdf(pages=3)
+    response = _post(client, pdf_bytes, name="multi.pdf", data={"pages": bad_pages})
+
+    assert response.status_code == 400, response.text
+
+
+def test_pdf_to_docx_allows_subset_of_over_budget_pdf(client, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "max_source_pages", 2)
+    pdf_bytes = _make_multipage_digital_pdf(pages=4)
+
+    resp_all = _post(client, pdf_bytes, name="large.pdf", data={"pages": "all"})
+    assert resp_all.status_code == 400, resp_all.text
+
+    resp_subset = _post(client, pdf_bytes, name="large.pdf", data={"pages": "2-3"})
+    assert resp_subset.status_code == 200, resp_subset.text
+    text = _docx_text(resp_subset.content)
+    assert "Word Page 2 Unique Marker" in text
+    assert "Word Page 3 Unique Marker" in text
+    assert "Word Page 1 Unique Marker" not in text
+    assert "Word Page 4 Unique Marker" not in text

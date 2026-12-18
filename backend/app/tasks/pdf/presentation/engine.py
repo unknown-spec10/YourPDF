@@ -129,6 +129,11 @@ def convert(request: dict, output_path: Path) -> dict:
         raise InvalidRequest("Invalid conversion mode. Choose editable or images.")
 
     input_path = Path(str(request["input_path"]))
+    ocr_applied = bool(request.get("ocr_applied", False))
+    raw_ocr_pages = request.get("ocr_pages")
+    ocr_pages: set[int] | None = (
+        {int(i) for i in raw_ocr_pages} if isinstance(raw_ocr_pages, list) else None
+    )
     raw_max_source = request.get("max_source_pages")
     max_source_pages = settings.max_source_pages if raw_max_source is None else int(raw_max_source)
     raw_max_render = request.get("max_render_pages")
@@ -161,7 +166,7 @@ def convert(request: dict, output_path: Path) -> dict:
         # Pre-check all embedded image XObjects and /SMask dictionaries before any decompression.
         _validate_pdf_embedded_images(doc)
 
-        editable_pages: list[tuple[list, list[dict]]] = []
+        editable_pages: list[tuple[list, list[dict], bool]] = []
         if resolved_mode == "editable":
             # Pages with neither text nor images fall back to full-page rasterization
             # below — count them against the render budget up front so a long scanned
@@ -183,7 +188,7 @@ def convert(request: dict, output_path: Path) -> dict:
                 )
                 if not has_text and not page_images:
                     fallback_pages += 1
-                editable_pages.append((page_images, text_blocks))
+                editable_pages.append((page_images, text_blocks, has_text))
             validate_render_budget(fallback_pages, unit="slides", limit=max_render_pages)
 
         prs = Presentation()
@@ -206,7 +211,7 @@ def convert(request: dict, output_path: Path) -> dict:
                 _add_page_as_image(page, slide, prs.slide_width, prs.slide_height)
                 continue
 
-            page_images, text_blocks = editable_pages[page_idx]
+            page_images, text_blocks, has_text = editable_pages[page_idx]
             page_w = max(1.0, float(page.rect.width))
             page_h = max(1.0, float(page.rect.height))
             scale_x = slide_w_pt / page_w
@@ -214,11 +219,15 @@ def convert(request: dict, output_path: Path) -> dict:
             font_scale = min(scale_x, scale_y)
             placed_anything = False
             skipped_for_image_budget = False
+            skip_scan_images = (
+                ocr_applied and has_text and (ocr_pages is None or page_idx in ocr_pages)
+            )
 
-            # 1. Place embedded images at their page rects.
+            # 1. Place embedded images at their page rects (skipped for OCR'd scan pages
+            # that now carry editable text boxes so the full-page scan image isn't duplicated).
             seen_xrefs: set[int] = set()
             images_placed = 0
-            for img_info in page_images:
+            for img_info in () if skip_scan_images else page_images:
                 if images_placed >= _MAX_IMAGES_PER_SLIDE:
                     break
                 xref = int(img_info[0])

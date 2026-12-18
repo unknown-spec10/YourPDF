@@ -4,9 +4,11 @@ import { useState } from 'react'
 import { FileText } from 'lucide-react'
 import DocxPreview from '@/components/mammoth/DocxPreview'
 import InlineOcrSettings from '@/components/ocr/InlineOcrSettings'
+import PageRangeInput from '@/components/tool/PageRangeInput'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useInlineOcrOptions } from '@/hooks/useInlineOcrOptions'
+import { usePdfPageRange } from '@/hooks/usePdfPageRange'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
 import { BATCH_CONCURRENCY } from '@/lib/limits'
 import type { InlineOcrMode } from '@/lib/ocr'
@@ -16,6 +18,7 @@ import { useObjectUrl } from '@/hooks/useObjectUrl'
 
 type PdfToDocxArgs = {
   file: File
+  pages: string
   language: string
   ocrMode: InlineOcrMode
   preprocess: boolean
@@ -23,11 +26,13 @@ type PdfToDocxArgs = {
 
 function buildPdfToDocxFormData({
   file,
+  pages,
   language,
   ocrMode,
   preprocess,
 }: PdfToDocxArgs): FormData {
   return buildSingleFileFormData(file, {
+    pages,
     language,
     ocr_mode: ocrMode,
     preprocess,
@@ -39,24 +44,51 @@ const pdfToDocxSubmitter = (args: PdfToDocxArgs) =>
 
 export default function PdfToDocxPage() {
   const [file, setFile] = useState<File | null>(null)
+  const [pages, setPages] = useState('all')
   const ocr = useInlineOcrOptions()
 
   const fileUrl = useObjectUrl(file)
+  const {
+    pageCount,
+    countingPages,
+    effectivePages,
+    pagesError,
+    pageCountError,
+  } = usePdfPageRange({
+    file,
+    fileUrl,
+    pages,
+    treatNullCountAsCounting: true,
+  })
 
   const job = useFileJob<PdfToDocxArgs>(pdfToDocxSubmitter)
 
+  const isAllPages = effectivePages.toLowerCase() === 'all'
   const ocrModeSummary = ocr.formatSummary('No OCR · converts to .docx')
+  const fileMeta = `${isAllPages ? 'All pages' : `Pages ${effectivePages}`} · ${ocrModeSummary}`
+  const submitDisabled =
+    Boolean(pagesError) ||
+    countingPages ||
+    (Boolean(file) && pageCount === null) ||
+    ocr.missingLanguage
+
+  const handleFileAccepted = (nextFile: File | null) => {
+    setFile(nextFile)
+    setPages('all')
+  }
 
   const handleSubmit = async () => {
-    if (!file || ocr.missingLanguage) return
+    if (!file || submitDisabled) return
     await job.submit({
       file,
+      pages: effectivePages,
       ...ocr.submissionFields,
     })
   }
 
   const handleReset = () => {
     setFile(null)
+    setPages('all')
     ocr.reset()
     job.reset()
   }
@@ -68,13 +100,14 @@ export default function PdfToDocxPage() {
         title='PDF to Word'
         subtitle='Convert PDF pages into editable Microsoft Word (.docx) files.'
         file={file}
-        onFileAccepted={setFile}
+        onFileAccepted={handleFileAccepted}
         supportsBatch
         batch={{
           endpoint: '/api/v1/pdf-to-docx',
           buildFormData: (forFile) =>
             buildPdfToDocxFormData({
               file: forFile,
+              pages: effectivePages,
               ...ocr.submissionFields,
             }),
           concurrency: BATCH_CONCURRENCY,
@@ -82,12 +115,12 @@ export default function PdfToDocxPage() {
         }}
         onReset={handleReset}
         onRetry={job.reset}
-        fileMeta={ocrModeSummary}
+        fileMeta={fileMeta}
         job={job}
         onSubmit={handleSubmit}
         submitLabel='Convert to Word'
-        submitDisabled={ocr.missingLanguage}
-        validationError={ocr.validationError}
+        submitDisabled={submitDisabled}
+        validationError={ocr.validationError ?? (file ? pageCountError : null)}
         dropzoneHint='Source first page shown for confirmation. Text preview appears after conversion.'
         busyMessage='Converting PDF to Word...'
         doneTitle='Conversion Done!'
@@ -109,6 +142,13 @@ export default function PdfToDocxPage() {
         settings={
           <div className="flex flex-col gap-4 min-w-0">
             <span className="text-[13px] font-semibold">01 — Convert</span>
+            <PageRangeInput
+              value={pages}
+              onChange={setPages}
+              pageCount={pageCount}
+              countingPages={countingPages}
+              error={pagesError}
+            />
             <InlineOcrSettings
               options={ocr}
               languageInputId="pdf-to-docx-language-search"
@@ -122,7 +162,9 @@ export default function PdfToDocxPage() {
             <ScrollableRegion variant="pdf" aria-label="Source document preview">
               <PdfFirstPage url={fileUrl} />
               <p className="mt-2.5 text-center text-xs text-muted">
-                Text preview appears after conversion alongside your Word download.
+                {isAllPages
+                  ? 'Text preview appears after conversion alongside your Word download.'
+                  : `Pages ${effectivePages} will be converted. Text preview appears after conversion alongside your Word download.`}
               </p>
             </ScrollableRegion>
           ),

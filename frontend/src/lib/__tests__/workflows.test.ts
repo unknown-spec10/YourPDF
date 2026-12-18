@@ -472,6 +472,33 @@ describe('workflow sharing and persistence', () => {
     ).toBeNull()
   })
 
+  it('validates resize page options with plain-language messages', () => {
+    expect(validateSteps([makeStep('resize')])).toBeNull()
+    expect(
+      validateSteps([
+        { ...makeStep('resize'), options: { paper_size: 'custom', width: 200, height: 250, unit: 'mm' } },
+      ]),
+    ).toBeNull()
+    expect(
+      validateSteps([{ ...makeStep('resize'), options: { paper_size: 'tabloid' } }]),
+    ).toMatch(/A4, Letter, Legal, A3, A5, or Custom/)
+    expect(
+      validateSteps([{ ...makeStep('resize'), options: { orientation: 'diagonal' } }]),
+    ).toMatch(/Auto, Portrait, or Landscape/)
+    expect(
+      validateSteps([{ ...makeStep('resize'), options: { scale_mode: 'stretch' } }]),
+    ).toMatch(/fit, fill, or center/)
+    expect(
+      validateSteps([{ ...makeStep('resize'), options: { margin: 301 } }]),
+    ).toMatch(/Margin must be between 0 and 300 pt/)
+    expect(
+      validateSteps([{ ...makeStep('resize'), options: { paper_size: 'a5', margin: 220 } }]),
+    ).toMatch(/no drawable area/i)
+    expect(
+      validateSteps([{ ...makeStep('resize'), options: { paper_size: 'custom', width: 0, height: 200 } }]),
+    ).toMatch(/positive number/i)
+  })
+
   it('accepts legacy position-only page_numbers and password-only protect recipes', () => {
     expect(
       validateSteps([{ ...makeStep('page_numbers'), options: { position: 'top-right' } }]),

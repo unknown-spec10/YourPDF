@@ -247,7 +247,7 @@ backend/app/
 └── workers/           # protocol.py (shared child contract) + seven entrypoints + timeout/result runner
 
 frontend/src/
-├── app/               # 33 tool pages + tools index + how-it-works (all client components)
+├── app/               # 37 tool pages + tools index + how-it-works (all client components)
 ├── components/tool/   # ToolPageLayout (frame + scrollport), ToolShell, BatchWorkspace, BatchParts,
 │                      # PreviewPane, ZoomDialog, ToolHeader, ChainBar, AlertBanner — compose these
 ├── components/pdf/    # PdfFirstPage (PDF.js page canvas, no embedded viewer), PdfPagePreview,

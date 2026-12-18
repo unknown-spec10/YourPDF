@@ -33,6 +33,7 @@ from app.tasks.pdf.pages_spec import (
     validate_page_range_syntax,
     validate_page_rotations_syntax,
 )
+from app.tasks.pdf.resize import validate_resize_options
 from app.tasks.watermark_spec import validate_watermark_font
 
 MAX_STEPS = 5
@@ -46,6 +47,7 @@ TOOLS = {
     "rotate",
     "crop",
     "nup",
+    "resize",
     "watermark",
     "page_numbers",
     "ocr",
@@ -287,6 +289,76 @@ def _normalize_step(step: Any, index: int) -> dict:
                 "border_color": opts.border_color,
                 "pages": opts.pages,
             },
+        }
+
+    if tool == "resize":
+        _reject_unknown(
+            options,
+            {
+                "paper_size",
+                "width",
+                "height",
+                "unit",
+                "orientation",
+                "scale_mode",
+                "margin",
+                "pages",
+            },
+            tool,
+        )
+        paper_size = _string(
+            options.get("paper_size"), "resize.paper_size", maximum=16, default="a4"
+        )
+        unit = _string(options.get("unit"), "resize.unit", maximum=8, default="mm")
+        orientation = _string(
+            options.get("orientation"), "resize.orientation", maximum=16, default="auto"
+        )
+        scale_mode = _string(
+            options.get("scale_mode"), "resize.scale_mode", maximum=16, default="fit"
+        )
+        margin = _number(
+            options.get("margin", 0.0),
+            "resize.margin",
+            minimum=0.0,
+            maximum=300.0,
+            integer=False,
+        )
+        pages = _string(options.get("pages"), "resize.pages", maximum=200, default="all")
+        raw_width = options.get("width")
+        raw_height = options.get("height")
+        width_val: float | None = None
+        height_val: float | None = None
+        if paper_size.lower() == "custom":
+            width_val = _number(
+                raw_width, "resize.width", minimum=0.001, maximum=14400.0, integer=False
+            )
+            height_val = _number(
+                raw_height, "resize.height", minimum=0.001, maximum=14400.0, integer=False
+            )
+        opts = validate_resize_options(
+            paper_size=paper_size,
+            width=width_val,
+            height=height_val,
+            unit=unit,
+            orientation=orientation,
+            scale_mode=scale_mode,
+            margin=margin,
+            pages=pages,
+        )
+        normalized_resize: dict[str, Any] = {
+            "paper_size": opts.paper_size,
+            "unit": opts.unit,
+            "orientation": opts.orientation,
+            "scale_mode": opts.scale_mode,
+            "margin": opts.margin,
+            "pages": opts.pages,
+        }
+        if opts.paper_size == "custom":
+            normalized_resize["width"] = opts.width
+            normalized_resize["height"] = opts.height
+        return {
+            "tool": tool,
+            "options": normalized_resize,
         }
 
     if tool == "watermark":

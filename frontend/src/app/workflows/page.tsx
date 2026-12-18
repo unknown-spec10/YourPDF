@@ -62,6 +62,13 @@ import {
   totalBytes,
 } from '@/lib/limits'
 import { formatBytes } from '@/lib/format'
+import {
+  RESIZE_MAX_MARGIN_PT,
+  RESIZE_ORIENTATION_OPTIONS,
+  RESIZE_PAPER_PRESETS,
+  RESIZE_SCALE_MODE_OPTIONS,
+  RESIZE_UNIT_OPTIONS,
+} from '@/lib/resizeLayout'
 import { getBatchChainableTools } from '@/lib/tools'
 import OcrLanguagePicker from '@/components/ocr/OcrLanguagePicker'
 import {
@@ -162,6 +169,7 @@ const ADD_ORDER: WorkflowTool[] = [
   'rotate',
   'crop',
   'nup',
+  'resize',
   'watermark',
   'page_numbers',
   'ocr',
@@ -384,6 +392,22 @@ function buildWorkflowFormData(
           }
           if (normalized.spacing !== undefined) {
             normalized.spacing = Number(normalized.spacing)
+          }
+        }
+        if (tool === 'resize') {
+          if (normalized.margin !== undefined) {
+            normalized.margin = Number(normalized.margin)
+          }
+          if (String(normalized.paper_size ?? 'a4').toLowerCase() === 'custom') {
+            if (normalized.width !== undefined) {
+              normalized.width = Number(normalized.width)
+            }
+            if (normalized.height !== undefined) {
+              normalized.height = Number(normalized.height)
+            }
+          } else {
+            delete normalized.width
+            delete normalized.height
           }
         }
         if (tool === 'metadata') {
@@ -1909,6 +1933,218 @@ function StepOptions({
               />
             )}
           </FormField>
+        </DisclosureSection>
+      </div>
+    )
+  }
+
+  if (step.tool === 'resize') {
+    const paperVal = String(step.options.paper_size ?? 'a4').toLowerCase()
+    const isCustom = paperVal === 'custom'
+    const resizeAdvancedFields = ['margin', 'pages'] as const
+    const resizeAdvancedErrors = resizeAdvancedFields.filter((f) => Boolean(fieldErrors[f])).length
+    return (
+      <div className="flex flex-col gap-1.5">
+        <div className="grid grid-cols-3 gap-1.5">
+          <FormField
+            label="Paper"
+            error={fieldErrors.paper_size}
+            className="flex flex-col gap-1 min-w-0"
+            labelClassName="text-[10px] text-muted"
+            errorClassName={STEP_ERROR_CLASS}
+          >
+            {(fieldProps) => (
+              <select
+                {...fieldProps}
+                aria-label="Resize paper size"
+                value={paperVal}
+                onChange={(event) => {
+                  const nextPaper = event.target.value
+                  onChange('paper_size', nextPaper)
+                  if (nextPaper === 'custom') {
+                    if (step.options.width === undefined) onChange('width', 210)
+                    if (step.options.height === undefined) onChange('height', 297)
+                  }
+                }}
+                className={`h-8 rounded-md border bg-background px-1.5 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.paper_size))}`}
+              >
+                {RESIZE_PAPER_PRESETS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            )}
+          </FormField>
+          <FormField
+            label="Orientation"
+            error={fieldErrors.orientation}
+            className="flex flex-col gap-1 min-w-0"
+            labelClassName="text-[10px] text-muted"
+            errorClassName={STEP_ERROR_CLASS}
+          >
+            {(fieldProps) => (
+              <select
+                {...fieldProps}
+                aria-label="Resize orientation"
+                value={String(step.options.orientation ?? 'auto')}
+                onChange={(event) => onChange('orientation', event.target.value)}
+                className={`h-8 rounded-md border bg-background px-1.5 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.orientation))}`}
+              >
+                {RESIZE_ORIENTATION_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            )}
+          </FormField>
+          <FormField
+            label="Scaling"
+            error={fieldErrors.scale_mode}
+            className="flex flex-col gap-1 min-w-0"
+            labelClassName="text-[10px] text-muted"
+            errorClassName={STEP_ERROR_CLASS}
+          >
+            {(fieldProps) => (
+              <select
+                {...fieldProps}
+                aria-label="Resize scaling mode"
+                value={String(step.options.scale_mode ?? 'fit')}
+                onChange={(event) => onChange('scale_mode', event.target.value)}
+                className={`h-8 rounded-md border bg-background px-1.5 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.scale_mode))}`}
+              >
+                {RESIZE_SCALE_MODE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            )}
+          </FormField>
+        </div>
+        {isCustom && (
+          <div className="grid grid-cols-3 gap-1.5">
+            <FormField
+              label="Width"
+              error={fieldErrors.width}
+              className="flex flex-col gap-1 min-w-0"
+              labelClassName="text-[10px] text-muted"
+              errorClassName={STEP_ERROR_CLASS}
+            >
+              {(fieldProps) => (
+                <input
+                  {...fieldProps}
+                  type="number"
+                  min={0}
+                  step="any"
+                  aria-label="Resize custom width"
+                  value={String(step.options.width ?? 210)}
+                  onChange={(event) => onChange('width', event.target.value)}
+                  className={`h-7 w-full rounded-md border bg-background px-2 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.width))}`}
+                />
+              )}
+            </FormField>
+            <FormField
+              label="Height"
+              error={fieldErrors.height}
+              className="flex flex-col gap-1 min-w-0"
+              labelClassName="text-[10px] text-muted"
+              errorClassName={STEP_ERROR_CLASS}
+            >
+              {(fieldProps) => (
+                <input
+                  {...fieldProps}
+                  type="number"
+                  min={0}
+                  step="any"
+                  aria-label="Resize custom height"
+                  value={String(step.options.height ?? 297)}
+                  onChange={(event) => onChange('height', event.target.value)}
+                  className={`h-7 w-full rounded-md border bg-background px-2 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.height))}`}
+                />
+              )}
+            </FormField>
+            <FormField
+              label="Units"
+              error={fieldErrors.unit}
+              className="flex flex-col gap-1 min-w-0"
+              labelClassName="text-[10px] text-muted"
+              errorClassName={STEP_ERROR_CLASS}
+            >
+              {(fieldProps) => (
+                <select
+                  {...fieldProps}
+                  aria-label="Resize units"
+                  value={String(step.options.unit ?? 'mm')}
+                  onChange={(event) => onChange('unit', event.target.value)}
+                  className={`h-7 rounded-md border bg-background px-1.5 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.unit))}`}
+                >
+                  {RESIZE_UNIT_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </FormField>
+          </div>
+        )}
+        <DisclosureSection
+          open={advancedOpen}
+          onToggle={() => setAdvancedOpen((prev) => !prev)}
+          label="Advanced options"
+          errorCount={resizeAdvancedErrors}
+          icon={
+            <ChevronDown
+              className={`h-3.5 w-3.5 shrink-0 transition-transform ${advancedOpen ? 'rotate-180' : ''}`}
+              aria-hidden="true"
+            />
+          }
+          buttonClassName={disclosureButtonClass}
+          panelClassName={disclosurePanelClass}
+        >
+          <div className="grid grid-cols-2 gap-1.5">
+            <FormField
+              label="Margin (pt)"
+              error={fieldErrors.margin}
+              className="flex flex-col gap-1 min-w-0"
+              labelClassName="text-[10px] text-muted"
+              errorClassName={STEP_ERROR_CLASS}
+            >
+              {(fieldProps) => (
+                <input
+                  {...fieldProps}
+                  type="number"
+                  min={0}
+                  max={RESIZE_MAX_MARGIN_PT}
+                  aria-label="Resize margin"
+                  value={String(step.options.margin ?? 0)}
+                  onChange={(event) => onChange('margin', event.target.value)}
+                  className={`h-7 w-full rounded-md border bg-background px-2 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.margin))}`}
+                />
+              )}
+            </FormField>
+            <FormField
+              label="Pages"
+              error={fieldErrors.pages}
+              className="flex flex-col gap-1 min-w-0"
+              labelClassName="text-[10px] text-muted"
+              errorClassName={STEP_ERROR_CLASS}
+            >
+              {(fieldProps) => (
+                <input
+                  {...fieldProps}
+                  type="text"
+                  aria-label="Resize pages"
+                  value={String(step.options.pages ?? 'all')}
+                  onChange={(event) => onChange('pages', event.target.value)}
+                  placeholder="all or 2-5"
+                  className={`h-7 w-full rounded-md border bg-background px-2 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.pages))}`}
+                />
+              )}
+            </FormField>
+          </div>
         </DisclosureSection>
       </div>
     )

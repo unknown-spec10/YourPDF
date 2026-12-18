@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import io
+import pathlib
 import struct
+import tempfile
 import zlib
 from unittest.mock import patch
 
@@ -721,6 +723,80 @@ def test_inspect_png_malformed_compressed_chunks_match_pillow_behavior(client, t
     with pytest.raises(InvalidRequest) as exc_info:
         inspect_image_metadata_task(str(trunc_path))
     assert exc_info.value.http_status == 400
+
+
+def test_inspect_and_has_metadata_missing_png_exif_never_load_pixels():
+    png_bytes = _minimal_png_bytes()
+    with tempfile.TemporaryDirectory() as tmp:
+        path = pathlib.Path(tmp) / "plain.png"
+        path.write_bytes(png_bytes)
+        with (
+            patch.object(Image.Image, "load", side_effect=AssertionError("Image.load() called")),
+            patch.object(
+                PngImagePlugin.PngImageFile,
+                "load",
+                side_effect=AssertionError("PngImageFile.load() called"),
+            ),
+        ):
+            result = inspect_image_metadata_task(str(path))
+            with Image.open(io.BytesIO(png_bytes)) as opened:
+                pos_before = opened.fp.tell()
+                assert image_has_metadata(opened) is False
+                assert opened.fp.tell() == pos_before
+    assert result.has_metadata is False
+    assert result.has_exif is False
+
+
+def test_inspect_png_legacy_raw_profile_exif_without_load():
+    base_png = _minimal_png_bytes()
+    exif_raw = _build_rich_exif()
+    tiff_payload = exif_raw[6:] if exif_raw.startswith(b"Exif\x00\x00") else exif_raw
+    profile = f"\nexif\n{len(tiff_payload)}\n{tiff_payload.hex()}"
+    png_bytes = _inject_png_chunks(
+        base_png,
+        before_idat=[(b"tEXt", b"Raw profile type exif\x00" + profile.encode("ascii"))],
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        path = pathlib.Path(tmp) / "raw-profile.png"
+        path.write_bytes(png_bytes)
+        with (
+            patch.object(Image.Image, "load", side_effect=AssertionError("Image.load() called")),
+            patch.object(
+                PngImagePlugin.PngImageFile,
+                "load",
+                side_effect=AssertionError("PngImageFile.load() called"),
+            ),
+        ):
+            result = inspect_image_metadata_task(str(path))
+    assert result.has_exif is True
+    assert result.has_gps is True
+    assert result.camera["make"] == "Apple"
+
+
+def test_inspect_header_only_accepts_truncated_pixel_payload(client):
+    raw, _, _ = _make_image_with_metadata(
+        "JPEG", include_icc=False, include_xmp_iptc=False
+    )
+    truncated = raw[:-512] + b"\xff\xd9"
+    # The file opens from headers but its pixel payload cannot be decoded.
+    with tempfile.TemporaryDirectory() as tmp:
+        path = pathlib.Path(tmp) / "truncated.jpg"
+        path.write_bytes(truncated)
+        with Image.open(path) as img:
+            with pytest.raises(OSError):
+                img.load()
+
+    inspect_res = client.post(
+        "/api/v1/image/metadata/inspect",
+        files={"file": ("truncated.jpg", truncated, "image/jpeg")},
+    )
+    assert inspect_res.status_code == 200
+
+    scrub_res = client.post(
+        "/api/v1/image/metadata/scrub",
+        files={"file": ("truncated.jpg", truncated, "image/jpeg")},
+    )
+    assert scrub_res.status_code == 400
 
 
 def test_clean_image_info_strips_in_place_without_copy():

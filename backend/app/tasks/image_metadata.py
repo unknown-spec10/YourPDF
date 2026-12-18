@@ -419,20 +419,35 @@ def _extract_icc_profile_name(icc_bytes: bytes | None) -> str:
         return ""
 
 
+def _png_scan_exif_bytes(scan: _PngMetadataScan) -> bytes | None:
+    if scan.exif:
+        return scan.exif
+    raw_profile = scan.text.get("Raw profile type exif")
+    if raw_profile:
+        try:
+            data = bytes.fromhex("".join(raw_profile.split("\n")[3:]))
+        except ValueError:
+            return None
+        return data or None
+    return None
+
+
 def image_has_metadata(img: Image.Image) -> bool:
     """Return True if ``img`` carries EXIF, GPS, XMP, IPTC, PNG text, or comment metadata."""
     png_scan = _scan_png_metadata(img) if (img.format or "").upper() == "PNG" else None
-    if png_scan is not None and png_scan.exif:
-        return True
-    try:
-        exif = img.getexif()
-        if len(exif) > 0:
+    if png_scan is not None:
+        if _png_scan_exif_bytes(png_scan):
             return True
-        if exif.get_ifd(_EXIF_IFD_TAG) or exif.get_ifd(_GPS_IFD_TAG):
-            return True
-    except Exception:
-        if (img.info or {}).get("exif"):
-            return True
+    else:
+        try:
+            exif = img.getexif()
+            if len(exif) > 0:
+                return True
+            if exif.get_ifd(_EXIF_IFD_TAG) or exif.get_ifd(_GPS_IFD_TAG):
+                return True
+        except Exception:
+            if (img.info or {}).get("exif"):
+                return True
     if _detect_xmp(img, png_scan=png_scan) or _detect_iptc(img):
         return True
     if _extract_png_text(img, png_scan=png_scan) or _extract_comment(img):
@@ -544,7 +559,12 @@ def _display_format_label(img: Image.Image, ext: str) -> str:
 
 
 def inspect_image_metadata_task(file_path: str) -> ImageMetadataInspectResult:
-    """Inspect EXIF, GPS, camera, software, XMP, IPTC, PNG text, and ICC metadata."""
+    """Inspect metadata from headers/chunks without decoding pixel payloads.
+
+    Because inspection is header-only, a file with valid headers but a corrupt or
+    truncated pixel body can still return metadata; processing/scrub endpoints validate
+    and reject those payloads.
+    """
     resolved = resolve_path(file_path)
     if not os.path.exists(resolved):
         raise FileNotFoundError(f"Input file not found: {resolved}")
@@ -563,8 +583,10 @@ def inspect_image_metadata_task(file_path: str) -> ImageMetadataInspectResult:
 
             png_scan = _scan_png_metadata(img) if (img.format or "").upper() == "PNG" else None
             if png_scan is not None:
-                if png_scan.exif:
-                    img.info["exif"] = png_scan.exif
+                exif_bytes = _png_scan_exif_bytes(png_scan)
+                # Present eXIf bytes when available; otherwise mark EXIF as explicitly absent
+                # so Pillow's PngImageFile.getexif() does not fall back to decoding pixels.
+                img.info["exif"] = exif_bytes or b""
                 xmp_text = png_scan.text.get("XML:com.adobe.xmp")
                 if xmp_text and "XML:com.adobe.xmp" not in img.info:
                     img.info["XML:com.adobe.xmp"] = xmp_text

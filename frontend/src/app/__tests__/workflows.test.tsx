@@ -48,6 +48,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
   return { ...actual, submitJob: mocks.submitJob }
 })
 
+import { resetOcrLanguagesCache } from '@/lib/ocr'
 import { loadCustomRecipes } from '@/lib/workflows'
 import WorkflowsPage from '../workflows/page'
 
@@ -85,6 +86,7 @@ function stepLabels() {
 describe('Custom Workflows page', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    resetOcrLanguagesCache()
     window.localStorage.clear()
     mocks.takeFiles.mockResolvedValue([])
     mocks.stashFiles.mockResolvedValue(undefined)
@@ -1812,5 +1814,35 @@ describe('Custom Workflows page', () => {
     expect(ownerInput.type).toBe('text')
     fireEvent.click(screen.getByRole('button', { name: 'Hide permissions password' }))
     expect(ownerInput.type).toBe('password')
+  })
+
+  it('defers fetching /api/v1/ocr/languages until an OCR workflow step is added', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        languages: [
+          { code: 'eng', label: 'English' },
+          { code: 'deu', label: 'German' },
+        ],
+        max_languages: 3,
+      }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    try {
+      render(<WorkflowsPage />)
+
+      const languageCalls = () =>
+        fetchMock.mock.calls.filter(([url]) => String(url).includes('/api/v1/ocr/languages'))
+
+      expect(languageCalls()).toHaveLength(0)
+
+      // Adding an OCR preset activates OCR language fetching once.
+      fireEvent.click(await screen.findByRole('button', { name: /OCR English & Compress/ }))
+
+      await waitFor(() => expect(languageCalls()).toHaveLength(1))
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

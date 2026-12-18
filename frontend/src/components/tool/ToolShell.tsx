@@ -114,6 +114,8 @@ export interface ToolShellProps {
   batch?: BatchConfig
   /** Invoked when single-file mode escalates into batch mode without calling `onReset`. */
   onBatchEscalate?: () => void
+  /** Reports whether the batch queue is currently active (used for deferred option fetches). */
+  onBatchModeChange?: (active: boolean) => void
 
   // Selected file(s): pass `file` for a single-file tool, `files` for a multi-file one.
   file?: File | null
@@ -352,6 +354,7 @@ export default function ToolShell({
   supportsBatch = false,
   batch,
   onBatchEscalate,
+  onBatchModeChange,
   file,
   files,
   onFileAccepted,
@@ -457,6 +460,9 @@ export default function ToolShell({
   )
   const batchJob = useBatchJob(batchConfig)
   const batchMode = batchEnabled && batchJob.items.length > 0
+  useEffect(() => {
+    onBatchModeChange?.(batchMode)
+  }, [batchMode, onBatchModeChange])
   const hasFiles = selected.length > 0 || batchMode
   const isActive = editorMode || hasFiles
   const overBudget = exceedsUploadBudget(selected)

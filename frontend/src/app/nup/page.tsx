@@ -31,7 +31,7 @@ import {
   NUP_PAGES_PER_SHEET_OPTIONS,
   NUP_PAPER_SIZE_OPTIONS,
   borderColorHex,
-  orderSheetCells,
+  placeSheetCells,
   resolveNupSheetGeometry,
   type NupBorderColor,
   type NupOrder,
@@ -209,7 +209,7 @@ export default function NupPage() {
   const activeSheetCells = useMemo(() => {
     const start = (clampedSheet - 1) * pagesPerSheet
     const slice = selectedPages.slice(start, start + pagesPerSheet)
-    return orderSheetCells(slice, geometry.cols, geometry.rows, order)
+    return placeSheetCells(slice, geometry.cols, geometry.rows, order)
   }, [clampedSheet, pagesPerSheet, selectedPages, geometry.cols, geometry.rows, order])
 
   const geometryError =
@@ -615,7 +615,7 @@ export default function NupPage() {
             <div className="flex items-center justify-center rounded-xl border border-border bg-background p-4 sm:p-6 min-h-[360px]">
               <div
                 data-testid="nup-sheet-preview"
-                className="w-full bg-white rounded-md shadow-lg transition-all"
+                className="w-full bg-white rounded-md shadow-lg"
                 style={{
                   maxWidth: geometry.isLandscape ? '620px' : '420px',
                   aspectRatio: `${geometry.sheetWidth} / ${geometry.sheetHeight}`,
@@ -631,31 +631,41 @@ export default function NupPage() {
                     gap: `${gridGapPx}px`,
                   }}
                 >
-                  {activeSheetCells.map((pageNum, cellIdx) => (
+                  {activeSheetCells.map((cell) => (
                     <div
-                      key={`${clampedSheet}-${cellIdx}-${pageNum ?? 'empty'}`}
-                      data-testid={pageNum !== null ? `nup-cell-page-${pageNum}` : `nup-cell-empty-${cellIdx}`}
+                      key={
+                        cell.pageNum !== null
+                          ? `${clampedSheet}-page-${cell.pageNum}-${cell.occurrence}`
+                          : `${clampedSheet}-empty-${cell.cellIdx}`
+                      }
+                      data-testid={
+                        cell.pageNum !== null
+                          ? `nup-cell-page-${cell.pageNum}`
+                          : `nup-cell-empty-${cell.cellIdx}`
+                      }
                       className="relative flex items-center justify-center overflow-hidden rounded-[2px] bg-neutral-50"
                       style={{
+                        gridColumn: cell.gridColumn,
+                        gridRow: cell.gridRow,
                         border:
-                          border && pageNum !== null
+                          border && cell.pageNum !== null
                             ? `1.5px solid ${strokeHex}`
                             : '1px dashed rgba(148, 148, 148, 0.28)',
                       }}
                     >
-                      {pageNum !== null ? (
+                      {cell.pageNum !== null ? (
                         <>
                           <PdfThumbnailCanvas
                             doc={doc}
-                            page={pageNum}
-                            title={`Page ${pageNum}`}
+                            page={cell.pageNum}
+                            title={`Page ${cell.pageNum}`}
                             eager
                           />
                           <span
                             aria-hidden="true"
                             className="pointer-events-none absolute top-1 right-1.5 rounded bg-white/85 px-1 font-mono text-[10px] font-medium tabular-nums text-neutral-600 shadow-xs"
                           >
-                            {pageNum}
+                            {cell.pageNum}
                           </span>
                         </>
                       ) : (

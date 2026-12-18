@@ -1,7 +1,11 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { useEffect } from 'react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { orderSheetCells, type NupOrder } from '@/lib/nupLayout'
 
 const mockSubmitJob = vi.fn()
+const mockThumbMount = vi.fn()
+const mockThumbUnmount = vi.fn()
 
 vi.mock('next/navigation', () => ({
   usePathname: () => '/nup',
@@ -16,16 +20,16 @@ vi.mock('@/lib/api', async (importOriginal) => {
   }
 })
 
+const mockDoc = {
+  numPages: 12,
+  getPage: vi.fn().mockResolvedValue({
+    getViewport: () => ({ width: 842, height: 595 }),
+  }),
+}
+
 vi.mock('@/components/pdf/usePdfDocument', () => ({
   usePdfDocument: (source: unknown) => ({
-    doc: source
-      ? {
-          numPages: 12,
-          getPage: vi.fn().mockResolvedValue({
-            getViewport: () => ({ width: 842, height: 595 }),
-          }),
-        }
-      : null,
+    doc: source ? mockDoc : null,
     pageCount: source ? 12 : 0,
     error: null,
     isEncrypted: false,
@@ -40,9 +44,15 @@ vi.mock('@/components/pdf/usePdfDocument', () => ({
 }))
 
 vi.mock('@/components/pdf/PdfThumbnailCanvas', () => ({
-  default: ({ page }: { page: number }) => (
-    <div data-testid={`mock-thumb-${page}`}>Thumb {page}</div>
-  ),
+  default: function MockPdfThumbnailCanvas({ page }: { page: number }) {
+    useEffect(() => {
+      mockThumbMount(page)
+      return () => {
+        mockThumbUnmount(page)
+      }
+    }, [page])
+    return <div data-testid={`mock-thumb-${page}`}>Thumb {page}</div>
+  },
 }))
 
 import NupPage from '@/app/nup/page'
@@ -54,6 +64,8 @@ function makePdfFile(name = 'slides.pdf'): File {
 describe('NupPage (/nup)', () => {
   beforeEach(() => {
     mockSubmitJob.mockReset()
+    mockThumbMount.mockReset()
+    mockThumbUnmount.mockReset()
     vi.stubGlobal(
       'IntersectionObserver',
       class {
@@ -126,5 +138,94 @@ describe('NupPage (/nup)', () => {
     expect(formData.get('border')).toBe('true')
     expect(formData.get('border_color')).toBe('blue')
     expect(formData.get('pages')).toBe('all')
+  })
+
+  it('removes geometry transitions on nup-sheet-preview and preserves mounted canvases when toggling reading order', async () => {
+    const { container } = render(<NupPage />)
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(fileInput, { target: { files: [makePdfFile('handout.pdf')] } })
+
+    await waitFor(() => {
+      expect(screen.getByText('Sheet 1 of 3')).toBeInTheDocument()
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    // Requirement 1: nup-sheet-preview must not animate geometry with transition-all.
+    const sheetPreview = screen.getByTestId('nup-sheet-preview')
+    expect(sheetPreview.className).not.toContain('transition-all')
+
+    // 4-up sheet 1 mounts pages 1..4 once.
+    expect(mockThumbMount).toHaveBeenCalledTimes(4)
+    expect(mockThumbUnmount).toHaveBeenCalledTimes(0)
+
+    const initialNodes = [1, 2, 3, 4].map((p) => screen.getByTestId(`nup-cell-page-${p}`))
+
+    const assertGridMatchesOrder = (order: NupOrder) => {
+      const expected = orderSheetCells([1, 2, 3, 4], 2, 2, order)
+      expected.forEach((pageNum, idx) => {
+        if (pageNum === null) return
+        const cell = screen.getByTestId(`nup-cell-page-${pageNum}`)
+        const expectedCol = (idx % 2) + 1
+        const expectedRow = Math.floor(idx / 2) + 1
+        expect(cell.style.gridColumn).toBe(String(expectedCol))
+        expect(cell.style.gridRow).toBe(String(expectedRow))
+      })
+    }
+
+    assertGridMatchesOrder('ltr')
+
+    // Switch ltr -> rtl -> ttb -> ltr without unmounting or remounting any PdfThumbnailCanvas.
+    fireEvent.click(screen.getByRole('button', { name: 'Right to left' }))
+    assertGridMatchesOrder('rtl')
+    expect(mockThumbMount).toHaveBeenCalledTimes(4)
+    expect(mockThumbUnmount).toHaveBeenCalledTimes(0)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Top to bottom' }))
+    assertGridMatchesOrder('ttb')
+    expect(mockThumbMount).toHaveBeenCalledTimes(4)
+    expect(mockThumbUnmount).toHaveBeenCalledTimes(0)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Left to right' }))
+    assertGridMatchesOrder('ltr')
+    expect(mockThumbMount).toHaveBeenCalledTimes(4)
+    expect(mockThumbUnmount).toHaveBeenCalledTimes(0)
+
+    // The exact DOM nodes for pages 1..4 were preserved across all order toggles.
+    ;[1, 2, 3, 4].forEach((p, i) => {
+      expect(screen.getByTestId(`nup-cell-page-${p}`)).toBe(initialNodes[i])
+    })
+  })
+
+  it('handles duplicate page numbers safely without remounting on reading-order toggle', async () => {
+    const { container } = render(<NupPage />)
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(fileInput, { target: { files: [makePdfFile('dup.pdf')] } })
+
+    await waitFor(() => {
+      expect(screen.getByText('Sheet 1 of 3')).toBeInTheDocument()
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    const pagesInput = screen.getByLabelText('Pages')
+    fireEvent.change(pagesInput, { target: { value: '1, 1, 2' } })
+
+    await waitFor(() => {
+      expect(screen.getAllByTestId('nup-cell-page-1')).toHaveLength(2)
+    })
+    expect(screen.getByTestId('nup-cell-page-2')).toBeInTheDocument()
+    expect(screen.getByTestId('nup-cell-empty-3')).toBeInTheDocument()
+
+    mockThumbMount.mockClear()
+    mockThumbUnmount.mockClear()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Right to left' }))
+    expect(mockThumbMount).not.toHaveBeenCalled()
+    expect(mockThumbUnmount).not.toHaveBeenCalled()
+    expect(screen.getAllByTestId('nup-cell-page-1')).toHaveLength(2)
+    expect(screen.getByTestId('nup-cell-empty-2')).toBeInTheDocument()
   })
 })

@@ -200,13 +200,10 @@ def _prepare_xlsx_with_layout(
             raise RuntimeError("The XLSX layout worker returned no workbook.")
         shutil.move(str(artifact_path), prepared_path)
         return prepared_path
-    except DomainError:
-        cleanup_paths(prepared_path)
-        raise
     except Exception as e:
         cleanup_paths(prepared_path)
         logger.error("XLSX layout preprocessing failed: %s", e)
-        raise InvalidRequest("This spreadsheet could not be opened. It may be corrupt.") from e
+        raise
     finally:
         if run is not None:
             run.cleanup()

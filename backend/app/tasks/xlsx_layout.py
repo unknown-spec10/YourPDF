@@ -13,6 +13,7 @@ import posixpath
 import re
 import shutil
 import zipfile
+import zlib
 from typing import BinaryIO
 
 from lxml import etree
@@ -25,6 +26,7 @@ from app.limits import (
 )
 
 _CORRUPT_SPREADSHEET_DETAIL = "This spreadsheet could not be opened. It may be corrupt."
+_METADATA_LIMIT_DETAIL = "This spreadsheet's workbook metadata exceeds the layout processing limit."
 
 _STREAM_CHUNK_SIZE = 64 * 1024
 _UTF8_BOM = b"\xef\xbb\xbf"
@@ -129,7 +131,7 @@ def _resolve_worksheet_entries(
         raise InvalidRequest(_CORRUPT_SPREADSHEET_DETAIL)
 
     with zin.open(infos_by_name[workbook_name], "r") as src:
-        workbook_bytes = _read_bounded(src, max_fragment_bytes, _CORRUPT_SPREADSHEET_DETAIL)
+        workbook_bytes = _read_bounded(src, max_fragment_bytes, _METADATA_LIMIT_DETAIL)
     workbook_root = _parse_xml_strict(workbook_bytes, parser=parser)
 
     sheet_rids: list[str] = []
@@ -153,7 +155,7 @@ def _resolve_worksheet_entries(
         raise InvalidRequest(_CORRUPT_SPREADSHEET_DETAIL)
 
     with zin.open(infos_by_name[rels_name], "r") as src:
-        rels_bytes = _read_bounded(src, max_fragment_bytes, _CORRUPT_SPREADSHEET_DETAIL)
+        rels_bytes = _read_bounded(src, max_fragment_bytes, _METADATA_LIMIT_DETAIL)
     rels_root = _parse_xml_strict(rels_bytes, parser=parser)
 
     rels_by_id: dict[str, tuple[str, str]] = {}
@@ -501,9 +503,12 @@ def _stream_patch_worksheet(
         suffix_buf.extend(remainder)
     else:
         close_re = re.compile(rb"</" + re.escape(prefix) + rb"sheetData[\s]*>")
-        cell_re = re.compile(rb"<" + re.escape(prefix) + rb"c(?:[\s/>])")
+        # Match `<c>` under any namespace alias (or default namespace), not just the root prefix.
+        cell_re = re.compile(rb"<(?:[A-Za-z_][A-Za-z0-9_.-]*:)?c(?=[\s/>])")
         overlap = max(len(prefix) + 24, 32)
         in_cdata = False
+        in_comment = False
+        in_pi = False
         found_close = False
 
         def _process_outside_cdata(segment: bytes) -> None:
@@ -537,12 +542,46 @@ def _stream_patch_worksheet(
                     in_cdata = False
                     continue
 
+                if in_comment:
+                    comment_end = data.find(b"-->", pos)
+                    if comment_end == -1:
+                        safe = max(pos, n - 2)
+                        dst.write(data[flushed:safe])
+                        flushed = safe
+                        break
+                    pos = comment_end + 3
+                    in_comment = False
+                    continue
+
+                if in_pi:
+                    pi_end = data.find(b"?>", pos)
+                    if pi_end == -1:
+                        safe = max(pos, n - 2)
+                        dst.write(data[flushed:safe])
+                        flushed = safe
+                        break
+                    pos = pi_end + 2
+                    in_pi = False
+                    continue
+
                 cd_start = data.find(b"<![CDATA[", pos)
+                comment_start = data.find(b"<!--", pos)
+                pi_start = data.find(b"<?", pos)
                 close_match = close_re.search(data, pos)
                 close_pos = close_match.start() if close_match is not None else -1
 
-                if close_pos != -1 and (cd_start == -1 or close_pos < cd_start):
-                    _process_outside_cdata(data[pos:close_pos])
+                candidates = [
+                    (close_pos, 0),
+                    (cd_start, 1),
+                    (comment_start, 2),
+                    (pi_start, 3),
+                ]
+                special_pos, special_kind = min(
+                    (item for item in candidates if item[0] != -1), default=(-1, -1)
+                )
+
+                if special_kind == 0:
+                    _process_outside_cdata(data[pos:special_pos])
                     close_end = close_match.end()
                     dst.write(data[flushed:close_end])
                     suffix_buf.extend(data[close_end:])
@@ -550,13 +589,20 @@ def _stream_patch_worksheet(
                     flushed = n
                     break
 
-                if cd_start != -1:
-                    _process_outside_cdata(data[pos:cd_start])
-                    pos = cd_start + 9
-                    in_cdata = True
+                if special_kind in (1, 2, 3):
+                    _process_outside_cdata(data[pos:special_pos])
+                    if special_kind == 1:
+                        pos = special_pos + 9
+                        in_cdata = True
+                    elif special_kind == 2:
+                        pos = special_pos + 4
+                        in_comment = True
+                    else:
+                        pos = special_pos + 2
+                        in_pi = True
                     continue
 
-                # Neither CDATA nor closing tag found; flush everything except overlap tail.
+                # No special construct found; flush everything except overlap tail.
                 safe = max(pos, n - overlap)
                 if safe > pos:
                     _process_outside_cdata(data[pos:safe])
@@ -666,5 +712,17 @@ def patch_xlsx_print_settings(
                     )
     except InvalidRequest:
         raise
-    except (zipfile.BadZipFile, OSError, ValueError, KeyError, etree.XMLSyntaxError) as exc:
+    except (
+        zipfile.BadZipFile,
+        zipfile.LargeZipFile,
+        zlib.error,
+        EOFError,
+        etree.XMLSyntaxError,
+        NotImplementedError,
+    ) as exc:
         raise InvalidRequest(_CORRUPT_SPREADSHEET_DETAIL) from exc
+    except RuntimeError as exc:
+        message = str(exc).lower()
+        if "encrypted" in message or "password" in message:
+            raise InvalidRequest(_CORRUPT_SPREADSHEET_DETAIL) from exc
+        raise

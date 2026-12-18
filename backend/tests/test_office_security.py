@@ -1048,6 +1048,121 @@ def test_xlsx_layout_rejects_worksheets_exceeding_processing_ceilings(tmp_path):
         )
 
 
+def test_xlsx_layout_counts_cells_under_namespace_alias(tmp_path):
+    from app.tasks.xlsx_layout import patch_xlsx_print_settings
+
+    sheet_xml = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<s:worksheet xmlns:s="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        b"<s:sheetData>"
+        b'<s:row r="1"><s:c r="A1"><s:v>1</s:v></s:c><s:c r="B1"><s:v>2</s:v></s:c></s:row>'
+        b"</s:sheetData>"
+        b"</s:worksheet>"
+    )
+    src = tmp_path / "aliased.xlsx"
+    out = tmp_path / "out.xlsx"
+    src.write_bytes(_patch_zip(_base_xlsx_bytes(), {"xl/worksheets/sheet1.xml": sheet_xml}))
+
+    with pytest.raises(InvalidRequest, match="cell limit"):
+        patch_xlsx_print_settings(
+            str(src),
+            str(out),
+            orientation="landscape",
+            fit_to_page="none",
+            max_cells=1,
+        )
+
+
+def test_xlsx_layout_ignores_closing_tag_text_in_comments_and_pis(tmp_path):
+    from app.tasks.xlsx_layout import patch_xlsx_print_settings
+
+    sheet_xml = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        b"<sheetData>"
+        b'<row r="1"><c r="A1"><v>1</v></c></row>'
+        b"<!-- literal </sheetData> comment -->"
+        b"<?pi literal </sheetData> ?>"
+        b"</sheetData>"
+        b"</worksheet>"
+    )
+    src = tmp_path / "comment.xlsx"
+    out = tmp_path / "out.xlsx"
+    src.write_bytes(_patch_zip(_base_xlsx_bytes(), {"xl/worksheets/sheet1.xml": sheet_xml}))
+
+    patch_xlsx_print_settings(
+        str(src),
+        str(out),
+        orientation="landscape",
+        fit_to_page="none",
+    )
+    with zipfile.ZipFile(out, "r") as zf:
+        patched = zf.read("xl/worksheets/sheet1.xml")
+    assert b'orientation="landscape"' in patched
+
+
+def test_xlsx_layout_propagates_oserror_and_rejects_corrupt_archive(tmp_path):
+    from app.tasks.xlsx_layout import patch_xlsx_print_settings
+
+    src = tmp_path / "input.xlsx"
+    src.write_bytes(_base_xlsx_bytes())
+    missing_dir_out = tmp_path / "missing" / "out.xlsx"
+    with pytest.raises(OSError):
+        patch_xlsx_print_settings(
+            str(src),
+            str(missing_dir_out),
+            orientation="landscape",
+            fit_to_page="none",
+        )
+
+    corrupt = tmp_path / "corrupt.xlsx"
+    corrupt.write_bytes(b"not a zip archive")
+    with pytest.raises(InvalidRequest, match="could not be opened"):
+        patch_xlsx_print_settings(
+            str(corrupt),
+            str(tmp_path / "corrupt-out.xlsx"),
+            orientation="landscape",
+            fit_to_page="none",
+        )
+
+
+def test_xlsx_prepare_propagates_worker_runtime_and_move_oserror(tmp_path, monkeypatch):
+    src = tmp_path / "input.xlsx"
+    src.write_bytes(_base_xlsx_bytes())
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+
+    with patch(
+        "app.tasks.office_tasks.run_json_worker",
+        side_effect=RuntimeError("worker exploded"),
+    ):
+        with pytest.raises(RuntimeError, match="worker exploded"):
+            office_tasks._prepare_xlsx_with_layout(
+                str(src),
+                str(out_dir),
+                orientation="landscape",
+                fit_to_page="none",
+            )
+
+    class _Run:
+        file_paths = {"xlsx": str(tmp_path / "artifact.xlsx")}
+
+        def cleanup(self):
+            pass
+
+    with (
+        patch("app.tasks.office_tasks.run_json_worker", return_value=_Run()),
+        patch("app.tasks.office_tasks.shutil.move", side_effect=OSError("disk full")),
+    ):
+        with pytest.raises(OSError, match="disk full"):
+            office_tasks._prepare_xlsx_with_layout(
+                str(src),
+                str(out_dir),
+                orientation="landscape",
+                fit_to_page="none",
+            )
+
+
 def test_xlsx_to_pdf_propagates_layout_worker_timeout_as_504(client):
     from app.workers.runner import WorkerTimeout
 

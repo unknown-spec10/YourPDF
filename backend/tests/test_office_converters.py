@@ -328,21 +328,8 @@ def test_xlsx_to_pdf_applies_openpyxl_page_setup_and_cleans_up_temp_copy(
             assert not sheet["fit_to_page"]
 
 
-def test_xlsx_to_pdf_maps_layout_worker_error_to_http_400(client):
-    with patch(
-        "app.tasks.office_tasks.run_json_worker",
-        side_effect=RuntimeError("corrupt sheet xml"),
-    ):
-        response = client.post(
-            "/api/v1/office/xlsx-to-pdf",
-            files={"file": ("broken.xlsx", _make_xlsx_bytes(), XLSX_CT)},
-            data={"orientation": "landscape"},
-        )
-
-    assert response.status_code == 400
-    assert "could not be opened" in response.json()["detail"].lower()
-
-    # A worksheet missing the required <sheetData> element is also rejected as 400.
+def test_xlsx_to_pdf_maps_corrupt_layout_to_http_400(client):
+    # A worksheet missing the required <sheetData> element is rejected as 400.
     missing_sheet_data = _patch_zip(
         _make_xlsx_bytes(),
         {

@@ -36,7 +36,7 @@ export interface UseJobFocusOptions {
  * Maximum animation frames to wait for an entering element to mount when the previous
  * state unmounts first (conditional mount sequencing in ToolShell).
  */
-const MAX_FOCUS_ATTEMPTS = 40
+const MAX_FOCUS_ATTEMPTS = 120
 
 function derivePhase({
   isSubmitting,

@@ -550,7 +550,9 @@ export default function ToolShell({
     isError: !batchMode && isError,
     containerRef: shellRef,
     targets: {
-      done: [doneHeadingRef, doneContentRef],
+      // The default completion card is lazy-loaded: target its heading so focus waits for the
+      // card to mount instead of landing on the wrapper and never moving to the heading.
+      done: doneContent ? doneContentRef : doneHeadingRef,
       error: errorHeadingRef,
       idle: isActive ? [workspaceRef, dropzoneRef] : [dropzoneRef, workspaceRef],
     },

@@ -21,7 +21,7 @@ from app.tasks.pdf.annotate_spec import (
 )
 from app.tasks.pdf.enhance_scan.spec import parse_bool, parse_options
 from app.tasks.pdf.metadata.spec import parse_metadata_request
-from app.tasks.pdf.nup import validate_nup_options
+from app.tasks.pdf.nup import resolve_sheet_geometry, validate_nup_options
 from app.tasks.pdf.ocr_languages import (
     validate_ocr_language,
     validate_ocr_mode,
@@ -266,6 +266,16 @@ def _normalize_step(step: Any, index: int) -> dict:
             border_color=border_color,
             pages=pages,
         )
+        if opts.paper_size != "auto":
+            resolve_sheet_geometry(
+                pages_per_sheet=opts.pages_per_sheet,
+                paper_size=opts.paper_size,
+                orientation=opts.orientation,
+                margin=opts.margin,
+                spacing=opts.spacing,
+                sample_width=595.276,
+                sample_height=841.89,
+            )
         return {
             "tool": tool,
             "options": {

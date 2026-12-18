@@ -1,7 +1,7 @@
 # YourPDF
 
 YourPDF is an open-source PDF, image and Office toolkit that runs as a hosted web app:
-**33 tools, no stored documents.** Every tool is one synchronous `POST` that
+**37 tools, no stored documents.** Every tool is one synchronous `POST` that
 returns the processed bytes in the same response — the upload and any temporary output are
 deleted in a `finally` block the moment the task returns. There is no database, no job queue,
 no result store and no storage bucket.
@@ -31,7 +31,7 @@ processor you hand a file to — don't upload what you cannot share.
 
 ## What it does
 
-33 tool pages under `frontend/src/app/`. Each is a client component that POSTs to the API and
+37 tool pages under `frontend/src/app/`. Each is a client component that POSTs to the API and
 downloads the result as a blob.
 
 ### PDF tools (`backend/app/routers/pdf.py`)
@@ -102,7 +102,7 @@ YourPDF/
 │   └── tests/                 # pytest suite
 ├── frontend/                  # Next.js 16 App Router, static export
 │   └── src/
-│       ├── app/               # 33 tool pages + tools index + how-it-works
+│       ├── app/               # 37 tool pages + tools index + how-it-works
 │       └── lib/api.ts         # submitJob (direct POST → Response), FormData builders
 ├── web/                       # deployment layer
 │   ├── serve.py               # entrypoint: static export + API on one origin, $PORT

@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
   push: vi.fn(),
-  takeFile: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
   doc: {
@@ -29,11 +28,7 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
   stashFiles: vi.fn().mockResolvedValue(undefined),
-  takeFile: mocks.takeFile,
-  takeFiles: async (path: string) => {
-    const file = await mocks.takeFile(path)
-    return file ? [file] : []
-  },
+  takeFiles: vi.fn().mockResolvedValue([]),
   clearHandoff: mocks.clearHandoff,
 }))
 
@@ -130,7 +125,6 @@ describe('CropPdfPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockMobileViewport(false)
-    mocks.takeFile.mockResolvedValue(null)
     mocks.submitJob.mockResolvedValue(pdfResponse())
     mocks.usePdfDocument.mockImplementation((file: File | null) =>
       file
@@ -201,7 +195,7 @@ describe('CropPdfPage', () => {
     const filenameInput = screen.getByLabelText('Output filename')
     fireEvent.change(filenameInput, { target: { value: 'trimmed_q4_report' } })
     fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
-    expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveTextContent('trimmed_q4_report.pdf')
+    expect(await screen.findByTestId('mock-pdf-preview-modal')).toHaveTextContent('trimmed_q4_report.pdf')
   })
 
   it('resets crop margins to zero and disables Reset again when clicked', async () => {

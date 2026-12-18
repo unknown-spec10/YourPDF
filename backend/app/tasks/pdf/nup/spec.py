@@ -1,31 +1,17 @@
-"""Vector-preserving N-up PDF imposition using PyMuPDF ``Page.show_pdf_page``.
+"""Pure-Python N-up layout specification, validation, and sheet geometry.
 
-Places multiple source PDF pages onto each output sheet as vector Form XObjects,
-honoring source ``/Rotate`` and ``CropBox`` bounds without rasterizing.
+Shared by both parent-side validation (routers, ``task.py``, ``workflow_spec.py``) and the
+child-side PyMuPDF imposition engine (``engine.py``). Never imports ``pymupdf``/``fitz``.
 """
 
 from __future__ import annotations
 
-import logging
 import math
-import os
-import uuid
 from dataclasses import dataclass
 from typing import Any
 
 from app.errors import InvalidRequest
-from app.limits import validate_source_pages
-from app.pdf_signatures import has_digital_signature_pymupdf
-from app.tasks.common import (
-    FileArtifact,
-    cleanup_paths,
-    output_filename as output_name,
-    resolve_path,
-)
-from app.tasks.pdf.encrypted import EncryptedPdf, open_unlocked
-from app.tasks.pdf.pages_spec import parse_page_selection, validate_page_range_syntax
-
-logger = logging.getLogger(__name__)
+from app.tasks.pdf.pages_spec import validate_page_range_syntax
 
 NUP_ALLOWED_PAGES_PER_SHEET: tuple[int, ...] = (2, 4, 6, 9, 16)
 NUP_PAPER_SIZES: dict[str, tuple[float, float]] = {
@@ -216,108 +202,3 @@ def slot_position(slot_index: int, cols: int, rows: int, order: str) -> tuple[in
     if order == "ttb":
         return slot_index // rows, slot_index % rows
     raise InvalidRequest("Page order must be Left to right, Right to left, or Top to bottom.")
-
-
-def nup_pdf_task(
-    file_path: str,
-    *,
-    pages_per_sheet: int = 4,
-    paper_size: str = "a4",
-    orientation: str = "auto",
-    order: str = "ltr",
-    margin: float = 18.0,
-    spacing: float = 12.0,
-    border: bool = False,
-    border_color: str = "gray",
-    pages: str = "all",
-    original_filename: str | None = None,
-) -> FileArtifact:
-    """Compose multiple PDF pages onto each output sheet as vector Form XObjects."""
-    import pymupdf
-
-    opts = validate_nup_options(
-        pages_per_sheet=pages_per_sheet,
-        paper_size=paper_size,
-        orientation=orientation,
-        order=order,
-        margin=margin,
-        spacing=spacing,
-        border=border,
-        border_color=border_color,
-        pages=pages,
-    )
-
-    resolved_input = resolve_path(file_path)
-    if not os.path.exists(resolved_input):
-        raise FileNotFoundError(f"Input file not found: {resolved_input}")
-
-    output_dir = os.path.dirname(resolved_input)
-    output_path = os.path.join(output_dir, f"nup_{uuid.uuid4()}.pdf")
-    keep_output = False
-    src_doc = None
-    out_doc = None
-
-    try:
-        try:
-            src_doc = open_unlocked(resolved_input)
-        except EncryptedPdf as exc:
-            raise InvalidRequest(
-                "This PDF is password-protected. Unlock it first before creating an N-up layout.",
-                status_code=422,
-                code="ENCRYPTED_PDF",
-            ) from exc
-
-        total_pages = src_doc.page_count
-        if total_pages <= 0:
-            raise InvalidRequest("This PDF has no pages.")
-        validate_source_pages(total_pages)
-        signatures_invalidated = has_digital_signature_pymupdf(src_doc, resolved_input)
-
-        selected_indices = parse_page_selection(opts.pages, total_pages)
-        if not selected_indices:
-            raise InvalidRequest("No pages selected for N-up layout.")
-
-        first_rect = src_doc[selected_indices[0]].rect
-        sheet_w, sheet_h, cols, rows, cell_w, cell_h = resolve_sheet_geometry(
-            pages_per_sheet=opts.pages_per_sheet,
-            paper_size=opts.paper_size,
-            orientation=opts.orientation,
-            margin=opts.margin,
-            spacing=opts.spacing,
-            sample_width=float(first_rect.width),
-            sample_height=float(first_rect.height),
-        )
-        border_rgb = NUP_BORDER_COLORS[opts.border_color]
-
-        out_doc = pymupdf.open()
-        per_sheet = opts.pages_per_sheet
-        for sheet_start in range(0, len(selected_indices), per_sheet):
-            chunk = selected_indices[sheet_start : sheet_start + per_sheet]
-            sheet = out_doc.new_page(width=sheet_w, height=sheet_h)
-            for slot_idx, src_idx in enumerate(chunk):
-                col, row = slot_position(slot_idx, cols, rows, opts.order)
-                x0 = opts.margin + col * (cell_w + opts.spacing)
-                y0 = opts.margin + row * (cell_h + opts.spacing)
-                cell_rect = pymupdf.Rect(x0, y0, x0 + cell_w, y0 + cell_h)
-                sheet.show_pdf_page(cell_rect, src_doc, src_idx, keep_proportion=True)
-                if opts.border:
-                    sheet.draw_rect(cell_rect, color=border_rgb, width=NUP_BORDER_WIDTH_PT)
-
-        out_doc.save(output_path, garbage=3, deflate=True)
-
-        download_name = output_name("nup", original_filename, extension=".pdf")
-        keep_output = True
-        return FileArtifact(
-            path=output_path,
-            download_name=download_name,
-            cleanup_paths=(output_path,),
-            metadata={"signatures_invalidated": signatures_invalidated},
-        )
-    finally:
-        if out_doc is not None:
-            out_doc.close()
-        if src_doc is not None:
-            src_doc.close()
-        cleanup_paths(resolved_input)
-        if not keep_output:
-            cleanup_paths(output_path)

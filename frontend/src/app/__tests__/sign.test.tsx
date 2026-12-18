@@ -7,7 +7,6 @@ const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
   pdfPageCount: vi.fn(),
   push: vi.fn(),
-  takeFile: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
   encryptedFile: null as File | null,
@@ -45,11 +44,7 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
   stashFiles: vi.fn().mockResolvedValue(undefined),
-  takeFile: mocks.takeFile,
-  takeFiles: async (path: string) => {
-    const file = await mocks.takeFile(path)
-    return file ? [file] : []
-  },
+  takeFiles: vi.fn().mockResolvedValue([]),
   clearHandoff: mocks.clearHandoff,
 }))
 
@@ -112,7 +107,6 @@ describe('Sign PDF multi-field workspace', () => {
     vi.clearAllMocks()
     localStorage.clear()
     mocks.encryptedFile = null
-    mocks.takeFile.mockResolvedValue(null)
     mocks.pdfPageCount.mockResolvedValue(4)
     mocks.submitJob.mockResolvedValue(pdfResponse())
     URL.createObjectURL = vi.fn(() => 'blob:page-preview')
@@ -1143,7 +1137,6 @@ describe('Sign PDF mobile viewport workflows (< 1024px)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     localStorage.clear()
-    mocks.takeFile.mockResolvedValue(null)
     mocks.pdfPageCount.mockResolvedValue(3)
     mocks.submitJob.mockResolvedValue(pdfResponse())
     URL.createObjectURL = vi.fn(() => 'blob:page-preview')

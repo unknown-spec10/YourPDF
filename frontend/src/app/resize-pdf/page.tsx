@@ -612,16 +612,23 @@ export default function ResizePdfPage() {
                 style={{
                   maxWidth: previewIsLandscape ? '480px' : '320px',
                   aspectRatio: `${previewAspectW} / ${previewAspectH}`,
-                  padding: isCurrentPageSelected && geometry.valid
-                    ? `${geometry.marginPctY}% ${geometry.marginPctX}%`
-                    : '0%',
                 }}
               >
                 <div
                   data-testid="resize-drawable-box"
-                  className={`relative w-full h-full flex items-center justify-center overflow-hidden ${
+                  className={`absolute flex items-center justify-center overflow-hidden ${
                     activeMarginPt > 0 ? 'border border-dashed border-neutral-300' : ''
                   }`}
+                  style={
+                    isCurrentPageSelected && geometry.valid
+                      ? {
+                          left: `${geometry.marginPctX}%`,
+                          right: `${geometry.marginPctX}%`,
+                          top: `${geometry.marginPctY}%`,
+                          bottom: `${geometry.marginPctY}%`,
+                        }
+                      : { inset: '0%' }
+                  }
                 >
                   <div
                     data-testid="resize-content-frame"

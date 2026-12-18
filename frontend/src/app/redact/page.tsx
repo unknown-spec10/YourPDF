@@ -3,7 +3,6 @@
 import { memo, useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import dynamic from 'next/dynamic'
-import { useRouter } from 'next/navigation'
 import {
   AlertTriangle,
   Check,
@@ -35,13 +34,14 @@ import {
 } from '@/components/pdf/CanvasPositionControls'
 import type { RectCorner } from '@/components/pdf/CanvasPositionControls'
 import type { NormalizedRect, PdfViewerMode } from '@/components/pdf/PdfCanvasViewer'
+import AlertBanner from '@/components/tool/AlertBanner'
+import ConfirmDialog from '@/components/tool/ConfirmDialog'
 import ToolShell from '@/components/tool/ToolShell'
 import FormField from '@/components/tool/FormField'
 import SegmentedControl from '@/components/tool/SegmentedControl'
 import { detailToMessage, messageForStatus, useFileJob } from '@/hooks/useFileJob'
+import { useToolHandoffs } from '@/hooks/useToolHandoffs'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
-import { stashFile } from '@/lib/handoff'
-import { useAppStore } from '@/lib/store'
 
 // PDF.js and its viewer CSS are ~600 KB. The editor only exists after a file is chosen, so the
 // viewer chunk is loaded then instead of on the route's first paint.
@@ -570,7 +570,6 @@ const RedactionBoxOverlayItem = memo(function RedactionBoxOverlayItem({
 })
 
 export default function RedactPage() {
-  const router = useRouter()
   const [file, setFile] = useState<File | null>(null)
   const [mode, setMode] = useState<PdfViewerMode>('draw')
   const [zoom, setZoom] = useState(1)
@@ -592,6 +591,7 @@ export default function RedactPage() {
   const [stripMetadata, setStripMetadata] = useState(true)
   const [fillColor, setFillColor] = useState('#000000')
   const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false)
+  const [ocrConfirmOpen, setOcrConfirmOpen] = useState(false)
   const boxCounter = useRef(0)
   const boxCountRef = useRef(boxes.present.length)
   const boxElementRefs = useRef(new Map<string, HTMLDivElement>())
@@ -604,6 +604,7 @@ export default function RedactPage() {
   const { announcement: liveStatus, announce } = useCanvasLiveAnnouncement(250)
 
   const job = useFileJob<ApplyArgs>(applySubmitter)
+  const { ocrBusy, ocrError, clearOcrError, handoffToOcr } = useToolHandoffs('/redact')
   const hasDetectCriteria =
     categories.length > 0 || customTerms.length > 0 || customTermInput.trim().length > 0
 
@@ -888,6 +889,7 @@ export default function RedactPage() {
     }
     setDetecting(true)
     setDetectError(null)
+    clearOcrError()
     setHasDetected(false)
     setTimedOut(false)
     try {
@@ -938,22 +940,27 @@ export default function RedactPage() {
     }
   }
 
-  const handleFileAccepted = useCallback((next: File) => {
-    setFile(next)
-    setZoom(1)
-    setPageCount(1)
-    setMatches([])
-    setScannedPages([])
-    setTruncated(false)
-    setTimedOut(false)
-    setDetectError(null)
-    setHasDetected(false)
-    setMobileSettingsOpen(false)
-    focusSelectedBoxOnOpenRef.current = false
-    pendingJumpPageRef.current = null
-    boxCountRef.current = 0
-    dispatch({ type: 'reset' })
-  }, [])
+  const handleFileAccepted = useCallback(
+    (next: File) => {
+      setFile(next)
+      setZoom(1)
+      setPageCount(1)
+      setMatches([])
+      setScannedPages([])
+      setTruncated(false)
+      setTimedOut(false)
+      setDetectError(null)
+      setHasDetected(false)
+      setMobileSettingsOpen(false)
+      setOcrConfirmOpen(false)
+      clearOcrError()
+      focusSelectedBoxOnOpenRef.current = false
+      pendingJumpPageRef.current = null
+      boxCountRef.current = 0
+      dispatch({ type: 'reset' })
+    },
+    [clearOcrError],
+  )
 
   const handleReset = () => {
     setFile(null)
@@ -966,6 +973,8 @@ export default function RedactPage() {
     setDetectError(null)
     setHasDetected(false)
     setMobileSettingsOpen(false)
+    setOcrConfirmOpen(false)
+    clearOcrError()
     focusSelectedBoxOnOpenRef.current = false
     pendingJumpPageRef.current = null
     boxCountRef.current = 0
@@ -973,15 +982,24 @@ export default function RedactPage() {
     job.reset()
   }
 
-  const handleOcrHandoff = async () => {
+  const handleOcrHandoff = () => {
+    if (!file || ocrBusy) return
+    if (boxes.present.length > 0) {
+      setOcrConfirmOpen(true)
+      return
+    }
+    void handoffToOcr(file)
+  }
+
+  const handleConfirmOcrHandoff = () => {
+    setOcrConfirmOpen(false)
     if (!file) return
-    await stashFile('/ocr', file)
-    useAppStore.getState().clearDirtyWorkspace('/redact')
-    router.push('/ocr')
+    void handoffToOcr(file)
   }
 
   const handleApply = async () => {
     if (!file || !boxes.present.length) return
+    clearOcrError()
     await job.submit({
       file,
       redactions: boxes.present,
@@ -1040,7 +1058,8 @@ export default function RedactPage() {
   )
 
   return (
-    <ToolShell
+    <>
+      <ToolShell
         icon={<Highlighter className="h-5 w-5" />}
         title="True Redact"
         subtitle="Permanently remove text, images, links, form fields, and hidden metadata."
@@ -1473,11 +1492,18 @@ export default function RedactPage() {
                   </p>
                   <button
                     type="button"
-                    onClick={() => void handleOcrHandoff()}
-                    className="mt-1.5 inline-flex h-7 items-center gap-1 rounded-md bg-accent px-2 text-[11px] font-semibold text-accent-foreground"
+                    disabled={!file || Boolean(ocrBusy)}
+                    onClick={handleOcrHandoff}
+                    className="mt-1.5 inline-flex h-7 items-center gap-1 rounded-md bg-accent px-2 text-[11px] font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:opacity-50 cursor-pointer"
                   >
-                    <Eye className="h-3 w-3" /> Run OCR first
+                    <Eye className="h-3 w-3" aria-hidden="true" />{' '}
+                    {ocrBusy ? 'Opening OCR PDF...' : 'Run OCR first'}
                   </button>
+                  {ocrError ? (
+                    <AlertBanner tone="danger" className="mt-2" onDismiss={clearOcrError}>
+                      {ocrError}
+                    </AlertBanner>
+                  ) : null}
                 </div>
               )}
             </div>
@@ -1605,5 +1631,18 @@ export default function RedactPage() {
           ),
         }}
       />
+      <ConfirmDialog
+        open={ocrConfirmOpen}
+        title="Open OCR PDF and discard redactions?"
+        description={`You have ${boxes.present.length} unsaved redaction ${
+          boxes.present.length === 1 ? 'box' : 'boxes'
+        }. Opening OCR PDF will leave True Redact and discard them.`}
+        confirmLabel="Discard and open OCR"
+        cancelLabel="Keep editing"
+        tone="danger"
+        onConfirm={handleConfirmOcrHandoff}
+        onCancel={() => setOcrConfirmOpen(false)}
+      />
+    </>
   )
 }

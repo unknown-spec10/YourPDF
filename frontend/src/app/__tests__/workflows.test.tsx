@@ -4,7 +4,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   submitJob: vi.fn(),
-  takeFile: vi.fn(),
   takeFiles: vi.fn(),
   stashFile: vi.fn(),
   stashFiles: vi.fn(),
@@ -40,13 +39,7 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
   stashFiles: mocks.stashFiles,
-  takeFile: mocks.takeFile,
-  takeFiles: async (path: string) => {
-    const multi = await mocks.takeFiles(path)
-    if (Array.isArray(multi)) return multi
-    const file = await mocks.takeFile(path)
-    return file ? [file] : []
-  },
+  takeFiles: mocks.takeFiles,
   clearHandoff: mocks.clearHandoff,
 }))
 
@@ -55,6 +48,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
   return { ...actual, submitJob: mocks.submitJob }
 })
 
+import { resetOcrLanguagesCache } from '@/lib/ocr'
 import { loadCustomRecipes } from '@/lib/workflows'
 import WorkflowsPage from '../workflows/page'
 
@@ -92,9 +86,9 @@ function stepLabels() {
 describe('Custom Workflows page', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    resetOcrLanguagesCache()
     window.localStorage.clear()
-    mocks.takeFile.mockResolvedValue(null)
-    mocks.takeFiles.mockResolvedValue(undefined)
+    mocks.takeFiles.mockResolvedValue([])
     mocks.stashFiles.mockResolvedValue(undefined)
     mocks.submitJob.mockResolvedValue(pdfResponse())
     mocks.failZip = false
@@ -1822,4 +1816,104 @@ describe('Custom Workflows page', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Hide permissions password' }))
     expect(ownerInput.type).toBe('password')
   })
+
+  it('defers fetching /api/v1/ocr/languages until an OCR workflow step is added', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        languages: [
+          { code: 'eng', label: 'English' },
+          { code: 'deu', label: 'German' },
+        ],
+        max_languages: 3,
+      }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    try {
+      render(<WorkflowsPage />)
+
+      const languageCalls = () =>
+        fetchMock.mock.calls.filter(([url]) => String(url).includes('/api/v1/ocr/languages'))
+
+      expect(languageCalls()).toHaveLength(0)
+
+      // Adding an OCR preset activates OCR language fetching once.
+      fireEvent.click(await screen.findByRole('button', { name: /OCR English & Compress/ }))
+
+      await waitFor(() => expect(languageCalls()).toHaveLength(1))
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+  it('renders shared Opacity (%), Pages, and Rotation (°) fields consistently across watermark modes with mode-specific rotation fallbacks', async () => {
+    const payload = {
+      id: 'wm-shared-fields',
+      name: 'Shared Watermark Fields',
+      steps: [
+        {
+          tool: 'watermark',
+          options: { text: 'DRAFT', opacity: 0.3, pages: 'all' },
+        },
+        {
+          tool: 'watermark',
+          options: { watermark_mode: 'image', image_scale: 0.25, opacity: 0.3, pages: 'all' },
+        },
+      ],
+    }
+    const encoded = btoa(JSON.stringify(payload))
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '')
+    window.history.replaceState(null, '', `#r=${encoded}`)
+
+    try {
+      render(<WorkflowsPage />)
+
+      const opacityInputs = (await screen.findAllByLabelText('Opacity (%)')) as HTMLInputElement[]
+      const pagesInputs = screen.getAllByLabelText('Pages') as HTMLInputElement[]
+      const rotationInputs = screen.getAllByLabelText('Rotation (°)') as HTMLInputElement[]
+
+      expect(opacityInputs).toHaveLength(2)
+      expect(pagesInputs).toHaveLength(2)
+      expect(rotationInputs).toHaveLength(2)
+
+      // Both text (index 0) and image (index 1) modes share unified Opacity (%) styling and bounds
+      for (const opacityInput of opacityInputs) {
+        expect(opacityInput.className).toContain('font-mono')
+        expect(opacityInput).toHaveAttribute('min', '0')
+        expect(opacityInput).toHaveAttribute('max', '100')
+        expect(opacityInput.value).toBe('30')
+      }
+
+      // Both modes share unified Pages placeholder and styling
+      for (const pagesInput of pagesInputs) {
+        expect(pagesInput).toHaveAttribute('placeholder', 'all')
+        expect(pagesInput.className).toContain('font-mono')
+        expect(pagesInput.value).toBe('all')
+      }
+
+      // Undefined rotation falls back to 45 in text mode and 0 in image mode
+      expect(rotationInputs[0].value).toBe('45')
+      expect(rotationInputs[1].value).toBe('0')
+
+      // Updating shared fields works in both modes
+      fireEvent.change(opacityInputs[0], { target: { value: '60' } })
+      fireEvent.change(pagesInputs[0], { target: { value: '1-2' } })
+      fireEvent.change(rotationInputs[0], { target: { value: '15' } })
+      expect(opacityInputs[0].value).toBe('60')
+      expect(pagesInputs[0].value).toBe('1-2')
+      expect(rotationInputs[0].value).toBe('15')
+
+      fireEvent.change(opacityInputs[1], { target: { value: '80' } })
+      fireEvent.change(pagesInputs[1], { target: { value: '3' } })
+      fireEvent.change(rotationInputs[1], { target: { value: '-30' } })
+      expect(opacityInputs[1].value).toBe('80')
+      expect(pagesInputs[1].value).toBe('3')
+      expect(rotationInputs[1].value).toBe('-30')
+    } finally {
+      window.history.replaceState(null, '', window.location.pathname)
+    }
+  })
+
 })

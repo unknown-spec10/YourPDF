@@ -22,6 +22,8 @@ interface BatchWorkspaceProps {
   accept?: string
   zipName: string
   route?: string
+  inlineUnlockEnabled?: boolean
+  unlockActionVerb?: string
   busyChainKey?: string | null
   busyRecoveryItemId?: string | null
   busyUnlockItemId?: string | null
@@ -57,6 +59,8 @@ export default function BatchWorkspace({
   accept,
   zipName,
   route = '',
+  inlineUnlockEnabled = false,
+  unlockActionVerb,
   busyChainKey = null,
   busyRecoveryItemId = null,
   busyUnlockItemId = null,
@@ -132,6 +136,8 @@ export default function BatchWorkspace({
       onClear={onClear}
       onRemove={handleRemoveFile}
       route={route}
+      inlineUnlockEnabled={inlineUnlockEnabled}
+      unlockActionVerb={unlockActionVerb}
       chainableTools={batchChainTools}
       busyChainAllTarget={busyChainAllTarget}
       onChainAll={onChainAll ? (href) => onChainAll(doneItems, href) : undefined}

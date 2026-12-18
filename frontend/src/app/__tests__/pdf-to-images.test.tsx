@@ -205,4 +205,50 @@ describe('PdfToImagesPage', () => {
     expect(screen.queryByText(/Could not parse|out of range|100 or fewer/i)).toBeNull()
     expect(submitBtn).not.toBeDisabled()
   })
+
+  it('enforces MAX_SOURCE_PAGES in extract mode for both all and custom ranges with exact error text', async () => {
+    mockDocPages(350)
+    render(<PdfToImagesPage />)
+    uploadPdf('huge.pdf')
+
+    // Wait for page count to resolve in pages mode first
+    expect(
+      await screen.findByText('This PDF has 350 pages. Pick a range of 100 or fewer.'),
+    ).toHaveAttribute('role', 'alert')
+
+    // Switch to Extract Images mode — still over MAX_SOURCE_PAGES (300) for "all"
+    fireEvent.click(screen.getByRole('button', { name: 'Extract Images' }))
+    const pagesInput = screen.getByLabelText('Pages to render')
+    const getExtractSubmitBtn = () => {
+      const btns = screen.getAllByRole('button', { name: 'Extract Images' })
+      return btns[btns.length - 1]
+    }
+
+    expect(
+      screen.getByText('This PDF has 350 pages. Pick a range of 300 or fewer.'),
+    ).toHaveAttribute('role', 'alert')
+    expect(pagesInput).toHaveAttribute('aria-invalid', 'true')
+    expect(getExtractSubmitBtn()).toBeDisabled()
+
+    // Custom range exceeding MAX_SOURCE_PAGES (300)
+    fireEvent.change(pagesInput, { target: { value: '1-305' } })
+    expect(
+      screen.getByText('Selected 305 pages. Pick a range of 300 or fewer.'),
+    ).toHaveAttribute('role', 'alert')
+    expect(pagesInput).toHaveAttribute('aria-invalid', 'true')
+    expect(getExtractSubmitBtn()).toBeDisabled()
+
+    // Narrowing within MAX_SOURCE_PAGES (300) re-enables submit in extract mode
+    fireEvent.change(pagesInput, { target: { value: '1-250' } })
+    expect(pagesInput).not.toHaveAttribute('aria-invalid')
+    expect(screen.queryByText(/300 or fewer/i)).toBeNull()
+    expect(getExtractSubmitBtn()).not.toBeDisabled()
+
+    // Switching back to pages mode immediately applies MAX_RENDER_PAGES (100)
+    fireEvent.click(screen.getByRole('button', { name: 'Pages to Images' }))
+    expect(
+      screen.getByText('Selected 250 pages. Pick a range of 100 or fewer.'),
+    ).toHaveAttribute('role', 'alert')
+    expect(screen.getByRole('button', { name: 'Convert to Images' })).toBeDisabled()
+  })
 })

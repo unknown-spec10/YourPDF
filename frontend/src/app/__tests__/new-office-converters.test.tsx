@@ -5,7 +5,6 @@ const mocks = vi.hoisted(() => ({
   pathname: '/xlsx-to-pdf',
   push: vi.fn(),
   submitJob: vi.fn(),
-  takeFile: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
   getDocument: vi.fn(),
@@ -34,7 +33,6 @@ vi.mock('@/lib/handoff', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/handoff')>()
   return {
     ...actual,
-    takeFile: (...args: unknown[]) => mocks.takeFile(...args),
     takeFiles: vi.fn().mockResolvedValue([]),
     stashFile: (...args: unknown[]) => mocks.stashFile(...args),
     clearHandoff: (...args: unknown[]) => mocks.clearHandoff(...args),
@@ -97,7 +95,6 @@ function dropFiles(files: File[]) {
 describe('Excel to PDF, PDF to Excel, and PDF to PPTX pages', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mocks.takeFile.mockResolvedValue(null)
     mocks.stashFile.mockResolvedValue(undefined)
     mocks.clearHandoff.mockResolvedValue(undefined)
     mocks.getDocument.mockImplementation(() => ({

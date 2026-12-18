@@ -421,3 +421,151 @@ def test_workflow_spec_and_engine_merge_then_resize(tmp_path: Path):
             assert abs(out[idx].rect.height - RESIZE_PAPER_SIZES["letter"][1]) < 0.5
     finally:
         out.close()
+
+
+def _make_rotated_cropped_pdf() -> bytes:
+    doc = pymupdf.open()
+    page = doc.new_page(width=400.0, height=200.0)
+    page.insert_text((28.0, 30.0), "TLMARK", fontsize=14)
+    page.insert_text((320.0, 30.0), "TRMARK", fontsize=14)
+    page.insert_text((28.0, 172.0), "BLMARK", fontsize=14)
+    page.insert_text((320.0, 172.0), "BRMARK", fontsize=14)
+    page.insert_text((160.0, 100.0), "MIDMARK", fontsize=14)
+    page.set_rotation(90)
+    page.set_cropbox(pymupdf.Rect(20.0, 10.0, 380.0, 190.0))
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def test_resize_rotated_cropped_page_uses_visual_clip_coordinates(client):
+    pdf_bytes = _make_rotated_cropped_pdf()
+
+    def _resize(target_w: float, target_h: float, scale_mode: str):
+        return client.post(
+            "/api/v1/resize-pdf",
+            files={"file": ("rotated.pdf", pdf_bytes, "application/pdf")},
+            data={
+                "paper_size": "custom",
+                "width": str(target_w),
+                "height": str(target_h),
+                "unit": "pt",
+                "orientation": "auto",
+                "scale_mode": scale_mode,
+                "margin": "0",
+                "pages": "all",
+            },
+        )
+
+    full = _resize(180.0, 360.0, "fill")
+    assert full.status_code == 200, full.text
+    out = pymupdf.open(stream=full.content, filetype="pdf")
+    try:
+        assert abs(out[0].rect.width - 180.0) < 0.5
+        assert abs(out[0].rect.height - 360.0) < 0.5
+        text = out[0].get_text()
+        for marker in ("TLMARK", "TRMARK", "BLMARK", "BRMARK", "MIDMARK"):
+            assert marker in text
+    finally:
+        out.close()
+
+    # Center-cropping a square target keeps the center band of the rotated page.
+    centered = _resize(180.0, 180.0, "center")
+    assert centered.status_code == 200, centered.text
+    out_c = pymupdf.open(stream=centered.content, filetype="pdf")
+    try:
+        assert "MIDMARK" in out_c[0].get_text()
+    finally:
+        out_c.close()
+
+
+def test_resize_preserves_metadata_outlines_links_annotations_and_forms(client):
+    doc = pymupdf.open()
+    page = doc.new_page(width=400.0, height=200.0)
+    page.insert_text((60.0, 55.0), "FORM PAGE", fontsize=16)
+    widget = pymupdf.Widget()
+    widget.field_name = "client_name"
+    widget.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+    widget.rect = pymupdf.Rect(40.0, 80.0, 200.0, 110.0)
+    widget.field_value = "Acme"
+    page.add_widget(widget)
+    highlight = page.add_highlight_annot(pymupdf.Rect(50.0, 20.0, 180.0, 40.0))
+    highlight.set_info(content="reviewed")
+    highlight.update()
+    note = page.add_text_annot((220.0, 60.0), "Check this")
+    note.set_info(content="Check this")
+    note.update()
+    page.insert_link(
+        {
+            "kind": pymupdf.LINK_URI,
+            "from": pymupdf.Rect(60.0, 140.0, 160.0, 160.0),
+            "uri": "https://example.com/review",
+        }
+    )
+    doc.set_metadata({"title": "Resize Me", "author": "Tester"})
+    doc.set_toc([[1, "Start", 1]])
+    page.set_rotation(90)
+    page.set_cropbox(pymupdf.Rect(20.0, 5.0, 350.0, 170.0))
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    res = client.post(
+        "/api/v1/resize-pdf",
+        files={"file": ("annotated.pdf", pdf_bytes, "application/pdf")},
+        data={
+            "paper_size": "custom",
+            "width": "180",
+            "height": "360",
+            "unit": "pt",
+            "orientation": "auto",
+            "scale_mode": "fit",
+            "margin": "0",
+            "pages": "all",
+        },
+    )
+    assert res.status_code == 200, res.text
+    out = pymupdf.open(stream=res.content, filetype="pdf")
+    try:
+        assert out.metadata.get("title") == "Resize Me"
+        assert out.metadata.get("author") == "Tester"
+        assert out.get_toc() == [[1, "Start", 1]]
+        annot_entries = {
+            (typ, out.xref_get_key(xref, "Contents")[1])
+            for xref, typ, _ in out[0].annot_xrefs()
+            if typ != 16  # ignore the text annotation popup child
+        }
+        assert (8, "reviewed") in annot_entries  # highlight
+        assert (0, "Check this") in annot_entries  # sticky note
+        links = out[0].get_links()
+        assert len(links) == 1
+        assert links[0].get("uri") == "https://example.com/review"
+        widgets = list(out[0].widgets() or [])
+        assert len(widgets) == 1
+        assert widgets[0].field_name == "client_name"
+        assert widgets[0].field_value == "Acme"
+    finally:
+        out.close()
+
+
+def test_resize_caps_selected_page_count_not_whole_source(tmp_path, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "max_source_pages", 2)
+    src = tmp_path / "large.pdf"
+    src.write_bytes(_make_mixed_pdf([(612.0, 792.0, 0)] * 3))
+
+    with pytest.raises(InvalidRequest):
+        resize_pdf_task(str(src), paper_size="a4", pages="all")
+
+    src.write_bytes(_make_mixed_pdf([(612.0, 792.0, 0)] * 3))
+    artifact = resize_pdf_task(str(src), paper_size="a4", pages="1")
+    try:
+        out = pymupdf.open(artifact.path)
+        try:
+            assert out.page_count == 3
+            assert abs(out[0].rect.width - RESIZE_PAPER_SIZES["a4"][0]) < 0.5
+            assert abs(out[1].rect.width - 612.0) < 0.5
+        finally:
+            out.close()
+    finally:
+        artifact.cleanup()

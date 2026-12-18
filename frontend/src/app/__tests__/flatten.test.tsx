@@ -184,7 +184,7 @@ describe('FlattenPage', () => {
     fireEvent.change(filenameInput, { target: { value: 'signed_w9_final' } })
     fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
 
-    expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveTextContent('signed_w9_final.pdf')
+    expect(await screen.findByTestId('mock-pdf-preview-modal')).toHaveTextContent('signed_w9_final.pdf')
   })
 
   it('closes the preview modal on close, Adjust settings, and Start over', async () => {
@@ -197,16 +197,16 @@ describe('FlattenPage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Flatten PDF' }))
     expect(await screen.findByRole('heading', { name: 'PDF Flattened!' })).toBeInTheDocument()
-    expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveAttribute('data-open', 'false')
+    expect(screen.queryByTestId('mock-pdf-preview-modal')).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
-    expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveAttribute('data-open', 'true')
+    expect(await screen.findByTestId('mock-pdf-preview-modal')).toHaveAttribute('data-open', 'true')
 
     fireEvent.click(screen.getByRole('button', { name: 'Close modal' }))
-    expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveAttribute('data-open', 'false')
+    expect(screen.queryByTestId('mock-pdf-preview-modal')).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
-    expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveAttribute('data-open', 'true')
+    expect(await screen.findByTestId('mock-pdf-preview-modal')).toHaveAttribute('data-open', 'true')
     fireEvent.click(screen.getByRole('button', { name: 'Adjust settings' }))
     expect(screen.queryByTestId('mock-pdf-preview-modal')).not.toBeInTheDocument()
 

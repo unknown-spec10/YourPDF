@@ -58,13 +58,16 @@ from app.tasks import (
     repair_pdf_task,
     resolve_watermark_color,
     rotate_pdf_task,
+    sign_pdf_certificate_task,
     sign_pdf_task,
     split_pdf_task,
     validate_crop_bounds,
     validate_nup_options,
     validate_page_number_options,
     validate_sign_placements,
+    validate_tsa_url,
     validate_watermark_font,
+    verify_pdf_signatures_task,
     watermark_pdf_task,
     workflow_task,
 )
@@ -1568,6 +1571,109 @@ def sign_pdf(
         original_filename=file.filename,
     )
     return file_response(artifact, headers=_artifact_sig_headers(artifact))
+
+
+@router.post("/sign/certificate")
+def sign_pdf_certificate(
+    file: UploadFile = File(...),
+    certificate: UploadFile = File(...),
+    appearance_image: UploadFile | None = File(None),
+    passphrase: str = Form(""),
+    visible: str = Form("false"),
+    page: int = Form(1),
+    cx: float = Form(25.0),
+    cy: float = Form(82.0),
+    width: float = Form(32.0),
+    height: float = Form(12.0),
+    reason: str = Form(""),
+    location: str = Form(""),
+    contact_info: str = Form(""),
+    tsa_url: str = Form(""),
+):
+    validate_pdf_upload(file)
+    validate_file_size(certificate, 5)
+    validate_extension(
+        certificate.filename or "",
+        (".p12", ".pfx"),
+        "Only PKCS#12 (.p12 or .pfx) certificate files are supported.",
+    )
+
+    files_for_budget = [file, certificate]
+    if appearance_image is not None:
+        validate_file_size(appearance_image, 5)
+        validate_extension(
+            appearance_image.filename or "",
+            (".png", ".jpg", ".jpeg"),
+            "Only PNG, JPG, and JPEG signature appearance images are supported.",
+        )
+        validate_image_content(appearance_image)
+        files_for_budget.append(appearance_image)
+
+    # Enforce the 30 MB aggregate limit across the PDF, certificate, and optional appearance image.
+    validate_total_size(files_for_budget)
+
+    is_visible = parse_bool(visible, "visible", False)
+    if page < 1:
+        raise InvalidRequest("Page number must be at least 1.")
+    if not (0 <= cx <= 100):
+        raise InvalidRequest("Invalid cx. Must be between 0 and 100.")
+    if not (0 <= cy <= 100):
+        raise InvalidRequest("Invalid cy. Must be between 0 and 100.")
+    if not (5 <= width <= 95):
+        raise InvalidRequest("Invalid width. Must be between 5 and 95.")
+    if not (4 <= height <= 60):
+        raise InvalidRequest("Invalid height. Must be between 4 and 60.")
+    if len((reason or "").strip()) > 250:
+        raise InvalidRequest("Reason is too long (max 250 characters).")
+    if len((location or "").strip()) > 250:
+        raise InvalidRequest("Location is too long (max 250 characters).")
+    if len((contact_info or "").strip()) > 250:
+        raise InvalidRequest("Contact info is too long (max 250 characters).")
+    if (tsa_url or "").strip():
+        validate_tsa_url(tsa_url)
+
+    relative_path = save_upload_file(file, ".pdf")
+    cert_relative_path: str | None = None
+    appearance_relative_path: str | None = None
+    try:
+        cert_relative_path = save_upload_file(certificate, ".p12")
+        if appearance_image is not None:
+            _, appearance_relative_path = save_uploaded_image(appearance_image, "sign")
+    except Exception:
+        to_clean = [resolve_path(relative_path)]
+        if cert_relative_path:
+            to_clean.append(resolve_path(cert_relative_path))
+        if appearance_relative_path:
+            to_clean.append(resolve_path(appearance_relative_path))
+        cleanup_paths(*to_clean)
+        raise
+
+    artifact = sign_pdf_certificate_task(
+        relative_path,
+        cert_relative_path,
+        passphrase=passphrase,
+        visible=is_visible,
+        page=page,
+        cx=cx,
+        cy=cy,
+        width=width,
+        height=height,
+        reason=reason,
+        location=location,
+        contact_info=contact_info,
+        tsa_url=tsa_url,
+        appearance_image_relative_path=appearance_relative_path,
+        original_filename=file.filename,
+    )
+    return file_response(artifact)
+
+
+@router.post("/signatures/verify")
+def verify_pdf_signatures(file: UploadFile = File(...)):
+    validate_pdf_upload(file)
+    relative_path = save_upload_file(file, ".pdf")
+    payload = verify_pdf_signatures_task(relative_path)
+    return JSONResponse(content=payload)
 
 
 @router.get("/ocr/languages")

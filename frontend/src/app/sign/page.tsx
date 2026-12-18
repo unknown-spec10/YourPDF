@@ -16,9 +16,24 @@ import {
   Upload,
   Check,
   CalendarDays,
+  Lock,
+  ShieldAlert,
+  ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react'
+import CertificateSignPanel from '@/components/sign/CertificateSignPanel'
+import VerifySignaturesPanel from '@/components/sign/VerifySignaturesPanel'
+import {
+  SIGN_CERTIFICATE_ENDPOINT,
+  type CertificateSignOptions,
+  type SignMode,
+  type SignatureVerificationReport,
+  type VisibleCertPlacement,
+  buildCertificateSignFormData,
+  dataUrlToPngBlob,
+  verifyPdfSignatures,
+} from '@/lib/signCertificate'
 import FilePickerButton from '@/components/FilePickerButton'
 import ToolShell from '@/components/tool/ToolShell'
 import FormField from '@/components/tool/FormField'
@@ -757,14 +772,33 @@ function UploadStudio({
 
 /* --------------------------------- submit --------------------------------- */
 
-type SignArgs = {
-  file: File
-  fields: SignField[]
+type SignArgs =
+  | {
+      mode: 'visual'
+      file: File
+      fields: SignField[]
+    }
+  | {
+      mode: 'certificate'
+      file: File
+      options: CertificateSignOptions
+    }
+
+const signSubmitter = (args: SignArgs) => {
+  if (args.mode === 'certificate') {
+    const formData = buildCertificateSignFormData(args.file, args.options)
+    return submitJob(SIGN_CERTIFICATE_ENDPOINT, formData)
+  }
+  const formData = buildSignFormData(args.file, args.fields)
+  return submitJob('/api/v1/sign', formData)
 }
 
-const signSubmitter = ({ file, fields }: SignArgs) => {
-  const formData = buildSignFormData(file, fields)
-  return submitJob('/api/v1/sign', formData)
+const DEFAULT_CERT_PLACEMENT: VisibleCertPlacement = {
+  page: 1,
+  cx: 28,
+  cy: 82,
+  width: 34,
+  height: 12,
 }
 
 /* ---------------------------------- page ---------------------------------- */
@@ -801,6 +835,21 @@ export default function SignPage() {
   const [repeatError, setRepeatError] = useState<string | null>(null)
   const [repeatNotice, setRepeatNotice] = useState<string | null>(null)
   const [formError, setFormError] = useState<string | null>(null)
+  const [signMode, setSignMode] = useState<SignMode>('visual')
+  const [certificateFile, setCertificateFile] = useState<File | null>(null)
+  const [certPassphrase, setCertPassphrase] = useState('')
+  const [certVisible, setCertVisible] = useState(true)
+  const [certPlacement, setCertPlacement] = useState<VisibleCertPlacement>(DEFAULT_CERT_PLACEMENT)
+  const [certReason, setCertReason] = useState('')
+  const [certLocation, setCertLocation] = useState('')
+  const [certContactInfo, setCertContactInfo] = useState('')
+  const [certTsaUrl, setCertTsaUrl] = useState('')
+  const [certAppearanceBlob, setCertAppearanceBlob] = useState<Blob | null>(null)
+  const [certAppearancePreviewUrl, setCertAppearancePreviewUrl] = useState<string | null>(null)
+  const [certError, setCertError] = useState<string | null>(null)
+  const [verifyReport, setVerifyReport] = useState<SignatureVerificationReport | null>(null)
+  const [verifyLoading, setVerifyLoading] = useState(false)
+  const [verifyError, setVerifyError] = useState<string | null>(null)
   const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false)
   const [focusTextRequest, setFocusTextRequest] = useState(0)
   const isMobileViewport = useMediaQuery('(max-width: 1023px)') === true
@@ -808,6 +857,22 @@ export default function SignPage() {
   const [todayStr] = useState(() =>
     new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
   )
+  const [utcNowLabel] = useState(() =>
+    new Date().toISOString().replace('T', ' ').slice(0, 16) + ' UTC',
+  )
+  const certObjectUrlRef = useRef<string | null>(null)
+  const certDragRef = useRef<{
+    pointerId: number
+    mode: 'move' | 'resize'
+    startX: number
+    startY: number
+    cx: number
+    cy: number
+    width: number
+    height: number
+    stageWidth: number
+    stageHeight: number
+  } | null>(null)
 
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const placeRef = useRef<HTMLDivElement>(null)
@@ -926,6 +991,50 @@ export default function SignPage() {
       controller.abort()
     }
   }, [file, docError, isEncrypted])
+
+  const runVerification = useCallback(async (targetFile: File, signal?: AbortSignal) => {
+    setVerifyLoading(true)
+    setVerifyError(null)
+    try {
+      const report = await verifyPdfSignatures(targetFile, signal)
+      if (signal?.aborted) return
+      setVerifyReport(report)
+    } catch (err) {
+      if (signal?.aborted) return
+      setVerifyReport(null)
+      setVerifyError(
+        err instanceof Error ? err.message : 'Could not inspect signatures in this PDF.',
+      )
+    } finally {
+      if (!signal?.aborted) {
+        setVerifyLoading(false)
+      }
+    }
+  }, [])
+
+  // Auto-detect existing digital signatures whenever a non-encrypted PDF loads.
+  useEffect(() => {
+    if (!file || isEncrypted) {
+      setVerifyReport(null)
+      setVerifyError(null)
+      setVerifyLoading(false)
+      return
+    }
+    const controller = new AbortController()
+    void runVerification(file, controller.signal)
+    return () => {
+      controller.abort()
+    }
+  }, [file, isEncrypted, runVerification])
+
+  useEffect(() => {
+    return () => {
+      if (certObjectUrlRef.current) {
+        URL.revokeObjectURL(certObjectUrlRef.current)
+        certObjectUrlRef.current = null
+      }
+    }
+  }, [])
 
   // Track the rendered stage width so canvas resolution stays crisp on resize.
   useEffect(() => {
@@ -1599,9 +1708,139 @@ export default function SignPage() {
     onDelete: deleteActiveField,
   })
 
+  const handleSelectCertSavedGraphic = (asset: SavedAsset | null) => {
+    if (certObjectUrlRef.current) {
+      URL.revokeObjectURL(certObjectUrlRef.current)
+      certObjectUrlRef.current = null
+    }
+    if (!asset) {
+      setCertAppearanceBlob(null)
+      setCertAppearancePreviewUrl(null)
+      return
+    }
+    setCertAppearanceBlob(dataUrlToPngBlob(asset.dataUrl))
+    setCertAppearancePreviewUrl(asset.dataUrl)
+  }
+
+  const handleUploadCertGraphic = (imgFile: File) => {
+    if (certObjectUrlRef.current) {
+      URL.revokeObjectURL(certObjectUrlRef.current)
+    }
+    const objectUrl = URL.createObjectURL(imgFile)
+    certObjectUrlRef.current = objectUrl
+    setCertAppearanceBlob(imgFile)
+    setCertAppearancePreviewUrl(objectUrl)
+  }
+
+  const handleClearCertGraphic = () => {
+    if (certObjectUrlRef.current) {
+      URL.revokeObjectURL(certObjectUrlRef.current)
+      certObjectUrlRef.current = null
+    }
+    setCertAppearanceBlob(null)
+    setCertAppearancePreviewUrl(null)
+  }
+
+  const handleCertBoxPointerDown = (
+    e: React.PointerEvent<HTMLElement>,
+    mode: 'move' | 'resize',
+  ) => {
+    if (e.button !== 0 || !placeRef.current) return
+    e.stopPropagation()
+    e.preventDefault()
+    const rect = placeRef.current.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return
+    e.currentTarget.setPointerCapture(e.pointerId)
+    certDragRef.current = {
+      pointerId: e.pointerId,
+      mode,
+      startX: e.clientX,
+      startY: e.clientY,
+      cx: certPlacement.cx,
+      cy: certPlacement.cy,
+      width: certPlacement.width,
+      height: certPlacement.height,
+      stageWidth: rect.width,
+      stageHeight: rect.height,
+    }
+  }
+
+  const handleCertBoxPointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    const drag = certDragRef.current
+    if (!drag || drag.pointerId !== e.pointerId) return
+    const dxPct = ((e.clientX - drag.startX) / drag.stageWidth) * 100
+    const dyPct = ((e.clientY - drag.startY) / drag.stageHeight) * 100
+    if (drag.mode === 'move') {
+      setCertPlacement((prev) => ({
+        ...prev,
+        page: previewPage,
+        cx: clamp(drag.cx + dxPct, prev.width / 2, 100 - prev.width / 2),
+        cy: clamp(drag.cy + dyPct, prev.height / 2, 100 - prev.height / 2),
+      }))
+    } else {
+      const nextW = clamp(drag.width + dxPct * 1.5, 16, 75)
+      const nextH = clamp(drag.height + dyPct * 1.5, 6, 35)
+      setCertPlacement((prev) => ({
+        ...prev,
+        page: previewPage,
+        width: nextW,
+        height: nextH,
+        cx: clamp(prev.cx, nextW / 2, 100 - nextW / 2),
+        cy: clamp(prev.cy, nextH / 2, 100 - nextH / 2),
+      }))
+    }
+  }
+
+  const handleCertBoxPointerUp = (e: React.PointerEvent<HTMLElement>) => {
+    if (certDragRef.current?.pointerId === e.pointerId) {
+      certDragRef.current = null
+    }
+  }
+
   const handleSubmit = async () => {
     setFormError(null)
+    setCertError(null)
     if (!file || isEncrypted) return
+
+    if (signMode === 'verify') {
+      await runVerification(file)
+      return
+    }
+
+    if (signMode === 'certificate') {
+      if (!certificateFile) {
+        setFormError('Upload a .p12 or .pfx certificate file before signing.')
+        return
+      }
+      if (certTsaUrl.trim() && !certTsaUrl.trim().toLowerCase().startsWith('https://')) {
+        setFormError('Timestamp server URL must start with https://.')
+        return
+      }
+      try {
+        await submit({
+          mode: 'certificate',
+          file,
+          options: {
+            certificate: certificateFile,
+            passphrase: certPassphrase,
+            visible: certVisible,
+            placement: {
+              ...certPlacement,
+              page: previewPage,
+            },
+            reason: certReason,
+            location: certLocation,
+            contactInfo: certContactInfo,
+            tsaUrl: certTsaUrl,
+            appearanceImage: certVisible ? certAppearanceBlob : null,
+          },
+        })
+      } catch (e) {
+        setFormError(e instanceof Error ? e.message : 'Could not prepare certificate signing request.')
+      }
+      return
+    }
+
     if (fields.length === 0) {
       setFormError('Place at least one field on the PDF before signing.')
       return
@@ -1623,7 +1862,7 @@ export default function SignPage() {
       return
     }
     try {
-      await submit({ file, fields })
+      await submit({ mode: 'visual', file, fields })
     } catch (e) {
       setFormError(e instanceof Error ? e.message : 'Could not prepare signing request.')
     }
@@ -1631,6 +1870,7 @@ export default function SignPage() {
 
   const resetWorkspace = () => {
     cancelActiveDrag()
+    certDragRef.current = null
     setPreviewPage(1)
     fieldsRef.current = []
     dispatchFields({ type: 'reset' })
@@ -1640,6 +1880,9 @@ export default function SignPage() {
     setRepeatError(null)
     setRepeatNotice(null)
     setFormError(null)
+    setCertError(null)
+    setCertPassphrase('')
+    setCertPlacement(DEFAULT_CERT_PLACEMENT)
     setMobileSettingsOpen(false)
   }
 
@@ -1658,6 +1901,10 @@ export default function SignPage() {
     setPageAspect(null)
     setRenderError(null)
     setServerPageUrl(null)
+    setCertificateFile(null)
+    setVerifyReport(null)
+    setVerifyError(null)
+    handleClearCertGraphic()
     resetWorkspace()
     reset()
   }
@@ -1733,43 +1980,156 @@ export default function SignPage() {
     { id: 'checkmark', label: 'Checkmark', icon: <Check className="h-4 w-4" /> },
   ]
 
+  const certSignerLabel = useMemo(() => {
+    if (!certificateFile) return 'Certificate Signer'
+    const stem = certificateFile.name.replace(/\.(p12|pfx)$/i, '').replace(/[-_]+/g, ' ').trim()
+    return stem || 'Certificate Signer'
+  }, [certificateFile])
+
+  const modeTabs: { id: SignMode; label: string }[] = [
+    { id: 'visual', label: 'Visual Stamp' },
+    { id: 'certificate', label: 'Digital Certificate' },
+    { id: 'verify', label: 'Verify Signatures' },
+  ]
+
+  const modeSwitcher = (
+    <div
+      role="tablist"
+      aria-label="Signing mode"
+      data-testid="sign-mode-switcher"
+      className="grid grid-cols-3 rounded-xl border border-card-border bg-surface-2/80 p-1"
+    >
+      {modeTabs.map((tab) => {
+        const active = signMode === tab.id
+        return (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            onClick={() => {
+              setSignMode(tab.id)
+              setFormError(null)
+              setCertError(null)
+            }}
+            className={`cursor-pointer rounded-lg px-1.5 py-1.5 text-center text-[11px] font-medium leading-tight transition-colors ${
+              active
+                ? 'bg-accent font-semibold text-accent-foreground shadow-xs'
+                : 'text-muted hover:text-foreground'
+            }`}
+          >
+            {tab.label}
+          </button>
+        )
+      })}
+    </div>
+  )
+
+  const signatureStatusBadge = verifyReport?.signed ? (
+    <button
+      type="button"
+      data-testid="signature-status-badge"
+      onClick={() => {
+        setSignMode('verify')
+        if (isMobileViewport) {
+          setMobileSettingsOpen(true)
+        }
+      }}
+      className={`ml-2 inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+        verifyReport.all_valid
+          ? 'border-success/30 bg-success-subtle text-success hover:bg-success/15'
+          : 'border-danger/30 bg-danger-subtle text-danger hover:bg-danger/15'
+      }`}
+    >
+      <span
+        className={`h-1.5 w-1.5 rounded-full ${
+          verifyReport.all_valid ? 'bg-success' : 'bg-danger'
+        }`}
+        aria-hidden="true"
+      />
+      <span>{verifyReport.summary}</span>
+    </button>
+  ) : null
+
+  const effectiveSubmitLabel =
+    signMode === 'certificate'
+      ? 'Sign PDF with Certificate'
+      : signMode === 'verify'
+        ? 'Re-verify Signatures'
+        : 'Sign PDF'
+
+  const effectiveSubmitDisabled =
+    signMode === 'certificate'
+      ? !file || !certificateFile || isEncrypted
+      : signMode === 'verify'
+        ? !file || verifyLoading || isEncrypted
+        : !file || fields.length === 0 || isEncrypted
+
+  const effectiveSubmitHint =
+    signMode === 'certificate'
+      ? !certificateFile
+        ? 'Upload a .p12 or .pfx certificate to sign this PDF.'
+        : undefined
+      : signMode === 'visual' && fields.length === 0
+        ? 'Select a field tool and tap or click on the page to place it.'
+        : undefined
+
   return (
     <ToolShell
         icon={<PenLine className="h-5 w-5" />}
         title="Sign PDF"
-        subtitle="Draw, type, or upload a signature, place it, and stamp it onto your PDF."
+        subtitle="Stamp visual signatures, apply tamper-evident digital certificates, or verify signed PDFs."
         file={file}
         onFileAccepted={handleFileAccepted}
         onReset={handleReset}
         onRetry={reset}
-        hasUnsavedChanges={fields.length > 0}
+        hasUnsavedChanges={fields.length > 0 || Boolean(certificateFile)}
         onEscapeOverlay={handleEscapeOverlay}
-        fileMeta={`${numPages !== null ? formatPages(numPages) : 'reading…'} · ${pluralize(fields.length, 'field')} placed`}
+        fileMeta={
+          <span className="inline-flex flex-wrap items-center">
+            <span>
+              {signMode === 'visual'
+                ? `${numPages !== null ? formatPages(numPages) : 'reading…'} · ${pluralize(fields.length, 'field')} placed`
+                : numPages !== null
+                  ? formatPages(numPages)
+                  : 'reading…'}
+            </span>
+            {signatureStatusBadge}
+          </span>
+        }
         job={job}
         validationError={formError}
         onSubmit={handleSubmit}
-        submitLabel="Sign PDF"
-        submitDisabled={!file || fields.length === 0 || isEncrypted}
-        submitHint={
-          fields.length === 0
-            ? 'Select a field tool and tap or click on the page to place it.'
-            : undefined
+        submitLabel={effectiveSubmitLabel}
+        submitDisabled={effectiveSubmitDisabled}
+        submitHint={effectiveSubmitHint}
+        dropzoneHint="Your saved signatures and initials stay in this browser — certificates and passphrases are deleted immediately after signing."
+        busyMessage={signMode === 'certificate' ? 'Applying digital certificate…' : 'Signing PDF...'}
+        doneTitle={signMode === 'certificate' ? 'PDF Digitally Signed!' : 'PDF Signed!'}
+        doneBody={
+          signMode === 'certificate'
+            ? 'Your PAdES digitally signed PDF is ready. Download it or verify the embedded signature.'
+            : 'Your signed PDF is ready. Preview it to verify placement, then download.'
         }
-        dropzoneHint="Your saved signatures and initials stay in this browser — nothing is uploaded until you sign."
-        busyMessage="Signing PDF..."
-        doneTitle="PDF Signed!"
-        doneBody="Your signed PDF is ready. Preview it to verify placement, then download."
         downloadLabel="Download PDF"
         enablePdfPreview
         previewFileName={outputFileName('signed', file?.name)}
         enableResultCompare
         errorTitle="Signing Failed"
         mobileLayout="canvas-first"
-        mobileSettingsLabel="Signatures"
+        mobileSettingsLabel={
+          signMode === 'certificate'
+            ? 'Certificate'
+            : signMode === 'verify'
+              ? 'Verify'
+              : 'Signatures'
+        }
         mobileSettingsOpen={mobileSettingsOpen}
         onMobileSettingsOpenChange={setMobileSettingsOpen}
         mobileQuickBar={
           <div className="flex flex-col gap-2">
+            {modeSwitcher}
+            {signMode === 'visual' && (
             <div className="flex items-center gap-2">
               <nav
                 aria-label="Field tools"
@@ -1820,7 +2180,8 @@ export default function SignPage() {
                 </button>
               </div>
             </div>
-            {selectedField && (
+            )}
+            {signMode === 'visual' && selectedField && (
               <div
                 role="group"
                 aria-label={`${FIELD_LABELS[selectedField.type]} field actions`}
@@ -1853,6 +2214,65 @@ export default function SignPage() {
         }
         settings={
           <>
+            {modeSwitcher}
+
+            {signMode === 'certificate' ? (
+              <CertificateSignPanel
+                certificateFile={certificateFile}
+                onCertificateChange={setCertificateFile}
+                passphrase={certPassphrase}
+                onPassphraseChange={setCertPassphrase}
+                visible={certVisible}
+                onVisibleChange={setCertVisible}
+                reason={certReason}
+                onReasonChange={setCertReason}
+                location={certLocation}
+                onLocationChange={setCertLocation}
+                contactInfo={certContactInfo}
+                onContactInfoChange={setCertContactInfo}
+                tsaUrl={certTsaUrl}
+                onTsaUrlChange={setCertTsaUrl}
+                savedLibrary={savedLibrary}
+                appearancePreviewUrl={certAppearancePreviewUrl}
+                onSelectSavedGraphic={handleSelectCertSavedGraphic}
+                onUploadGraphic={handleUploadCertGraphic}
+                onClearGraphic={handleClearCertGraphic}
+                certError={certError}
+                onCertError={setCertError}
+              />
+            ) : signMode === 'verify' ? (
+              <VerifySignaturesPanel
+                report={verifyReport}
+                loading={verifyLoading}
+                error={verifyError}
+                onReverify={() => {
+                  if (file) void runVerification(file)
+                }}
+                onSwitchToCertificate={() => setSignMode('certificate')}
+              />
+            ) : (
+              <>
+            {verifyReport?.signed && (
+              <div
+                data-testid="visual-signed-warning"
+                className="flex flex-col gap-2 rounded-xl border border-warning/40 bg-warning-subtle p-3"
+              >
+                <div className="flex items-start gap-2">
+                  <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+                  <p className="text-xs leading-snug text-foreground">
+                    This PDF already has a digital signature. Adding visual overlays rewrites the file and invalidates existing signatures.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSignMode('certificate')}
+                  className="inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-lg border border-accent bg-accent/15 px-2.5 py-1 text-xs font-medium text-accent-text transition-colors hover:bg-accent/20"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Use Digital Certificate instead</span>
+                </button>
+              </div>
+            )}
             {/* 01 — Add fields (desktop sidebar; mobile uses the single-row quick bar above preview) */}
             <div className="hidden lg:flex flex-col gap-3 min-w-0 rounded-xl border border-card-border bg-surface p-3.5 shadow-sm">
               <h2 className="text-[11px] font-semibold uppercase tracking-wider text-muted">
@@ -2386,6 +2806,8 @@ export default function SignPage() {
                 )
               )}
             </div>
+              </>
+            )}
           </>
         }
         preview={{
@@ -2476,9 +2898,30 @@ export default function SignPage() {
                   <div
                     ref={placeRef}
                     data-testid="sign-preview-stage"
-                    onClick={handleStageClick}
+                    onClick={(e) => {
+                      if (signMode === 'certificate' && certVisible && placeRef.current) {
+                        const rect = placeRef.current.getBoundingClientRect()
+                        if (rect.width > 0 && rect.height > 0) {
+                          const cx = clamp(
+                            ((e.clientX - rect.left) / rect.width) * 100,
+                            certPlacement.width / 2,
+                            100 - certPlacement.width / 2,
+                          )
+                          const cy = clamp(
+                            ((e.clientY - rect.top) / rect.height) * 100,
+                            certPlacement.height / 2,
+                            100 - certPlacement.height / 2,
+                          )
+                          setCertPlacement((prev) => ({ ...prev, page: previewPage, cx, cy }))
+                        }
+                        return
+                      }
+                      if (signMode === 'visual') {
+                        handleStageClick(e)
+                      }
+                    }}
                     className={`relative w-full max-w-[540px] select-none ${
-                      armedTool ? 'cursor-crosshair' : 'cursor-default'
+                      signMode === 'visual' && armedTool ? 'cursor-crosshair' : 'cursor-default'
                     }`}
                     style={{
                       containerType: 'inline-size',
@@ -2513,7 +2956,7 @@ export default function SignPage() {
                       </div>
                     )}
 
-                    {pageFields.map((field) => {
+                    {signMode === 'visual' && pageFields.map((field) => {
                       const isSelected = field.id === selectedFieldId
                       const isImageField = field.type === 'signature' || field.type === 'initials'
                       const isCheckmark = field.type === 'checkmark'
@@ -2637,6 +3080,60 @@ export default function SignPage() {
                         </div>
                       )
                     })}
+
+                    {signMode === 'certificate' && certVisible && (
+                      <div
+                        data-testid="cert-visible-box"
+                        onClick={(e) => e.stopPropagation()}
+                        onPointerDown={(e) => handleCertBoxPointerDown(e, 'move')}
+                        onPointerMove={handleCertBoxPointerMove}
+                        onPointerUp={handleCertBoxPointerUp}
+                        onPointerCancel={handleCertBoxPointerUp}
+                        className="absolute z-20 flex cursor-move touch-none items-center gap-2 rounded border-2 border-accent bg-accent/15 px-2.5 py-1.5 text-[#1c1b18] shadow-xs"
+                        style={{
+                          left: `${certPlacement.cx}%`,
+                          top: `${certPlacement.cy}%`,
+                          width: `${certPlacement.width}%`,
+                          height: `${certPlacement.height}%`,
+                          transform: 'translate(-50%, -50%)',
+                        }}
+                      >
+                        {certAppearancePreviewUrl ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={certAppearancePreviewUrl}
+                            alt=""
+                            draggable={false}
+                            className="pointer-events-none h-full max-w-[38%] shrink-0 object-contain"
+                          />
+                        ) : (
+                          <Lock className="h-4 w-4 shrink-0 text-[#8a3b1a]" aria-hidden="true" />
+                        )}
+                        <div className="min-w-0 flex-1 overflow-hidden leading-tight">
+                          <div className="truncate text-[10px] font-semibold">
+                            Digitally signed by {certSignerLabel}
+                          </div>
+                          <div className="truncate font-mono text-[9px] tabular-nums text-[#4a463f]">
+                            Date: {utcNowLabel}
+                          </div>
+                          {certReason.trim() && (
+                            <div className="truncate text-[9px] text-[#4a463f]">
+                              Reason: {certReason.trim()}
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          aria-label="Resize digital signature box"
+                          onClick={(e) => e.stopPropagation()}
+                          onPointerDown={(e) => handleCertBoxPointerDown(e, 'resize')}
+                          onPointerMove={handleCertBoxPointerMove}
+                          onPointerUp={handleCertBoxPointerUp}
+                          onPointerCancel={handleCertBoxPointerUp}
+                          className="absolute -bottom-2 -right-2 h-4 w-4 cursor-nwse-resize touch-none rounded-sm border border-white bg-accent shadow"
+                        />
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <div className="flex min-h-[280px] items-center justify-center">
@@ -2645,7 +3142,13 @@ export default function SignPage() {
                 )}
               </ScrollableRegion>
               <p className="mt-2.5 text-center text-xs text-muted">
-                Tap or click anywhere on the page to place the selected field. Drag any field, use arrow keys when focused (Shift for 5%, +/− to resize, Delete to remove), or edit the position controls.
+                {signMode === 'certificate'
+                  ? certVisible
+                    ? 'Click anywhere on the page or drag the highlighted box to position your visible digital signature.'
+                    : 'Invisible signature enabled — the cryptographic signature will be embedded without adding a visual box.'
+                  : signMode === 'verify'
+                    ? 'Browse pages while reviewing embedded signature details.'
+                    : 'Tap or click anywhere on the page to place the selected field. Drag any field, use arrow keys when focused (Shift for 5%, +/− to resize, Delete to remove), or edit the position controls.'}
               </p>
               <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
                 {liveStatus}

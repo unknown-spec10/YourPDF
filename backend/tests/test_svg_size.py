@@ -1,6 +1,7 @@
 """The SVG intrinsic-size parser: unit table for a security boundary."""
 
 import pytest
+from lxml import etree
 
 from app.svg_size import svg_intrinsic_size, svg_render_dimensions
 
@@ -17,6 +18,8 @@ def _svg(attrs: str, body: str = '<rect width="10" height="10"/>') -> str:
         (_svg('width="72pt" height="1pc"'), (96, 16)),
         # a relative dimension defers to the viewBox
         (_svg('width="100%" height="100%" viewBox="0 0 640 480"'), (640, 480)),
+        # case-insensitive viewBox matching
+        (_svg('viewbox="0 0 640 480"'), (640, 480)),
         # one explicit side + viewBox keeps the aspect
         (_svg('width="120" viewBox="0 0 60 30"'), (120, 60)),
         (_svg('height="90" viewBox="0 0 60 30"'), (180, 90)),
@@ -33,12 +36,69 @@ def _svg(attrs: str, body: str = '<rect width="10" height="10"/>') -> str:
         (_svg('width="-5" height="10"'), (10, 10)),
         # NaN is not a size either
         (_svg('width="NaN" height="10"'), (10, 10)),
-        # single quotes and unquoted values parse like double quotes
-        (_svg("width='42' height=24"), (42, 24)),
+        # single-quoted attributes parse like double-quoted attributes
+        (_svg("width='42' height='24'"), (42, 24)),
+        # leading XML comment with a decoy <svg> must not hide the real root
+        (
+            '<!-- <svg width="10" height="10"> -->\n' + _svg('width="50000" height="50000"'),
+            (50000, 50000),
+        ),
+        # leading XML processing instruction with a decoy <svg> must be ignored
+        (
+            '<?xml-stylesheet type="text/css" href="a.css" <svg width="10" height="10"> ?>\n'
+            + _svg('width="50000" height="50000"'),
+            (50000, 50000),
+        ),
+        # '>' inside an attribute value must not truncate root attribute parsing
+        (
+            _svg('data-note="a>b" width="50000" height="50000"'),
+            (50000, 50000),
+        ),
+        # namespace-prefixed <ns:svg> root element
+        (
+            '<ns:svg xmlns:ns="http://www.w3.org/2000/svg" width="320" height="240">'
+            '<ns:rect width="10" height="10"/></ns:svg>',
+            (320, 240),
+        ),
+        # UTF-8 BOM and XML declaration (both str and bytes)
+        (
+            '\ufeff<?xml version="1.0" encoding="UTF-8"?>\n' + _svg('width="80" height="40"'),
+            (80, 40),
+        ),
+        (
+            b'\xef\xbb\xbf<?xml version="1.0" encoding="UTF-8"?>\n'
+            + _svg('width="80" height="40"').encode("utf-8"),
+            (80, 40),
+        ),
+        # bare PUBLIC DOCTYPE header (Illustrator/Inkscape style)
+        (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" '
+            '"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n'
+            + _svg('width="64" height="32"'),
+            (64, 32),
+        ),
+        # unprefixed width/height take precedence over namespaced decoy attributes
+        (
+            '<svg xmlns="http://www.w3.org/2000/svg" xmlns:foo="http://example.com" '
+            'foo:width="10" width="50000" height="50000"><rect width="10" height="10"/></svg>',
+            (50000, 50000),
+        ),
     ],
 )
 def test_svg_intrinsic_size(svg, expected):
     assert svg_intrinsic_size(svg) == expected
+
+
+def test_svg_intrinsic_size_accepts_parsed_element():
+    root = etree.fromstring(
+        b'<!-- <svg width="10" height="10"> -->'
+        b'<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"/>'
+    )
+    assert svg_intrinsic_size(root) == (120, 60)
+
+    non_svg = etree.fromstring(b'<html width="120" height="60"/>')
+    assert svg_intrinsic_size(non_svg) is None
 
 
 def test_svg_intrinsic_size_reads_the_root_tag_only():
@@ -50,6 +110,9 @@ def test_svg_intrinsic_size_reads_the_root_tag_only():
 def test_svg_intrinsic_size_needs_a_root_element():
     assert svg_intrinsic_size("not an svg at all") is None
     assert svg_intrinsic_size('<svg width="10"') is None  # unterminated tag
+    assert svg_intrinsic_size(_svg("width='42' height=24")) is None  # unquoted attr (invalid XML)
+    assert svg_intrinsic_size('<div width="10" height="10"/>') is None  # non-svg root
+    assert svg_intrinsic_size(b"") is None
 
 
 @pytest.mark.parametrize(

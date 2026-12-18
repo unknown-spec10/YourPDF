@@ -38,7 +38,8 @@ def _as_bbox(value) -> BBox:
 
 
 def _text_blocks(page: pymupdf.Page, drawings: list[dict]) -> list[TextBlock]:
-    data = page.get_text("dict", sort=True)
+    text_flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+    data = page.get_text("dict", sort=True, flags=text_flags)
     blocks: list[TextBlock] = []
     for raw_block in data.get("blocks", []):
         if raw_block.get("type") != 0:

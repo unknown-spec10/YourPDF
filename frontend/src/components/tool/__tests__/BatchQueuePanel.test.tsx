@@ -240,6 +240,88 @@ describe('BatchQueuePanel', () => {
     expect(screen.queryByText('Password-protected')).toBeNull()
   })
 
+  it('holds an inline unlock result while a batch is running and applies it after the run finishes', async () => {
+    panelMocks.encryptedNames = new Set(['beta.pdf'])
+    let resolveUnlock!: (value: unknown) => void
+    panelMocks.submitJob.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveUnlock = resolve
+      }),
+    )
+    const lockedFile = new File(['%PDF-1.4'], 'beta.pdf', { type: 'application/pdf' })
+    const replaceFile = vi.fn()
+    const retryItem = vi.fn().mockResolvedValue(undefined)
+    const makeJob = (isRunning: boolean) =>
+      createBatchJob({
+        items: [{ id: 'item-2', file: lockedFile, status: 'queued' }],
+        isRunning,
+        replaceFile,
+        retryItem,
+      })
+
+    const { rerender } = render(
+      <BatchQueuePanel
+        batchJob={makeJob(false)}
+        canStart
+        zipStem="compress_batch"
+        onZipStemChange={vi.fn()}
+        resolvedZipName="compress_batch.zip"
+        onClear={vi.fn()}
+        onRemove={vi.fn()}
+        route="/compress"
+        inlineUnlockEnabled
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /Unlock beta\.pdf/i }))
+    fireEvent.change(screen.getByLabelText('PDF password'), { target: { value: 'secret' } })
+    fireEvent.click(screen.getByRole('button', { name: /Unlock & continue/i }))
+
+    const startButton = screen.getByRole('button', { name: /Process 1 file/i })
+    await waitFor(() => expect(startButton).toBeDisabled())
+
+    // The batch starts while unlock is still pending; the unlocked file must not be dropped.
+    rerender(
+      <BatchQueuePanel
+        batchJob={makeJob(true)}
+        canStart
+        zipStem="compress_batch"
+        onZipStemChange={vi.fn()}
+        resolvedZipName="compress_batch.zip"
+        onClear={vi.fn()}
+        onRemove={vi.fn()}
+        route="/compress"
+        inlineUnlockEnabled
+      />,
+    )
+    resolveUnlock({
+      ok: true,
+      status: 200,
+      headers: { get: () => 'application/pdf' },
+      blob: async () => new Blob(['%PDF-1.4 unlocked'], { type: 'application/pdf' }),
+      json: async () => ({}),
+    })
+    await waitFor(() => expect(panelMocks.submitJob).toHaveBeenCalled())
+    expect(replaceFile).not.toHaveBeenCalled()
+
+    rerender(
+      <BatchQueuePanel
+        batchJob={makeJob(false)}
+        canStart
+        zipStem="compress_batch"
+        onZipStemChange={vi.fn()}
+        resolvedZipName="compress_batch.zip"
+        onClear={vi.fn()}
+        onRemove={vi.fn()}
+        route="/compress"
+        inlineUnlockEnabled
+      />,
+    )
+    await waitFor(() => expect(replaceFile).toHaveBeenCalledTimes(1))
+    expect(replaceFile.mock.calls[0][0]).toBe('item-2')
+    expect((replaceFile.mock.calls[0][1] as File).name).toBe('beta.pdf')
+  })
+
   it('auto-retries an ENCRYPTED_PDF failed row after inline unlock when idle and canStart is true', async () => {
     panelMocks.submitJob.mockResolvedValueOnce({
       ok: true,

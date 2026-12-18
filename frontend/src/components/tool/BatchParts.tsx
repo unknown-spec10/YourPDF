@@ -121,6 +121,7 @@ export function BatchItemRow({
   onRecover,
   onUnlock,
   onInlineUnlock,
+  onInlineUnlockBusyChange,
   onRepair,
   onOcr,
 }: {
@@ -153,6 +154,7 @@ export function BatchItemRow({
   onRecover?: (item: BatchItem, code: RecoveryCode) => void
   onUnlock?: (item: BatchItem) => void
   onInlineUnlock?: (item: BatchItem, unlockedFile: File) => void
+  onInlineUnlockBusyChange?: (itemId: string, busy: boolean) => void
   onRepair?: (item: BatchItem) => void
   onOcr?: (item: BatchItem) => void
 }) {
@@ -274,6 +276,7 @@ export function BatchItemRow({
   const effectiveIsRecovering = isRecovering || isUnlocking
   const effectiveRecoveryDisabled = recoveryDisabled || unlockDisabled
   const RecoveryIcon = recoveryMeta?.Icon ?? Unlock
+  const unlockPanelId = `batch-unlock-${item.id}`
   const canOcr =
     item.status === 'done' &&
     item.noticeCode === 'SCANNED_NO_TABLES' &&
@@ -304,6 +307,7 @@ export function BatchItemRow({
           <button
             type="button"
             aria-expanded={unlockOpen}
+            aria-controls={unlockPanelId}
             aria-label={`${unlockOpen ? 'Hide unlock form for' : 'Unlock'} ${item.file.name}`}
             onClick={() => {
               setConfirmRecovery(false)
@@ -615,7 +619,7 @@ export function BatchItemRow({
       ) : null}
 
       {showInlineUnlock && onInlineUnlock ? (
-        <div className="mt-2.5">
+        <div id={unlockPanelId} className="mt-2.5">
           <InlinePdfUnlockCard
             file={item.file}
             route={route}
@@ -624,6 +628,7 @@ export function BatchItemRow({
             disabled={effectiveRecoveryDisabled || item.status === 'processing'}
             chooseAnotherLabel="Remove file"
             onChooseAnotherFile={() => onRemove(item.id)}
+            onUnlockBusyChange={(busy) => onInlineUnlockBusyChange?.(item.id, busy)}
             onUnlocked={(unlockedFile) => {
               setExpandedUnlockFile(null)
               setConfirmRecovery(false)

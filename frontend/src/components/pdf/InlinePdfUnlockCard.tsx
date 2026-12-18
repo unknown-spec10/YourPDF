@@ -14,6 +14,8 @@ export interface InlinePdfUnlockCardProps {
   route: string
   /** Called with the newly decrypted `File` so the editor can swap it in place. */
   onUnlocked: (unlockedFile: File) => void
+  /** Optional notification while an unlock request is in flight. */
+  onUnlockBusyChange?: (busy: boolean) => void
   /** Optional handler for choosing another file or removing this locked file. */
   onChooseAnotherFile?: () => void
   /** Label for the secondary file-reset button (default: "Choose another file"). */
@@ -39,6 +41,7 @@ export default function InlinePdfUnlockCard({
   file,
   route,
   onUnlocked,
+  onUnlockBusyChange,
   onChooseAnotherFile,
   chooseAnotherLabel = 'Choose another file',
   actionVerb = 'editing',
@@ -66,7 +69,10 @@ export default function InlinePdfUnlockCard({
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (disabled) return
-    void unlock()
+    onUnlockBusyChange?.(true)
+    void unlock().finally(() => {
+      onUnlockBusyChange?.(false)
+    })
   }
 
   return (

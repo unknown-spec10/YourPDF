@@ -1,7 +1,12 @@
 import { useEffect } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { orderSheetCells, type NupOrder } from '@/lib/nupLayout'
+import {
+  computeNupCellRects,
+  orderSheetCells,
+  resolveNupSheetGeometry,
+  type NupOrder,
+} from '@/lib/nupLayout'
 
 const mockSubmitJob = vi.fn()
 const mockThumbMount = vi.fn()
@@ -162,15 +167,25 @@ describe('NupPage (/nup)', () => {
 
     const initialNodes = [1, 2, 3, 4].map((p) => screen.getByTestId(`nup-cell-page-${p}`))
 
+    const geometry = resolveNupSheetGeometry({
+      pagesPerSheet: 4,
+      paperSize: 'a4',
+      orientation: 'auto',
+      margin: 18,
+      spacing: 12,
+      sampleWidth: 842,
+      sampleHeight: 595,
+    })
+    const cellRects = computeNupCellRects(geometry, 18, 12)
     const assertGridMatchesOrder = (order: NupOrder) => {
       const expected = orderSheetCells([1, 2, 3, 4], 2, 2, order)
       expected.forEach((pageNum, idx) => {
         if (pageNum === null) return
         const cell = screen.getByTestId(`nup-cell-page-${pageNum}`)
-        const expectedCol = (idx % 2) + 1
-        const expectedRow = Math.floor(idx / 2) + 1
-        expect(cell.style.gridColumn).toBe(String(expectedCol))
-        expect(cell.style.gridRow).toBe(String(expectedRow))
+        expect(parseFloat(cell.style.left)).toBeCloseTo(cellRects[idx].leftPct, 3)
+        expect(parseFloat(cell.style.top)).toBeCloseTo(cellRects[idx].topPct, 3)
+        expect(parseFloat(cell.style.width)).toBeCloseTo(cellRects[idx].widthPct, 3)
+        expect(parseFloat(cell.style.height)).toBeCloseTo(cellRects[idx].heightPct, 3)
       })
     }
 
@@ -228,4 +243,108 @@ describe('NupPage (/nup)', () => {
     expect(screen.getAllByTestId('nup-cell-page-1')).toHaveLength(2)
     expect(screen.getByTestId('nup-cell-empty-2')).toBeInTheDocument()
   })
+  it('positions cells with exact point-proportional percentages and renders synchronized SVG overlay', async () => {
+    const { container } = render(<NupPage />)
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(fileInput, { target: { files: [makePdfFile('report.pdf')] } })
+
+    await waitFor(() => {
+      expect(screen.getByTestId('nup-cell-page-1')).toBeInTheDocument()
+    })
+
+    // Force portrait A4 with large margins (180 pt) and large spacing (80 pt)
+    fireEvent.click(screen.getByRole('button', { name: 'Portrait' }))
+    fireEvent.change(screen.getByLabelText('Margins (pt)'), { target: { value: '180' } })
+    fireEvent.change(screen.getByLabelText('Spacing (pt)'), { target: { value: '80' } })
+
+    // A4 portrait: 595.276 x 841.89, 2x2 grid
+    // availW = 595.276 - 360 - 80 = 155.276 -> cellW = 77.638
+    // availH = 841.89 - 360 - 80 = 401.89 -> cellH = 200.945
+    const cell1 = screen.getByTestId('nup-cell-page-1')
+    expect(parseFloat(cell1.style.left)).toBeCloseTo((180 / 595.276) * 100, 3)
+    expect(parseFloat(cell1.style.top)).toBeCloseTo((180 / 841.89) * 100, 3)
+    expect(parseFloat(cell1.style.width)).toBeCloseTo((77.638 / 595.276) * 100, 3)
+    expect(parseFloat(cell1.style.height)).toBeCloseTo((200.945 / 841.89) * 100, 3)
+
+    const cell4 = screen.getByTestId('nup-cell-page-4')
+    expect(parseFloat(cell4.style.left)).toBeCloseTo(((180 + 77.638 + 80) / 595.276) * 100, 3)
+    expect(parseFloat(cell4.style.top)).toBeCloseTo(((180 + 200.945 + 80) / 841.89) * 100, 3)
+
+    const overlay = screen.getByTestId('nup-sheet-overlay')
+    expect(overlay).toHaveAttribute('viewBox', '0 0 595.276 841.89')
+    expect(screen.getByTestId('nup-margin-guide')).toHaveAttribute('x', '180')
+  })
+
+  it('renders dedicated invalid-geometry state and disables submit when margins and spacing leave zero cell area', async () => {
+    const { container } = render(<NupPage />)
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(fileInput, { target: { files: [makePdfFile('report.pdf')] } })
+
+    await waitFor(() => {
+      expect(screen.getByTestId('nup-cell-page-1')).toBeInTheDocument()
+    })
+
+    fireEvent.change(screen.getByLabelText('Margins (pt)'), { target: { value: '250' } })
+    fireEvent.change(screen.getByLabelText('Spacing (pt)'), { target: { value: '100' } })
+
+    expect(screen.getByTestId('nup-invalid-geometry')).toBeInTheDocument()
+    expect(screen.queryByTestId('nup-cell-page-1')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Create N-up PDF' })).toBeDisabled()
+  })
+
+  it('allows Page order buttons to wrap cleanly without whitespace-nowrap', async () => {
+    const { container } = render(<NupPage />)
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(fileInput, { target: { files: [makePdfFile('report.pdf')] } })
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Left to right' })).toBeInTheDocument()
+    })
+
+    for (const label of ['Left to right', 'Right to left', 'Top to bottom']) {
+      const btn = screen.getByRole('button', { name: label })
+      expect(btn.innerHTML).not.toContain('whitespace-nowrap')
+    }
+  })
+
+  it('resets pagesInput to all on reset and allows batch escalation', async () => {
+    const { container } = render(<NupPage />)
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(fileInput, { target: { files: [makePdfFile('first.pdf')] } })
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Pages')).toBeInTheDocument()
+    })
+
+    // Enter custom page range then reset (confirming the unsaved-changes guard)
+    fireEvent.change(screen.getByLabelText('Pages'), { target: { value: '1-4' } })
+    expect(screen.getByLabelText('Pages')).toHaveValue('1-4')
+
+    fireEvent.click(screen.getByRole('button', { name: /Remove/i }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard and remove' }))
+
+    // Re-upload a file and confirm pagesInput was reset to 'all'
+    await waitFor(() => {
+      expect(container.querySelector('input[type="file"]')).not.toBeNull()
+    })
+    const nextFileInput = container.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(nextFileInput, { target: { files: [makePdfFile('second.pdf')] } })
+    await waitFor(() => {
+      expect(screen.getByLabelText('Pages')).toHaveValue('all')
+    })
+
+    // Escalate to batch by adding another file via the batch escalation input
+    const addMoreInput = container.querySelector(
+      'input[type="file"][multiple]',
+    ) as HTMLInputElement | null
+    expect(addMoreInput).not.toBeNull()
+    fireEvent.change(addMoreInput!, { target: { files: [makePdfFile('third.pdf')] } })
+    await waitFor(() => {
+      expect(screen.getByText(/second\.pdf/i)).toBeInTheDocument()
+      expect(screen.getByText(/third\.pdf/i)).toBeInTheDocument()
+    })
+    const batchSubmit = screen.getByRole('button', { name: /Run 2 files|Process 2 files|Start batch/i })
+    expect(batchSubmit).not.toBeDisabled()
+  })
+
 })

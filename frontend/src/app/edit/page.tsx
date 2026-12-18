@@ -695,7 +695,7 @@ export default function EditPdfPage() {
       prev !== null &&
       prev.assetCount === assetStoreRef.current.size &&
       prev.presentAnnotations === history.present.annotations &&
-      prev.futureLength === 0 &&
+      history.future.length === 0 &&
       history.past.length >= prev.pastLength &&
       (prev.pastLength === 0 || pastFirstAnnotations === prev.pastFirstAnnotations)
     ) {
@@ -1363,6 +1363,25 @@ export default function EditPdfPage() {
         initialWidth: element.style.width,
         initialHeight: element.style.height,
       }))
+      if (
+        kind === 'move' &&
+        ann.type === 'sticky_note' &&
+        selectionStateRef.current.openNoteId === ann.id
+      ) {
+        const popoverEl = document.querySelector<HTMLElement>(
+          '[data-testid="sticky-note-popover"]',
+        )
+        if (popoverEl) {
+          domTargets.push({
+            element: popoverEl,
+            initialTransform: popoverEl.style.transform,
+            initialLeft: popoverEl.style.left,
+            initialTop: popoverEl.style.top,
+            initialWidth: popoverEl.style.width,
+            initialHeight: popoverEl.style.height,
+          })
+        }
+      }
 
       const svgTargets: DragSvgTarget[] = []
       if (kind === 'move' && (ann.type === 'arrow' || ann.type === 'ink')) {

@@ -397,7 +397,6 @@ describe('EditPdfPage RAF drag/resize preview, synchronous overlay cache, and gu
     vi.clearAllMocks()
     mocks.viewerRenderCount = 0
     mocks.lastPageOverlayData = undefined
-    mocks.takeFile.mockResolvedValue(null)
     fetchMock = vi.fn<typeof fetch>().mockResolvedValue(makeInspectOk())
     vi.stubGlobal('fetch', fetchMock)
     mocks.submitJob.mockResolvedValue(makePdfResponse())
@@ -495,6 +494,10 @@ describe('EditPdfPage RAF drag/resize preview, synchronous overlay cache, and gu
     fireEvent.click(screen.getByRole('button', { name: 'mock place note' }))
     const stickyBtn = overlay.getByRole('button', { name: /Sticky note on page 1/i })
     const stickyWrapper = stickyBtn.parentElement as HTMLElement
+    if (!screen.queryByTestId('sticky-note-popover')) {
+      fireEvent.click(stickyBtn)
+    }
+    const stickyPopover = screen.getByTestId('sticky-note-popover')
 
     // 7. Image
     const imageInput = screen.getByLabelText('Upload image to PDF')
@@ -507,6 +510,7 @@ describe('EditPdfPage RAF drag/resize preview, synchronous overlay cache, and gu
       dragTarget: HTMLElement
       previewDom: HTMLElement[]
       previewSvg?: SVGElement
+      previewExtra?: HTMLElement[]
       expectMoved: () => void
     }> = [
       {
@@ -545,6 +549,7 @@ describe('EditPdfPage RAF drag/resize preview, synchronous overlay cache, and gu
         name: 'sticky_note',
         dragTarget: stickyBtn,
         previewDom: [stickyWrapper],
+        previewExtra: [stickyPopover],
         expectMoved: () => expect(stickyWrapper.style.left).not.toBe('40%'),
       },
       {
@@ -590,6 +595,9 @@ describe('EditPdfPage RAF drag/resize preview, synchronous overlay cache, and gu
       if (testCase.previewSvg) {
         expect(testCase.previewSvg.style.transform, `${testCase.name} SVG transform`).toContain('translate3d(')
       }
+      for (const el of testCase.previewExtra ?? []) {
+        expect(el.style.transform, `${testCase.name} extra transform`).toContain('translate3d(')
+      }
 
       // Commit once on pointerup -> styles restored, exactly 1 EditPdfPage render
       mocks.viewerRenderCount = 0
@@ -600,6 +608,9 @@ describe('EditPdfPage RAF drag/resize preview, synchronous overlay cache, and gu
       }
       if (testCase.previewSvg) {
         expect(testCase.previewSvg.style.transform).toBe('')
+      }
+      for (const el of testCase.previewExtra ?? []) {
+        expect(el.style.transform).toBe('')
       }
       testCase.expectMoved()
     }

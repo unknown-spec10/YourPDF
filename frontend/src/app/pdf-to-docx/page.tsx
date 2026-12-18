@@ -39,7 +39,8 @@ const pdfToDocxSubmitter = (args: PdfToDocxArgs) =>
 
 export default function PdfToDocxPage() {
   const [file, setFile] = useState<File | null>(null)
-  const ocr = useInlineOcrOptions()
+  const [batchActive, setBatchActive] = useState(false)
+  const ocr = useInlineOcrOptions({ enabled: Boolean(file) || batchActive })
 
   const fileUrl = useObjectUrl(file)
 
@@ -69,6 +70,7 @@ export default function PdfToDocxPage() {
         subtitle='Convert PDF pages into editable Microsoft Word (.docx) files.'
         file={file}
         onFileAccepted={setFile}
+        onBatchModeChange={setBatchActive}
         supportsBatch
         batch={{
           endpoint: '/api/v1/pdf-to-docx',

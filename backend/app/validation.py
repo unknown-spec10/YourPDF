@@ -223,11 +223,11 @@ def validate_image_content(
         file.file.seek(0)
         if b"<svg" not in raw.lower():
             raise InvalidRequest(IMAGE_CONTENT_DETAIL)
-        validate_svg_security(raw)
+        svg_root = validate_svg_security(raw)
         # resvg renders at the declared intrinsic size, which the upload controls: a
         # ~120-byte SVG declaring width="120000" used to become a 14.4 Gpx allocation in
         # the request process. Refuse it here, before any raster allocation.
-        intrinsic = svg_intrinsic_size(raw.decode("utf-8", errors="ignore"))
+        intrinsic = svg_intrinsic_size(svg_root)
         if intrinsic is None:
             raise InvalidRequest(
                 "This SVG does not declare a readable size. Set explicit width and height "

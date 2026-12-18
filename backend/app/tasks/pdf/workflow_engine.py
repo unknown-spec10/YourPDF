@@ -235,6 +235,11 @@ def _run_path_step(
                 margin=options["margin"],
                 original_filename=None,
                 page_mode=options["page_mode"],
+                slots=options.get("slots"),
+                bates_prefix=options.get("bates_prefix", ""),
+                bates_suffix=options.get("bates_suffix", ""),
+                bates_digits=options.get("bates_digits", 6),
+                date_format=options.get("date_format", "%Y-%m-%d"),
             )
         )
     if tool == "ocr":

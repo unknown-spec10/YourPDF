@@ -882,6 +882,10 @@ export default function ToolShell({
         batchJob.addFiles(incoming)
         return
       }
+      if (incoming.length > 1 && onFilesAccepted) {
+        onFilesAccepted(incoming)
+        return
+      }
       if (onFileAccepted) onFileAccepted(incoming[0])
       else if (onFilesAccepted) onFilesAccepted([incoming[0]])
     },
@@ -1351,9 +1355,9 @@ export default function ToolShell({
                   ? (next) => addIncoming([next])
                   : (onFileAccepted ?? (() => undefined))
               }
-              onFilesAccepted={batchEnabled ? addIncoming : addFiles}
+              onFilesAccepted={batchEnabled ? addIncoming : isMulti ? addFiles : addIncoming}
               onFilesRejected={rejectFiles}
-              multiple={isMulti || batchEnabled}
+              multiple={isMulti || batchEnabled || Boolean(onFilesAccepted)}
               batchEnabled={batchEnabled}
               accept={accept}
               placeholderText={dropzoneText}
@@ -1465,13 +1469,22 @@ export default function ToolShell({
                 </FilePickerButton>
               ) : (
                 <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-                  {batchEnabled && file && (
+                  {(batchEnabled || Boolean(onFilesAccepted)) && file && (
                     <FilePickerButton
                       accept={replaceAccept}
                       multiple
                       ariaLabel="Add more files"
                       className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-card-border bg-surface-2 px-3 text-[13px] font-semibold text-foreground hover:border-input-border/60 hover:bg-surface-2/80 transition-colors"
-                      onFilesSelected={escalateToBatch}
+                      onFilesSelected={
+                        batchEnabled
+                          ? escalateToBatch
+                          : (next) => {
+                              const valid = validateIncoming(next)
+                              if (valid.length > 0 && onFilesAccepted) {
+                                onFilesAccepted([file, ...valid])
+                              }
+                            }
+                      }
                     >
                       <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                       <span className="hidden sm:inline">Add more files</span>

@@ -650,6 +650,7 @@ API_ROUTE_LANES: dict[str, ApiLane] = {
     "/nup": LANE_LIGHT,
     "/watermark": LANE_LIGHT,
     "/add-page-numbers": LANE_LIGHT,
+    "/add-page-numbers/batch-bates": LANE_LIGHT,
     "/sign": LANE_LIGHT,
     "/extract-text": LANE_LIGHT,
     "/images-to-pdf": LANE_LIGHT,

@@ -10,6 +10,7 @@ from app import notices, rate_limit
 from app.errors import DomainError, InvalidRequest
 from app.http_io import file_response
 from app.limits import (
+    MAX_BATCH_FILES,
     TARGET_KB_MAX,
     TARGET_KB_MIN,
     WEB_CONTENT_MAX_LINE_CHARS,
@@ -31,6 +32,7 @@ from app.tasks import (
     apply_metadata_task,
     apply_pdf_edits_task,
     apply_redaction_task,
+    batch_bates_task,
     compare_text_task,
     compare_visual_task,
     compress_pdf_task,
@@ -1404,6 +1406,12 @@ def add_page_numbers(
     skip_first: int = Form(0),
     start_number: int = Form(1),
     format_template: str = Form("Page {n} of {total}"),
+    slots: str | None = Form(None),
+    bates_prefix: str = Form(""),
+    bates_suffix: str = Form(""),
+    bates_digits: int = Form(6),
+    date_format: str = Form("%Y-%m-%d"),
+    file_n: int = Form(1),
     font_name: str = Form("Helvetica"),
     font_size: int = Form(10),
     color: str = Form("gray"),
@@ -1421,6 +1429,12 @@ def add_page_numbers(
         color=color,
         margin=margin,
         page_mode=page_mode,
+        slots=slots,
+        bates_prefix=bates_prefix,
+        bates_suffix=bates_suffix,
+        bates_digits=bates_digits,
+        date_format=date_format,
+        file_start_number=file_n,
     )
 
     relative_path = save_upload_file(file, ".pdf")
@@ -1437,6 +1451,87 @@ def add_page_numbers(
         color=color_key,
         margin=margin,
         original_filename=file.filename,
+        page_mode=page_mode,
+        slots=slots,
+        bates_prefix=bates_prefix,
+        bates_suffix=bates_suffix,
+        bates_digits=bates_digits,
+        date_format=date_format,
+        file_n=file_n,
+    )
+    return file_response(artifact, headers=_artifact_sig_headers(artifact))
+
+
+@router.post("/add-page-numbers/batch-bates")
+def add_page_numbers_batch_bates(
+    files: list[UploadFile] = File(...),
+    position: str = Form("bottom-center"),
+    pages: str = Form("all"),
+    skip_first: int = Form(0),
+    start_number: int = Form(1),
+    file_start_number: int = Form(1),
+    format_template: str = Form("Page {n} of {total}"),
+    slots: str | None = Form(None),
+    bates_prefix: str = Form(""),
+    bates_suffix: str = Form(""),
+    bates_digits: int = Form(6),
+    date_format: str = Form("%Y-%m-%d"),
+    font_name: str = Form("Helvetica"),
+    font_size: int = Form(10),
+    color: str = Form("gray"),
+    margin: float = Form(36.0),
+    page_mode: str = Form("single"),
+):
+    if not files:
+        raise InvalidRequest("At least 1 PDF file is required.")
+    if len(files) > MAX_BATCH_FILES:
+        raise InvalidRequest(f"At most {MAX_BATCH_FILES} PDF files can be stamped per batch.")
+
+    color_key, template = validate_page_number_options(
+        position=position,
+        skip_first=skip_first,
+        start_number=start_number,
+        format_template=format_template,
+        font_name=font_name,
+        font_size=font_size,
+        color=color,
+        margin=margin,
+        page_mode=page_mode,
+        slots=slots,
+        bates_prefix=bates_prefix,
+        bates_suffix=bates_suffix,
+        bates_digits=bates_digits,
+        date_format=date_format,
+        file_start_number=file_start_number,
+    )
+
+    for file in files:
+        validate_file_size(file)
+    validate_total_size(files)
+    for file in files:
+        validate_pdf_upload(file, detail=f"File {file.filename} is not a valid PDF document.")
+
+    saved_paths = save_multi_upload(files, ".pdf")
+    source_filenames = [file.filename for file in files]
+
+    artifact = batch_bates_task(
+        saved_paths,
+        original_filenames=source_filenames,
+        position=position,
+        pages=pages,
+        skip_first=skip_first,
+        start_number=start_number,
+        file_start_number=file_start_number,
+        format_template=template,
+        slots=slots,
+        bates_prefix=bates_prefix,
+        bates_suffix=bates_suffix,
+        bates_digits=bates_digits,
+        date_format=date_format,
+        font_name=font_name,
+        font_size=font_size,
+        color=color_key,
+        margin=margin,
         page_mode=page_mode,
     )
     return file_response(artifact, headers=_artifact_sig_headers(artifact))

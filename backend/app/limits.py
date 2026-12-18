@@ -33,6 +33,9 @@ WEB_CONTENT_MAX_LINE_CHARS = 100_000
 # the cap and the sentence share one definition.
 MAX_PII_MATCHES = 500
 
+# Multi-file batch cap (mirrored in frontend/src/lib/limits.ts).
+MAX_BATCH_FILES = 20
+
 # Embedded image extraction stops after this many deduplicated images per job; the API notice
 # and worker share this constant so the cap and message cannot drift.
 MAX_EXTRACTED_IMAGES = 200

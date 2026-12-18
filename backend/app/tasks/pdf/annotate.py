@@ -14,7 +14,10 @@ import math
 import os
 import re
 import uuid
+import zipfile
 from collections import OrderedDict
+from datetime import datetime
+from typing import Any
 
 from pypdf import PdfReader, PdfWriter, Transformation
 
@@ -26,9 +29,12 @@ from app.tasks.common import (
     cleanup_paths,
     output_filename as output_name,
     resolve_path,
+    resolve_paths,
 )
 from app.tasks.image_decode import decode_bounded_rgba_png
 from app.tasks.pdf.annotate_spec import (
+    DEFAULT_BATES_DIGITS as DEFAULT_BATES_DIGITS,
+    DEFAULT_DATE_FORMAT as DEFAULT_DATE_FORMAT,
     PAGE_NUMBER_COLORS as PAGE_NUMBER_COLORS,
     PAGE_NUMBER_FONTS as PAGE_NUMBER_FONTS,
     PAGE_NUMBER_MODES as PAGE_NUMBER_MODES,
@@ -36,6 +42,8 @@ from app.tasks.pdf.annotate_spec import (
     WATERMARK_COLORS as WATERMARK_COLORS,
     WATERMARK_LAYERS as WATERMARK_LAYERS,
     WATERMARK_POSITIONS as WATERMARK_POSITIONS,
+    normalize_date_format as normalize_date_format,
+    resolve_page_number_slots as resolve_page_number_slots,
     resolve_watermark_color as resolve_watermark_color,
     validate_page_number_options as validate_page_number_options,
     validate_watermark_text_options as validate_watermark_text_options,
@@ -215,9 +223,53 @@ def resolve_page_number_position(
     return position
 
 
-def _format_page_number(template: str, current_page: int, total_pages: int) -> str:
-    """Substitute ``{n}`` and ``{total}`` without interpreting other braces."""
-    return template.replace("{n}", str(current_page)).replace("{total}", str(total_pages))
+_TOKEN_RE = re.compile(r"\{(?:n(?::0(?:10|[1-9])d)?|total|bates|date|filename|file_n)\}")
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
+
+
+def _sanitize_filename_stem(original_filename: str | None) -> str:
+    """Return a clean filename stem without path components, extension, or control chars."""
+    raw = (original_filename or "").replace("\\", "/").strip()
+    base = os.path.basename(raw)
+    stem, _ = os.path.splitext(base)
+    cleaned = _CONTROL_CHARS_RE.sub("", stem).strip()
+    return cleaned or "document"
+
+
+def _format_page_number(
+    template: str,
+    current_page: int,
+    total_pages: int,
+    *,
+    bates_prefix: str = "",
+    bates_suffix: str = "",
+    bates_digits: int = DEFAULT_BATES_DIGITS,
+    date_str: str = "",
+    filename: str = "document",
+    file_n: int = 1,
+) -> str:
+    """Substitute supported pagination/Bates tokens in one pass without str.format()."""
+    bates_value = f"{bates_prefix}{current_page:0{bates_digits}d}{bates_suffix}"
+
+    def _replace(match: re.Match[str]) -> str:
+        token = match.group(0)
+        if token == "{n}":
+            return str(current_page)
+        if token == "{total}":
+            return str(total_pages)
+        if token == "{bates}":
+            return bates_value
+        if token == "{date}":
+            return date_str
+        if token == "{filename}":
+            return filename
+        if token == "{file_n}":
+            return str(file_n)
+        # {n:0Nd} where N is 1..10
+        width = int(token[4:-2])
+        return f"{current_page:0{width}d}"
+
+    return _TOKEN_RE.sub(_replace, template)
 
 
 def _draw_page_number(
@@ -233,13 +285,29 @@ def _draw_page_number(
     font_size: int = 10,
     color: str = "gray",
     margin: float = 36.0,
+    bates_prefix: str = "",
+    bates_suffix: str = "",
+    bates_digits: int = DEFAULT_BATES_DIGITS,
+    date_str: str = "",
+    filename: str = "document",
+    file_n: int = 1,
 ):
     from reportlab.lib.colors import HexColor
 
     c.setFont(font_name, font_size)
     c.setFillColor(HexColor(PAGE_NUMBER_COLORS.get((color or "gray").lower(), "#808080")))
 
-    text = _format_page_number(format_template, current_page, total_pages)
+    text = _format_page_number(
+        format_template,
+        current_page,
+        total_pages,
+        bates_prefix=bates_prefix,
+        bates_suffix=bates_suffix,
+        bates_digits=bates_digits,
+        date_str=date_str,
+        filename=filename,
+        file_n=file_n,
+    )
     m = float(margin)
     x = width / 2.0
     y = m
@@ -932,6 +1000,89 @@ def sign_pdf_task(
             cleanup_paths(output_path)
 
 
+def _stamp_pdf_reader_slots(
+    reader: PdfReader,
+    *,
+    target_indices: list[int],
+    start_number: int,
+    effective_total: int,
+    active_slots: dict[str, str],
+    font_name: str,
+    font_size: int,
+    color_key: str,
+    margin: float,
+    page_mode: str,
+    bates_prefix: str,
+    bates_suffix: str,
+    bates_digits: int,
+    date_str: str,
+    filename_stem: str,
+    file_n: int,
+) -> PdfWriter:
+    """Stamp all active header/footer/Bates slots onto a single in-memory canvas and merge."""
+    from reportlab.pdfgen import canvas
+
+    writer = PdfWriter()
+    number_by_index = {
+        page_idx: start_number + seq_idx for seq_idx, page_idx in enumerate(target_indices)
+    }
+
+    # Batched in-memory overlay (#21): one reportlab Canvas over a BytesIO,
+    # one overlay page per input page, each sized to that page's DISPLAY
+    # size so rotated/cropped pages get their stamps at the displayed
+    # position (#73); the merge below applies the rotation/crop transform.
+    overlay_buf = io.BytesIO()
+    c = canvas.Canvas(overlay_buf)
+    for idx, page in enumerate(reader.pages):
+        _, _, _, disp_w, disp_h = _page_display_geometry(page)
+        c.setPageSize((disp_w, disp_h))
+        if idx in number_by_index:
+            current_num = number_by_index[idx]
+            for slot_pos, slot_template in active_slots.items():
+                effective_position = resolve_page_number_position(slot_pos, idx + 1, page_mode)
+                _draw_page_number(
+                    c,
+                    disp_w,
+                    disp_h,
+                    current_num,
+                    effective_total,
+                    effective_position,
+                    format_template=slot_template,
+                    font_name=font_name,
+                    font_size=font_size,
+                    color=color_key,
+                    margin=margin,
+                    bates_prefix=bates_prefix,
+                    bates_suffix=bates_suffix,
+                    bates_digits=bates_digits,
+                    date_str=date_str,
+                    filename=filename_stem,
+                    file_n=file_n,
+                )
+        c.showPage()
+    c.save()
+    overlay_buf.seek(0)
+
+    num_reader = PdfReader(overlay_buf)
+    for idx, page in enumerate(reader.pages):
+        out_page = writer.add_page(page)
+        if idx not in number_by_index:
+            continue
+        rotation_deg, x0, y0, disp_w, disp_h = _page_display_geometry(out_page)
+        overlay_page = num_reader.pages[idx]
+        _merge_display_overlay(
+            out_page,
+            overlay_page,
+            rotation_deg,
+            x0,
+            y0,
+            disp_w,
+            disp_h,
+            translate_unrotated_origin=True,
+        )
+    return writer
+
+
 def add_page_numbers_task(
     file_path: str,
     position: str = "bottom-center",
@@ -945,8 +1096,15 @@ def add_page_numbers_task(
     margin: float = 36.0,
     original_filename: str | None = None,
     page_mode: str = "single",
+    *,
+    slots: dict[str, Any] | str | None = None,
+    bates_prefix: str = "",
+    bates_suffix: str = "",
+    bates_digits: int = DEFAULT_BATES_DIGITS,
+    date_format: str = DEFAULT_DATE_FORMAT,
+    file_n: int = 1,
 ) -> FileArtifact:
-    """Stamp configurable page numbers onto selected PDF pages and return a FileArtifact."""
+    """Stamp configurable headers, footers, page numbers, or Bates stamps onto a PDF."""
     logger.info(
         f"Starting page numbering task for {file_path}. Position: {position}, mode: {page_mode}"
     )
@@ -961,7 +1119,17 @@ def add_page_numbers_task(
         color=color,
         margin=margin,
         page_mode=page_mode,
+        slots=slots,
+        bates_prefix=bates_prefix,
+        bates_suffix=bates_suffix,
+        bates_digits=bates_digits,
+        date_format=date_format,
+        file_start_number=file_n,
     )
+    active_slots = resolve_page_number_slots(slots, position, template)
+    strftime_pattern = normalize_date_format(date_format)
+    date_str = datetime.now().strftime(strftime_pattern)
+    filename_stem = _sanitize_filename_stem(original_filename)
 
     file_path = resolve_path(file_path)
 
@@ -981,7 +1149,6 @@ def add_page_numbers_task(
         total_pages = len(reader.pages)
         validate_source_pages(total_pages)
         signatures_invalidated = has_digital_signature_reader(reader, file_path)
-        writer = PdfWriter()
         raw_indices = _parse_watermark_pages(pages, total_pages)
         target_indices = sorted({i for i in raw_indices if i >= skip_first})
         if not target_indices:
@@ -990,58 +1157,25 @@ def add_page_numbers_task(
                 f"{total_pages}-page document). Reduce skip_first or adjust the page range."
             )
 
-        number_by_index = {
-            page_idx: start_number + seq_idx for seq_idx, page_idx in enumerate(target_indices)
-        }
         numbered_total = start_number + len(target_indices) - 1
-
-        # Batched in-memory overlay (#21): one reportlab Canvas over a BytesIO,
-        # one overlay page per input page, each sized to that page's DISPLAY
-        # size so rotated/cropped pages get their number at the displayed
-        # position (#73); the merge below applies the rotation/crop transform.
-        from reportlab.pdfgen import canvas
-
-        overlay_buf = io.BytesIO()
-        c = canvas.Canvas(overlay_buf)
-        for idx, page in enumerate(reader.pages):
-            _, _, _, disp_w, disp_h = _page_display_geometry(page)
-            c.setPageSize((disp_w, disp_h))
-            if idx in number_by_index:
-                effective_position = resolve_page_number_position(position, idx + 1, page_mode)
-                _draw_page_number(
-                    c,
-                    disp_w,
-                    disp_h,
-                    number_by_index[idx],
-                    numbered_total,
-                    effective_position,
-                    format_template=template,
-                    font_name=font_name,
-                    font_size=font_size,
-                    color=color_key,
-                    margin=margin,
-                )
-            c.showPage()
-        c.save()
-        overlay_buf.seek(0)
-
-        num_reader = PdfReader(overlay_buf)
-        for idx, page in enumerate(reader.pages):
-            out_page = writer.add_page(page)
-            if idx not in number_by_index:
-                continue
-            rotation_deg, x0, y0, disp_w, disp_h = _page_display_geometry(out_page)
-            overlay_page = num_reader.pages[idx]
-            _merge_display_overlay(
-                out_page,
-                overlay_page,
-                rotation_deg,
-                x0,
-                y0,
-                disp_w,
-                disp_h,
-                translate_unrotated_origin=True,
-            )
+        writer = _stamp_pdf_reader_slots(
+            reader,
+            target_indices=target_indices,
+            start_number=start_number,
+            effective_total=numbered_total,
+            active_slots=active_slots,
+            font_name=font_name,
+            font_size=font_size,
+            color_key=color_key,
+            margin=margin,
+            page_mode=page_mode,
+            bates_prefix=bates_prefix,
+            bates_suffix=bates_suffix,
+            bates_digits=bates_digits,
+            date_str=date_str,
+            filename_stem=filename_stem,
+            file_n=file_n,
+        )
 
         with open(output_path, "wb") as f:
             writer.write(f)
@@ -1063,3 +1197,158 @@ def add_page_numbers_task(
         cleanup_paths(file_path)
         if not keep_output:
             cleanup_paths(output_path)
+
+
+def _dedupe_zip_entry(name: str, used: set[str]) -> str:
+    """Ensure every ZIP entry has a unique filename by appending (2), (3), ... on collisions."""
+    if name not in used:
+        used.add(name)
+        return name
+    stem, ext = os.path.splitext(name)
+    counter = 2
+    while f"{stem} ({counter}){ext}" in used:
+        counter += 1
+    unique = f"{stem} ({counter}){ext}"
+    used.add(unique)
+    return unique
+
+
+def batch_bates_task(
+    file_paths: list[str],
+    *,
+    original_filenames: list[str | None] | None = None,
+    position: str = "bottom-center",
+    pages: str = "all",
+    skip_first: int = 0,
+    start_number: int = 1,
+    file_start_number: int = 1,
+    format_template: str = "Page {n} of {total}",
+    slots: dict[str, Any] | str | None = None,
+    bates_prefix: str = "",
+    bates_suffix: str = "",
+    bates_digits: int = DEFAULT_BATES_DIGITS,
+    date_format: str = DEFAULT_DATE_FORMAT,
+    font_name: str = "Helvetica",
+    font_size: int = 10,
+    color: str = "gray",
+    margin: float = 36.0,
+    page_mode: str = "single",
+) -> FileArtifact:
+    """Stamp an ordered list of PDFs with continuous page/Bates and file counters into a ZIP."""
+    if not file_paths:
+        raise InvalidRequest("At least 1 PDF file is required.")
+
+    color_key, template = validate_page_number_options(
+        position=position,
+        skip_first=skip_first,
+        start_number=start_number,
+        format_template=format_template,
+        font_name=font_name,
+        font_size=font_size,
+        color=color,
+        margin=margin,
+        page_mode=page_mode,
+        slots=slots,
+        bates_prefix=bates_prefix,
+        bates_suffix=bates_suffix,
+        bates_digits=bates_digits,
+        date_format=date_format,
+        file_start_number=file_start_number,
+    )
+    active_slots = resolve_page_number_slots(slots, position, template)
+    strftime_pattern = normalize_date_format(date_format)
+    date_str = datetime.now().strftime(strftime_pattern)
+
+    resolved_paths = resolve_paths(file_paths)
+    names: list[str | None] = (
+        list(original_filenames)
+        if original_filenames is not None
+        else [os.path.basename(p) for p in resolved_paths]
+    )
+    while len(names) < len(resolved_paths):
+        names.append(None)
+
+    output_dir = os.path.dirname(resolved_paths[0])
+    zip_path = os.path.join(output_dir, f"bates_{uuid.uuid4()}.zip")
+    keep_output = False
+
+    try:
+        prepared: list[tuple[str, str | None, PdfReader, list[int]]] = []
+        any_signatures_invalidated = False
+        grand_total_numbered = 0
+
+        for path, orig_name in zip(resolved_paths, names):
+            if not os.path.exists(path):
+                raise FileNotFoundError(f"Input file not found: {path}")
+            require_pypdf_unlocked(
+                path,
+                f"Unlock '{orig_name or os.path.basename(path)}' before adding page numbers.",
+            )
+            reader = PdfReader(path)
+            total_pages = len(reader.pages)
+            validate_source_pages(total_pages)
+            if has_digital_signature_reader(reader, path):
+                any_signatures_invalidated = True
+            raw_indices = _parse_watermark_pages(pages, total_pages)
+            target_indices = sorted({i for i in raw_indices if i >= skip_first})
+            if not target_indices:
+                raise InvalidRequest(
+                    f"All selected pages were skipped in '{orig_name or os.path.basename(path)}' "
+                    f"(skip_first={skip_first} on a {total_pages}-page document)."
+                )
+            grand_total_numbered += len(target_indices)
+            prepared.append((path, orig_name, reader, target_indices))
+
+        grand_end_number = start_number + grand_total_numbered - 1
+        running_page_num = start_number
+        running_file_num = file_start_number
+        used_entry_names: set[str] = set()
+
+        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for _path, orig_name, reader, target_indices in prepared:
+                filename_stem = _sanitize_filename_stem(orig_name)
+                writer = _stamp_pdf_reader_slots(
+                    reader,
+                    target_indices=target_indices,
+                    start_number=running_page_num,
+                    effective_total=grand_end_number,
+                    active_slots=active_slots,
+                    font_name=font_name,
+                    font_size=font_size,
+                    color_key=color_key,
+                    margin=margin,
+                    page_mode=page_mode,
+                    bates_prefix=bates_prefix,
+                    bates_suffix=bates_suffix,
+                    bates_digits=bates_digits,
+                    date_str=date_str,
+                    filename_stem=filename_stem,
+                    file_n=running_file_num,
+                )
+                pdf_buf = io.BytesIO()
+                writer.write(pdf_buf)
+                entry_name = _dedupe_zip_entry(
+                    output_name("numbered", orig_name, extension=".pdf"),
+                    used_entry_names,
+                )
+                zf.writestr(entry_name, pdf_buf.getvalue())
+                running_page_num += len(target_indices)
+                running_file_num += 1
+
+        download_name = output_name("bates", names[0], extension=".zip")
+        keep_output = True
+        return FileArtifact(
+            path=zip_path,
+            download_name=download_name,
+            cleanup_paths=(zip_path,),
+            metadata={"signatures_invalidated": any_signatures_invalidated},
+        )
+    except DomainError:
+        raise
+    except Exception as e:
+        logger.error(f"Batch Bates task failed: {e}")
+        raise e
+    finally:
+        cleanup_paths(*resolved_paths)
+        if not keep_output:
+            cleanup_paths(zip_path)

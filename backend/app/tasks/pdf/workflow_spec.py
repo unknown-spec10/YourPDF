@@ -15,6 +15,7 @@ from app.errors import InvalidRequest
 from app.limits import TARGET_KB_MAX, TARGET_KB_MIN
 from app.pdf_security import permissions_flag_restricts, validate_permissions_flag
 from app.tasks.pdf.annotate_spec import (
+    parse_and_validate_slots,
     resolve_watermark_color,
     validate_page_number_options,
     validate_watermark_text_options,
@@ -476,6 +477,11 @@ def _normalize_step(step: Any, index: int) -> dict:
                 "skip_first",
                 "start_number",
                 "format_template",
+                "slots",
+                "bates_prefix",
+                "bates_suffix",
+                "bates_digits",
+                "date_format",
                 "font_name",
                 "font_size",
                 "color",
@@ -513,6 +519,36 @@ def _normalize_step(step: Any, index: int) -> dict:
             _fail("page_numbers.format_template must be a string.")
         else:
             format_template = raw_template
+        raw_slots = options.get("slots")
+        if raw_slots is not None and not isinstance(raw_slots, dict):
+            _fail("page_numbers.slots must be an object mapping positions to templates.")
+        raw_bates_prefix = options.get("bates_prefix")
+        if raw_bates_prefix is None:
+            bates_prefix = ""
+        elif not isinstance(raw_bates_prefix, str):
+            _fail("page_numbers.bates_prefix must be a string.")
+        else:
+            bates_prefix = raw_bates_prefix
+        raw_bates_suffix = options.get("bates_suffix")
+        if raw_bates_suffix is None:
+            bates_suffix = ""
+        elif not isinstance(raw_bates_suffix, str):
+            _fail("page_numbers.bates_suffix must be a string.")
+        else:
+            bates_suffix = raw_bates_suffix
+        bates_digits = _number(
+            options.get("bates_digits", 6),
+            "page_numbers.bates_digits",
+            minimum=1,
+            maximum=10,
+            integer=True,
+        )
+        date_format = _string(
+            options.get("date_format"),
+            "page_numbers.date_format",
+            maximum=30,
+            default="%Y-%m-%d",
+        )
         font_name = _string(
             options.get("font_name"),
             "page_numbers.font_name",
@@ -550,21 +586,33 @@ def _normalize_step(step: Any, index: int) -> dict:
             color=color,
             margin=margin,
             page_mode=page_mode,
+            slots=raw_slots,
+            bates_prefix=bates_prefix,
+            bates_suffix=bates_suffix,
+            bates_digits=bates_digits,
+            date_format=date_format,
         )
+        normalized_options: dict[str, Any] = {
+            "position": position,
+            "pages": pages,
+            "skip_first": skip_first,
+            "start_number": start_number,
+            "format_template": template,
+            "bates_prefix": bates_prefix,
+            "bates_suffix": bates_suffix,
+            "bates_digits": bates_digits,
+            "date_format": date_format,
+            "font_name": font_name,
+            "font_size": font_size,
+            "color": color_key,
+            "margin": margin,
+            "page_mode": page_mode,
+        }
+        if raw_slots is not None:
+            normalized_options["slots"] = parse_and_validate_slots(raw_slots)
         return {
             "tool": tool,
-            "options": {
-                "position": position,
-                "pages": pages,
-                "skip_first": skip_first,
-                "start_number": start_number,
-                "format_template": template,
-                "font_name": font_name,
-                "font_size": font_size,
-                "color": color_key,
-                "margin": margin,
-                "page_mode": page_mode,
-            },
+            "options": normalized_options,
         }
 
     if tool == "ocr":

@@ -110,4 +110,26 @@ export const PAGE_NUMBER_MARGIN_MAX = 144
 export const PAGE_NUMBER_START_MIN = 1
 export const PAGE_NUMBER_START_MAX = 1_000_000
 export const PAGE_NUMBER_SKIP_FIRST_MAX = 1_000_000
+export const PAGE_NUMBER_SLOT_ORDER: readonly PageNumberPosition[] = [
+  'top-left',
+  'top-center',
+  'top-right',
+  'bottom-left',
+  'bottom-center',
+  'bottom-right',
+]
+
 export const PAGE_NUMBER_FORMAT_MAX_LENGTH = 80
+export const PAGE_NUMBER_SLOT_TEMPLATE_MAX_LENGTH = 120
+export const PAGE_NUMBER_BATES_AFFIX_MAX_LENGTH = 40
+export const PAGE_NUMBER_BATES_DIGITS_MIN = 1
+export const PAGE_NUMBER_BATES_DIGITS_MAX = 10
+export const PAGE_NUMBER_BATES_DIGITS_DEFAULT = 6
+export const PAGE_NUMBER_DATE_FORMAT_OPTIONS = [
+  { value: 'YYYY-MM-DD', label: 'YYYY-MM-DD' },
+  { value: 'MM/DD/YYYY', label: 'MM/DD/YYYY' },
+  { value: 'DD/MM/YYYY', label: 'DD/MM/YYYY' },
+  { value: 'MMM DD, YYYY', label: 'MMM DD, YYYY' },
+  { value: 'MMMM DD, YYYY', label: 'MMMM DD, YYYY' },
+] as const
+export const PAGE_NUMBER_DATE_FORMAT_DEFAULT = 'YYYY-MM-DD'

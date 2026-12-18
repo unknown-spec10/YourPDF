@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, Hash, ZoomIn } from 'lucide-react'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
@@ -10,23 +10,31 @@ import ToolShell from '@/components/tool/ToolShell'
 import FormField from '@/components/tool/FormField'
 import SegmentedControl from '@/components/tool/SegmentedControl'
 import { useFileJob } from '@/hooks/useFileJob'
+import { BatchItemError, type BatchFormContext } from '@/hooks/useBatchJob'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { outputFileName } from '@/lib/filenames'
 import { formatPages, pluralize } from '@/lib/format'
-import { buildSingleFileFormData, submitJob } from '@/lib/api'
+import { buildSingleFileFormData, pdfPageCount, submitJob } from '@/lib/api'
 import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
 import {
+  PAGE_NUMBER_BATES_AFFIX_MAX_LENGTH,
+  PAGE_NUMBER_BATES_DIGITS_DEFAULT,
+  PAGE_NUMBER_BATES_DIGITS_MAX,
+  PAGE_NUMBER_BATES_DIGITS_MIN,
   PAGE_NUMBER_COLOR_OPTIONS,
+  PAGE_NUMBER_DATE_FORMAT_DEFAULT,
+  PAGE_NUMBER_DATE_FORMAT_OPTIONS,
   PAGE_NUMBER_FONT_OPTIONS,
   PAGE_NUMBER_FONT_SIZE_MAX,
   PAGE_NUMBER_FONT_SIZE_MIN,
   PAGE_NUMBER_FORMAT_MAX_LENGTH,
-  PAGE_NUMBER_FORMAT_PRESETS,
   PAGE_NUMBER_MARGIN_MAX,
   PAGE_NUMBER_MARGIN_MIN,
   PAGE_NUMBER_MODE_OPTIONS,
   PAGE_NUMBER_POSITION_LABELS,
   PAGE_NUMBER_POSITION_OPTIONS,
+  PAGE_NUMBER_SLOT_ORDER,
+  PAGE_NUMBER_SLOT_TEMPLATE_MAX_LENGTH,
   PAGE_NUMBER_START_MAX,
   PAGE_NUMBER_START_MIN,
   type PageNumberMode,
@@ -36,60 +44,67 @@ import { parsePageSpec } from '@/lib/pageRanges'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import { PREVIEW_ZOOM_OVERLAY_CLASS } from '@/components/tool/PreviewTriggerButton'
 
-type AddPageNumbersArgs = {
-  file: File
+type SlotMap = Record<PageNumberPosition, string>
+
+type PageNumberOptions = {
   position: PageNumberPosition
+  slots: Partial<SlotMap>
+  format_template: string
+  bates_prefix: string
+  bates_suffix: string
+  bates_digits: number
+  date_format: string
   page_mode: PageNumberMode
   pages: string
   skip_first: number
-  start_number: number
-  format_template: string
   font_name: string
   font_size: number
   color: string
   margin: number
 }
 
-const addPageNumbersSubmitter = ({
-  file,
-  position,
-  page_mode,
-  pages,
-  skip_first,
-  start_number,
-  format_template,
-  font_name,
-  font_size,
-  color,
-  margin,
-}: AddPageNumbersArgs) =>
-  submitJob(
-    '/api/v1/add-page-numbers',
-    buildSingleFileFormData(file, {
-      position,
-      page_mode,
-      pages,
-      skip_first,
-      start_number,
-      format_template,
-      font_name,
-      font_size,
-      color,
-      margin,
-    }),
-  )
+type AddPageNumbersArgs = PageNumberOptions & {
+  file: File
+  start_number: number
+  file_n: number
+}
 
-const POSITION_GRID_TOP = PAGE_NUMBER_POSITION_OPTIONS.filter((opt) =>
-  opt.value.startsWith('top-'),
-)
+const ZONE_ORDER = PAGE_NUMBER_SLOT_ORDER
+const DEFAULT_ZONE: PageNumberPosition = 'bottom-center'
+const DEFAULT_TEMPLATE = 'Page {n} of {total}'
+const MAX_SLOT_TEMPLATE_LEN = PAGE_NUMBER_SLOT_TEMPLATE_MAX_LENGTH
+const MAX_BATES_AFFIX_LEN = PAGE_NUMBER_BATES_AFFIX_MAX_LENGTH
+const MIN_BATES_DIGITS = PAGE_NUMBER_BATES_DIGITS_MIN
+const MAX_BATES_DIGITS = PAGE_NUMBER_BATES_DIGITS_MAX
+const DEFAULT_BATES_DIGITS = PAGE_NUMBER_BATES_DIGITS_DEFAULT
+const DEFAULT_DATE_FORMAT = PAGE_NUMBER_DATE_FORMAT_DEFAULT
 
+const EMPTY_SLOTS: SlotMap = {
+  'top-left': '',
+  'top-center': '',
+  'top-right': '',
+  'bottom-left': '',
+  'bottom-center': DEFAULT_TEMPLATE,
+  'bottom-right': '',
+}
+
+const POSITION_GRID_TOP = PAGE_NUMBER_POSITION_OPTIONS.filter((opt) => opt.value.startsWith('top-'))
 const POSITION_GRID_BOTTOM = PAGE_NUMBER_POSITION_OPTIONS.filter((opt) =>
   opt.value.startsWith('bottom-'),
 )
+const POSITION_LABELS = PAGE_NUMBER_POSITION_LABELS
+const PAGE_MODE_OPTIONS = PAGE_NUMBER_MODE_OPTIONS
+const FONT_OPTIONS = PAGE_NUMBER_FONT_OPTIONS
+const COLOR_OPTIONS = PAGE_NUMBER_COLOR_OPTIONS
+const DATE_FORMAT_OPTIONS = PAGE_NUMBER_DATE_FORMAT_OPTIONS
 
-const FORMAT_PRESETS = [
-  ...PAGE_NUMBER_FORMAT_PRESETS,
-  { label: 'Custom…', value: 'custom' },
+const TOKEN_CHIPS = [
+  { token: '{n}', title: 'Current page number' },
+  { token: '{total}', title: 'Total numbered pages' },
+  { token: '{bates}', title: 'Zero-padded Bates stamp with prefix & suffix', accent: true },
+  { token: '{filename}', title: 'Original PDF filename (without .pdf)' },
+  { token: '{date}', title: 'Current date' },
+  { token: '{file_n}', title: 'Batch file counter' },
 ] as const
 
 const MARGIN_PRESETS = [
@@ -99,12 +114,100 @@ const MARGIN_PRESETS = [
   { label: 'Wide', value: 72 },
 ] as const
 
+const MIN_MARGIN_PT = PAGE_NUMBER_MARGIN_MIN
+const MAX_MARGIN_PT = PAGE_NUMBER_MARGIN_MAX
+
 // Letter dimensions in points, used to keep preview typography and margins proportional.
 const LETTER_WIDTH_PT = 612
 const LETTER_HEIGHT_PT = 792
 
-function formatPageNumber(template: string, current: number, total: number): string {
-  return template.replaceAll('{n}', String(current)).replaceAll('{total}', String(total))
+const SHORT_MONTHS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+]
+const LONG_MONTHS = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+]
+
+function formatDateToken(dateFormat: string, now: Date = new Date()): string {
+  const y = now.getFullYear()
+  const m = String(now.getMonth() + 1).padStart(2, '0')
+  const d = String(now.getDate()).padStart(2, '0')
+  switch (dateFormat) {
+    case 'MM/DD/YYYY':
+      return `${m}/${d}/${y}`
+    case 'DD/MM/YYYY':
+      return `${d}/${m}/${y}`
+    case 'MMM DD, YYYY':
+      return `${SHORT_MONTHS[now.getMonth()]} ${d}, ${y}`
+    case 'MMMM DD, YYYY':
+      return `${LONG_MONTHS[now.getMonth()]} ${d}, ${y}`
+    case 'YYYY-MM-DD':
+    default:
+      return `${y}-${m}-${d}`
+  }
+}
+
+function filenameStem(name?: string | null): string {
+  if (!name) return 'document'
+  const base = name.split(/[/\\]/).pop() ?? name
+  const dot = base.lastIndexOf('.')
+  const stem = (dot > 0 ? base.slice(0, dot) : base)
+    .replace(/[\x00-\x1f\x7f]+/g, '')
+    .trim()
+  return stem || 'document'
+}
+
+const TOKEN_REGEX = /\{(?:n(?::0(?:10|[1-9])d)?|total|bates|date|filename|file_n)\}/g
+
+function formatStampTokens(
+  template: string,
+  params: {
+    current: number
+    total: number
+    batesPrefix: string
+    batesSuffix: string
+    batesDigits: number
+    dateStr: string
+    filename: string
+    fileN: number
+  },
+): string {
+  const batesValue = `${params.batesPrefix}${String(params.current).padStart(
+    params.batesDigits,
+    '0',
+  )}${params.batesSuffix}`
+  return template.replace(TOKEN_REGEX, (token) => {
+    if (token === '{n}') return String(params.current)
+    if (token === '{total}') return String(params.total)
+    if (token === '{bates}') return batesValue
+    if (token === '{date}') return params.dateStr
+    if (token === '{filename}') return params.filename
+    if (token === '{file_n}') return String(params.fileN)
+    const width = parseInt(token.slice(4, -2), 10)
+    return String(params.current).padStart(width, '0')
+  })
 }
 
 function resolvePageNumberPosition(
@@ -123,16 +226,67 @@ function resolvePageNumberPosition(
   return position
 }
 
+function countNumberedPages(spec: string, pageCount: number, skipFirst: number): number {
+  const trimmed = spec.trim()
+  if (!trimmed) return 0
+  const parsed = parsePageSpec(trimmed, pageCount, { allowOpenStart: true })
+  if (!parsed.valid) return 0
+  return new Set(parsed.pages.filter((page) => page > skipFirst)).size
+}
+
+function buildPageNumberFields(
+  options: PageNumberOptions,
+  startNumber: number,
+  fileN: number,
+  totalNumber?: number,
+): Record<string, string | number> {
+  return {
+    position: options.position,
+    slots: JSON.stringify(options.slots),
+    page_mode: options.page_mode,
+    pages: options.pages,
+    skip_first: options.skip_first,
+    start_number: startNumber,
+    format_template: options.format_template,
+    bates_prefix: options.bates_prefix,
+    bates_suffix: options.bates_suffix,
+    bates_digits: options.bates_digits,
+    date_format: options.date_format,
+    font_name: options.font_name,
+    font_size: options.font_size,
+    color: options.color,
+    margin: options.margin,
+    file_n: fileN,
+    ...(totalNumber !== undefined ? { total_number: totalNumber } : {}),
+  }
+}
+
+const addPageNumbersSubmitter = async (args: AddPageNumbersArgs): Promise<Response> =>
+  submitJob(
+    '/api/v1/add-page-numbers',
+    buildSingleFileFormData(
+      args.file,
+      buildPageNumberFields(args, args.start_number, args.file_n),
+    ),
+  )
+
 export default function AddPageNumbersPage() {
   const [file, setFile] = useState<File | null>(null)
+  const [batchModeActive, setBatchModeActive] = useState(false)
+  const [continuousBates, setContinuousBates] = useState(true)
   const [pageMode, setPageMode] = useState<PageNumberMode>('single')
-  const [position, setPosition] = useState<PageNumberPosition>('bottom-center')
+  const [activeZones, setActiveZones] = useState<PageNumberPosition[]>([DEFAULT_ZONE])
+  const [focusedZone, setFocusedZone] = useState<PageNumberPosition>(DEFAULT_ZONE)
+  const [slots, setSlots] = useState<SlotMap>({ ...EMPTY_SLOTS })
+  const [batesPrefix, setBatesPrefix] = useState('')
+  const [batesSuffix, setBatesSuffix] = useState('')
+  const [batesDigits, setBatesDigits] = useState(DEFAULT_BATES_DIGITS)
+  const [dateFormat, setDateFormat] = useState(DEFAULT_DATE_FORMAT)
   const [skipFirst, setSkipFirst] = useState(0)
   const [lastNonZeroSkip, setLastNonZeroSkip] = useState(1)
   const [pages, setPages] = useState('all')
   const [startNumber, setStartNumber] = useState(1)
-  const [formatPreset, setFormatPreset] = useState('Page {n} of {total}')
-  const [customTemplate, setCustomTemplate] = useState('Page {n} of {total}')
+  const [fileStartNumber, setFileStartNumber] = useState(1)
   const [margin, setMargin] = useState(36)
   const [marginInput, setMarginInput] = useState('36')
   const [fontName, setFontName] = useState('Helvetica')
@@ -141,6 +295,9 @@ export default function AddPageNumbersPage() {
   const [viewedPage, setViewedPage] = useState(1)
   const [formError, setFormError] = useState<string | null>(null)
   const [isZoomOpen, setIsZoomOpen] = useState(false)
+  const zoneInputRef = useRef<HTMLInputElement | null>(null)
+  const pageCountCacheRef = useRef<Map<File, Promise<number | null>>>(new Map())
+
   const fileUrl = useObjectUrl(file)
   // Page count is advisory: the server validates the real selection.
   const { pageCount: numPages, isEncrypted } = usePdfPageCount(fileUrl, file)
@@ -149,25 +306,41 @@ export default function AddPageNumbersPage() {
     setViewedPage(1)
   }, [file])
 
-  const effectiveTemplate = formatPreset === 'custom' ? customTemplate : formatPreset
-  const templateTrimmed = effectiveTemplate.trim()
-  const templateError =
-    templateTrimmed.length === 0
-      ? 'Format template cannot be empty.'
-      : effectiveTemplate.length > PAGE_NUMBER_FORMAT_MAX_LENGTH
-        ? `Format template must be ${PAGE_NUMBER_FORMAT_MAX_LENGTH} characters or fewer.`
-        : null
+  const populatedSlots = useMemo(() => {
+    const map: Partial<SlotMap> = {}
+    for (const zone of ZONE_ORDER) {
+      if (activeZones.includes(zone) && slots[zone].trim().length > 0) {
+        map[zone] = slots[zone]
+      }
+    }
+    return map
+  }, [activeZones, slots])
+
+  const populatedZoneKeys = useMemo(
+    () => ZONE_ORDER.filter((zone) => Boolean(populatedSlots[zone])),
+    [populatedSlots],
+  )
+
+  const slotError = useMemo(() => {
+    if (populatedZoneKeys.length === 0) {
+      return 'At least one active header or footer zone must contain text.'
+    }
+    for (const zone of activeZones) {
+      if (slots[zone].length > MAX_SLOT_TEMPLATE_LEN) {
+        return `${POSITION_LABELS[zone]} template must be ${MAX_SLOT_TEMPLATE_LEN} characters or fewer.`
+      }
+    }
+    return null
+  }, [activeZones, populatedZoneKeys.length, slots])
 
   const marginTrimmed = marginInput.trim()
   const parsedMargin = marginTrimmed === '' ? Number.NaN : Number(marginTrimmed)
   const marginError =
-    !Number.isFinite(parsedMargin) ||
-    parsedMargin < PAGE_NUMBER_MARGIN_MIN ||
-    parsedMargin > PAGE_NUMBER_MARGIN_MAX
-      ? `Margin must be between ${PAGE_NUMBER_MARGIN_MIN} and ${PAGE_NUMBER_MARGIN_MAX} pt.`
+    !Number.isFinite(parsedMargin) || parsedMargin < MIN_MARGIN_PT || parsedMargin > MAX_MARGIN_PT
+      ? `Margin must be between ${MIN_MARGIN_PT} and ${MAX_MARGIN_PT} pt.`
       : null
   const previewMargin = marginError
-    ? Math.min(PAGE_NUMBER_MARGIN_MAX, Math.max(PAGE_NUMBER_MARGIN_MIN, margin))
+    ? Math.min(MAX_MARGIN_PT, Math.max(MIN_MARGIN_PT, margin))
     : parsedMargin
 
   const pagesTrimmed = pages.trim()
@@ -193,7 +366,21 @@ export default function AddPageNumbersPage() {
         ? Math.max(1, numPages - skipFirst)
         : 1
 
-  const safeStartNumber = Number.isFinite(startNumber) && startNumber >= 1 ? Math.floor(startNumber) : 1
+  const safeStartNumber =
+    Number.isFinite(startNumber) && startNumber >= PAGE_NUMBER_START_MIN
+      ? Math.min(PAGE_NUMBER_START_MAX, Math.floor(startNumber))
+      : PAGE_NUMBER_START_MIN
+  const safeFileStartNumber =
+    Number.isFinite(fileStartNumber) && fileStartNumber >= 1
+      ? Math.min(PAGE_NUMBER_START_MAX, Math.floor(fileStartNumber))
+      : PAGE_NUMBER_START_MIN
+  const safeBatesDigits = Math.min(
+    MAX_BATES_DIGITS,
+    Math.max(
+      MIN_BATES_DIGITS,
+      Number.isFinite(batesDigits) ? Math.floor(batesDigits) : DEFAULT_BATES_DIGITS,
+    ),
+  )
   const effectiveTotal = safeStartNumber + numberedCount - 1
 
   const numberedIndexByPage = useMemo(() => {
@@ -216,30 +403,186 @@ export default function AddPageNumbersPage() {
       : currentPreviewPage > skipFirst
 
   const currentStampedNumber = numberedIndexByPage.get(currentPreviewPage) ?? safeStartNumber
+  const previewDateStr = useMemo(() => formatDateToken(dateFormat), [dateFormat])
+  const previewFilenameStem = useMemo(() => filenameStem(file?.name), [file?.name])
+  const currentPreviewFileN = safeFileStartNumber
 
-  const formatPreviewText = formatPageNumber(
-    templateTrimmed ? effectiveTemplate : 'Page {n} of {total}',
-    safeStartNumber,
-    effectiveTotal,
-  )
-  const currentOverlayText = formatPageNumber(
-    templateTrimmed ? effectiveTemplate : 'Page {n} of {total}',
+  const batesLiveExample = `${batesPrefix}${String(safeStartNumber).padStart(
+    safeBatesDigits,
+    '0',
+  )}${batesSuffix}`
+
+  const renderedPreviewOverlays = useMemo(() => {
+    return populatedZoneKeys.map((zone) => {
+      const effectivePos = resolvePageNumberPosition(zone, currentPreviewPage, pageMode)
+      const text = formatStampTokens(populatedSlots[zone] ?? '', {
+        current: currentStampedNumber,
+        total: effectiveTotal,
+        batesPrefix,
+        batesSuffix,
+        batesDigits: safeBatesDigits,
+        dateStr: previewDateStr,
+        filename: previewFilenameStem,
+        fileN: currentPreviewFileN,
+      })
+      return { zone, effectivePos, text }
+    })
+  }, [
+    populatedZoneKeys,
+    populatedSlots,
+    currentPreviewPage,
+    pageMode,
     currentStampedNumber,
     effectiveTotal,
+    batesPrefix,
+    batesSuffix,
+    safeBatesDigits,
+    previewDateStr,
+    previewFilenameStem,
+    currentPreviewFileN,
+  ])
+
+  const effectiveFocusedPosition = resolvePageNumberPosition(
+    focusedZone,
+    currentPreviewPage,
+    pageMode,
   )
+  const mirroredFocusedPosition = resolvePageNumberPosition(focusedZone, 2, 'facing')
+  const isFocusedMirrored = mirroredFocusedPosition !== focusedZone
+  const anyMirroredOnCurrentPage =
+    pageMode === 'facing' &&
+    isCurrentPageEven &&
+    populatedZoneKeys.some(
+      (z) => resolvePageNumberPosition(z, currentPreviewPage, pageMode) !== z,
+    )
 
-  const effectivePreviewPosition = resolvePageNumberPosition(position, currentPreviewPage, pageMode)
-  const mirroredEvenPosition = resolvePageNumberPosition(position, 2, 'facing')
-  const isPositionMirrored = mirroredEvenPosition !== position
-  const isMirroredOnCurrentPage =
-    pageMode === 'facing' && isCurrentPageEven && effectivePreviewPosition !== position
-
-  const selectedFont =
-    PAGE_NUMBER_FONT_OPTIONS.find((f) => f.value === fontName) ?? PAGE_NUMBER_FONT_OPTIONS[0]
-  const selectedColor =
-    PAGE_NUMBER_COLOR_OPTIONS.find((c) => c.value === color) ?? PAGE_NUMBER_COLOR_OPTIONS[0]
+  const selectedFont = FONT_OPTIONS.find((f) => f.value === fontName) ?? FONT_OPTIONS[0]
+  const selectedColor = COLOR_OPTIONS.find((c) => c.value === color) ?? COLOR_OPTIONS[0]
 
   const job = useFileJob<AddPageNumbersArgs>(addPageNumbersSubmitter)
+
+  const getPageNumberOptions = (): PageNumberOptions => {
+    const primaryZone = populatedZoneKeys.includes(focusedZone)
+      ? focusedZone
+      : (populatedZoneKeys[0] ?? DEFAULT_ZONE)
+    const primaryTemplate = (populatedSlots[primaryZone] ?? DEFAULT_TEMPLATE).slice(
+      0,
+      PAGE_NUMBER_FORMAT_MAX_LENGTH,
+    )
+    return {
+      position: primaryZone,
+      slots: populatedSlots,
+      format_template: primaryTemplate,
+      bates_prefix: batesPrefix,
+      bates_suffix: batesSuffix,
+      bates_digits: safeBatesDigits,
+      date_format: dateFormat,
+      page_mode: pageMode,
+      pages: pagesTrimmed || 'all',
+      skip_first: skipFirst,
+      font_name: fontName,
+      font_size: fontSize,
+      color,
+      margin: marginError ? margin : parsedMargin,
+    }
+  }
+
+  const getFilePageCount = (target: File): Promise<number | null> => {
+    let promise = pageCountCacheRef.current.get(target)
+    if (!promise) {
+      promise = pdfPageCount(target).catch(() => null)
+      pageCountCacheRef.current.set(target, promise)
+    }
+    return promise
+  }
+
+  const buildBatchFormData = async (
+    batchFile: File,
+    context: BatchFormContext,
+  ): Promise<FormData> => {
+    const options = getPageNumberOptions()
+    const fileN = safeFileStartNumber + context.index
+    if (!continuousBates) {
+      return buildSingleFileFormData(
+        batchFile,
+        buildPageNumberFields(options, safeStartNumber, fileN),
+      )
+    }
+
+    const counts = await Promise.all(context.files.map((item) => getFilePageCount(item)))
+    const unknownIndex = counts.findIndex((count) => count === null)
+    if (unknownIndex !== -1) {
+      const name = context.files[unknownIndex]?.name ?? 'a file'
+      throw new BatchItemError(
+        `Could not read the page count for "${name}" needed for continuous Bates numbering. Unlock or repair it first.`,
+        null,
+      )
+    }
+    const numberedCounts = counts.map((count) =>
+      countNumberedPages(pagesTrimmed, count as number, skipFirst),
+    )
+    const start =
+      safeStartNumber +
+      numberedCounts.slice(0, context.index).reduce((sum, value) => sum + value, 0)
+    const grandEnd =
+      safeStartNumber + numberedCounts.reduce((sum, value) => sum + value, 0) - 1
+    const total = grandEnd >= start ? grandEnd : undefined
+    if (start > PAGE_NUMBER_START_MAX || (total !== undefined && total > PAGE_NUMBER_START_MAX)) {
+      throw new BatchItemError(
+        `Continuous numbering would exceed the maximum of ${PAGE_NUMBER_START_MAX.toLocaleString()}. Reduce the batch size or starting number.`,
+        null,
+      )
+    }
+    return buildSingleFileFormData(
+      batchFile,
+      buildPageNumberFields(options, start, fileN, total),
+    )
+  }
+
+  const handleToggleZone = (zone: PageNumberPosition) => {
+    setFormError(null)
+    if (activeZones.includes(zone)) {
+      if (activeZones.length > 1) {
+        const next = activeZones.filter((z) => z !== zone)
+        setActiveZones(next)
+        if (focusedZone === zone) {
+          setFocusedZone(next[0])
+        }
+      } else {
+        setFocusedZone(zone)
+      }
+    } else {
+      const next = ZONE_ORDER.filter((z) => activeZones.includes(z) || z === zone)
+      setActiveZones(next)
+      setFocusedZone(zone)
+      queueMicrotask(() => zoneInputRef.current?.focus())
+    }
+  }
+
+  const handleZoneTextChange = (value: string) => {
+    setSlots((prev) => ({ ...prev, [focusedZone]: value }))
+  }
+
+  const handleInsertToken = (token: string) => {
+    const input = zoneInputRef.current
+    const currentVal = slots[focusedZone] ?? ''
+    let nextVal: string
+    if (
+      input &&
+      typeof input.selectionStart === 'number' &&
+      typeof input.selectionEnd === 'number'
+    ) {
+      const start = input.selectionStart
+      const end = input.selectionEnd
+      nextVal = `${currentVal.slice(0, start)}${token}${currentVal.slice(end)}`
+    } else {
+      nextVal = `${currentVal}${token}`
+    }
+    if (nextVal.length <= MAX_SLOT_TEMPLATE_LEN) {
+      setSlots((prev) => ({ ...prev, [focusedZone]: nextVal }))
+    }
+    queueMicrotask(() => zoneInputRef.current?.focus())
+  }
 
   const handleToggleSkipCover = () => {
     if (skipFirst > 0) {
@@ -266,6 +609,24 @@ export default function AddPageNumbersPage() {
     )
   }
 
+  const handleFileStartNumberChange = (raw: string) => {
+    const parsed = parseInt(raw, 10)
+    setFileStartNumber(
+      Number.isNaN(parsed)
+        ? PAGE_NUMBER_START_MIN
+        : Math.max(PAGE_NUMBER_START_MIN, Math.min(PAGE_NUMBER_START_MAX, parsed)),
+    )
+  }
+
+  const handleBatesDigitsChange = (raw: string) => {
+    const parsed = parseInt(raw, 10)
+    setBatesDigits(
+      Number.isNaN(parsed)
+        ? DEFAULT_BATES_DIGITS
+        : Math.max(MIN_BATES_DIGITS, Math.min(MAX_BATES_DIGITS, parsed)),
+    )
+  }
+
   const handleMarginPresetChange = (value: string) => {
     const next = Number(value)
     setMargin(next)
@@ -275,11 +636,7 @@ export default function AddPageNumbersPage() {
   const handleMarginInputChange = (raw: string) => {
     setMarginInput(raw)
     const parsed = Number(raw.trim())
-    if (
-      Number.isFinite(parsed) &&
-      parsed >= PAGE_NUMBER_MARGIN_MIN &&
-      parsed <= PAGE_NUMBER_MARGIN_MAX
-    ) {
+    if (Number.isFinite(parsed) && parsed >= MIN_MARGIN_PT && parsed <= MAX_MARGIN_PT) {
       setMargin(parsed)
     }
   }
@@ -299,8 +656,8 @@ export default function AddPageNumbersPage() {
       setFormError('All selected pages are skipped. Reduce "Skip first" or adjust the page range.')
       return
     }
-    if (templateError) {
-      setFormError(templateError)
+    if (slotError) {
+      setFormError(slotError)
       return
     }
     if (marginError) {
@@ -309,29 +666,29 @@ export default function AddPageNumbersPage() {
     }
     await job.submit({
       file,
-      position,
-      page_mode: pageMode,
-      pages: pagesTrimmed || 'all',
-      skip_first: skipFirst,
+      ...getPageNumberOptions(),
       start_number: safeStartNumber,
-      format_template: effectiveTemplate,
-      font_name: fontName,
-      font_size: fontSize,
-      color,
-      margin: parsedMargin,
+      file_n: safeFileStartNumber,
     })
   }
 
   const handleReset = () => {
     setFile(null)
+    setBatchModeActive(false)
+    setContinuousBates(true)
     setPageMode('single')
-    setPosition('bottom-center')
+    setActiveZones([DEFAULT_ZONE])
+    setFocusedZone(DEFAULT_ZONE)
+    setSlots({ ...EMPTY_SLOTS })
+    setBatesPrefix('')
+    setBatesSuffix('')
+    setBatesDigits(DEFAULT_BATES_DIGITS)
+    setDateFormat(DEFAULT_DATE_FORMAT)
     setSkipFirst(0)
     setLastNonZeroSkip(1)
     setPages('all')
     setStartNumber(1)
-    setFormatPreset('Page {n} of {total}')
-    setCustomTemplate('Page {n} of {total}')
+    setFileStartNumber(1)
     setMargin(36)
     setMarginInput('36')
     setFontName('Helvetica')
@@ -340,48 +697,51 @@ export default function AddPageNumbersPage() {
     setViewedPage(1)
     setFormError(null)
     setIsZoomOpen(false)
+    pageCountCacheRef.current.clear()
     job.reset()
   }
 
-  const overlayStyle = {
-    top: effectivePreviewPosition.startsWith('top')
-      ? `${((previewMargin / LETTER_HEIGHT_PT) * 100).toFixed(2)}%`
-      : 'auto',
-    bottom: effectivePreviewPosition.startsWith('bottom')
-      ? `${((previewMargin / LETTER_HEIGHT_PT) * 100).toFixed(2)}%`
-      : 'auto',
-    left: effectivePreviewPosition.endsWith('left')
-      ? `${((previewMargin / LETTER_WIDTH_PT) * 100).toFixed(2)}%`
-      : effectivePreviewPosition.endsWith('center')
-        ? '50%'
+  const buildOverlayStyle = (effectivePosition: PageNumberPosition) =>
+    ({
+      top: effectivePosition.startsWith('top')
+        ? `${((previewMargin / LETTER_HEIGHT_PT) * 100).toFixed(2)}%`
         : 'auto',
-    right: effectivePreviewPosition.endsWith('right')
-      ? `${((previewMargin / LETTER_WIDTH_PT) * 100).toFixed(2)}%`
-      : 'auto',
-    transform: effectivePreviewPosition.endsWith('center') ? 'translateX(-50%)' : 'none',
-    color: selectedColor.hex,
-    fontFamily: selectedFont.cssFamily,
-    fontWeight: selectedFont.cssWeight,
-    fontSize: `clamp(8px, ${((fontSize / LETTER_WIDTH_PT) * 100).toFixed(3)}cqw, 64px)`,
-    lineHeight: 1,
-  } as const
+      bottom: effectivePosition.startsWith('bottom')
+        ? `${((previewMargin / LETTER_HEIGHT_PT) * 100).toFixed(2)}%`
+        : 'auto',
+      left: effectivePosition.endsWith('left')
+        ? `${((previewMargin / LETTER_WIDTH_PT) * 100).toFixed(2)}%`
+        : effectivePosition.endsWith('center')
+          ? '50%'
+          : 'auto',
+      right: effectivePosition.endsWith('right')
+        ? `${((previewMargin / LETTER_WIDTH_PT) * 100).toFixed(2)}%`
+        : 'auto',
+      transform: effectivePosition.endsWith('center') ? 'translateX(-50%)' : 'none',
+      color: selectedColor.hex,
+      fontFamily: selectedFont.cssFamily,
+      fontWeight: selectedFont.cssWeight,
+      fontSize: `clamp(8px, ${((fontSize / LETTER_WIDTH_PT) * 100).toFixed(3)}cqw, 64px)`,
+      maxWidth: `${Math.max(5, ((LETTER_WIDTH_PT - 2 * previewMargin) / LETTER_WIDTH_PT) * 100).toFixed(2)}%`,
+      overflow: 'hidden',
+      textOverflow: 'ellipsis',
+      lineHeight: 1,
+    }) as const
 
   const skipSummary =
     skipFirst === 1 ? 'Cover skipped' : skipFirst > 1 ? `First ${skipFirst} skipped` : null
 
   const fileMetaParts = [
     numPages !== null ? formatPages(numPages) : null,
-    pageMode === 'facing' ? 'Facing pages' : PAGE_NUMBER_POSITION_LABELS[position] ?? position,
+    `${activeZones.length} active ${activeZones.length === 1 ? 'zone' : 'zones'}`,
+    pageMode === 'facing' ? 'Facing pages' : null,
     skipSummary,
   ].filter(Boolean)
-
-  const effectivePositionLabel =
-    PAGE_NUMBER_POSITION_LABELS[effectivePreviewPosition] ?? effectivePreviewPosition
 
   const stepperBadgeText = !isCurrentPageNumbered
     ? `${currentPageParity} · Skipped`
     : pageMode === 'facing'
-      ? `${currentPageParity} · ${isMirroredOnCurrentPage ? 'Mirrored' : 'Primary'}`
+      ? `${currentPageParity} · ${anyMirroredOnCurrentPage ? 'Mirrored' : 'Primary'}`
       : currentPageParity
 
   const skipPrefix =
@@ -395,16 +755,20 @@ export default function AddPageNumbersPage() {
     ? `All selected pages are skipped (skip first ${skipFirst} on ${numPages !== null ? formatPages(numPages) : 'this file'}).`
     : !isCurrentPageNumbered
       ? currentPreviewPage <= skipFirst
-        ? `${currentPreviewPage === 1 && skipFirst === 1 ? 'Page 1 (cover)' : `Page ${currentPreviewPage}`} is skipped. No page number will be stamped.`
-        : `Page ${currentPreviewPage} is outside the selected page range. No page number will be stamped.`
-      : `${skipPrefix}Previewing ${currentPageParity.toLowerCase()} page ${currentPreviewPage} as ${currentOverlayText} on ${effectivePositionLabel}${
+        ? `${currentPreviewPage === 1 && skipFirst === 1 ? 'Page 1 (cover)' : `Page ${currentPreviewPage}`} is skipped. No stamp will be applied.`
+        : `Page ${currentPreviewPage} is outside the selected page range. No stamp will be applied.`
+      : `${skipPrefix}Live preview of ${pluralize(renderedPreviewOverlays.length, 'active zone')} on ${currentPageParity.toLowerCase()} page ${currentPreviewPage}${
           pagesTrimmed.toLowerCase() !== 'all' && numPages !== null
             ? ` (${pluralize(numberedCount, 'page')} numbered)`
             : ''
         }.`
 
   const renderPageStepper = () => (
-    <div className="flex items-center justify-center gap-2.5" role="group" aria-label="Preview page navigation">
+    <div
+      className="flex items-center justify-center gap-2.5"
+      role="group"
+      aria-label="Preview page navigation"
+    >
       <button
         type="button"
         aria-label="Previous page"
@@ -422,7 +786,7 @@ export default function AddPageNumbersPage() {
           className={`rounded border px-1.5 py-0.5 text-[11px] font-mono whitespace-nowrap ${
             !isCurrentPageNumbered
               ? 'border-border bg-surface-2 text-muted'
-              : isMirroredOnCurrentPage
+              : anyMirroredOnCurrentPage
                 ? 'border-accent-border bg-accent-subtle text-accent-text'
                 : 'border-border bg-background text-muted'
           }`}
@@ -442,17 +806,27 @@ export default function AddPageNumbersPage() {
     </div>
   )
 
+  const slotsDirty =
+    activeZones.length !== 1 ||
+    activeZones[0] !== DEFAULT_ZONE ||
+    slots[DEFAULT_ZONE] !== DEFAULT_TEMPLATE ||
+    ZONE_ORDER.some((z) => z !== DEFAULT_ZONE && slots[z] !== '')
+
   const marginDirty = marginError ? marginInput !== '36' : parsedMargin !== 36
   const hasUnsavedChanges =
-    Boolean(file) &&
+    (Boolean(file) || batchModeActive) &&
     !job.isDone &&
     (pageMode !== 'single' ||
-      position !== 'bottom-center' ||
+      slotsDirty ||
+      batesPrefix !== '' ||
+      batesSuffix !== '' ||
+      batesDigits !== DEFAULT_BATES_DIGITS ||
+      dateFormat !== DEFAULT_DATE_FORMAT ||
       skipFirst !== 0 ||
       pagesTrimmed.toLowerCase() !== 'all' ||
       startNumber !== 1 ||
-      formatPreset !== 'Page {n} of {total}' ||
-      customTemplate !== 'Page {n} of {total}' ||
+      fileStartNumber !== 1 ||
+      continuousBates !== true ||
       marginDirty ||
       fontName !== 'Helvetica' ||
       fontSize !== 10 ||
@@ -463,28 +837,20 @@ export default function AddPageNumbersPage() {
       <ToolShell
         icon={<Hash className="h-5 w-5" />}
         title="Add Page Numbers"
-        subtitle="Stamp dynamic page numbers onto headers or footers in your PDF document."
+        subtitle="Stamp headers, footers, page numbers, and Bates numbers onto your PDF in one pass."
         file={file}
-        onFileAccepted={setFile}
+        onFileAccepted={(next) => {
+          setFormError(null)
+          setFile(next)
+        }}
         supportsBatch
         batch={{
           endpoint: '/api/v1/add-page-numbers',
-          buildFormData: (forFile) =>
-            buildSingleFileFormData(forFile, {
-              position,
-              page_mode: pageMode,
-              pages: pagesTrimmed || 'all',
-              skip_first: skipFirst,
-              start_number: safeStartNumber,
-              format_template: effectiveTemplate,
-              font_name: fontName,
-              font_size: fontSize,
-              color,
-              margin: marginError ? margin : parsedMargin,
-            }),
+          buildFormData: buildBatchFormData,
           concurrency: LIGHT_BATCH_CONCURRENCY,
-          operation: 'numbered',
+          operation: continuousBates ? 'bates' : 'numbered',
         }}
+        onBatchModeChange={setBatchModeActive}
         onReset={handleReset}
         onRetry={job.reset}
         hasUnsavedChanges={hasUnsavedChanges}
@@ -492,40 +858,99 @@ export default function AddPageNumbersPage() {
         job={job}
         validationError={formError}
         onSubmit={handleSubmit}
-        submitLabel="Add Page Numbers"
+        submitLabel="Apply Headers, Footers & Bates"
         submitDisabled={
           isEncrypted ||
           !pagesValid ||
           allSkipped ||
-          Boolean(templateError) ||
+          Boolean(slotError) ||
           Boolean(marginError)
         }
-        submitHint={
-          isEncrypted ? 'Unlock this PDF first before adding page numbers.' : undefined
-        }
-        dropzoneHint="Mirror facing pages, pick a position on the visual grid, and customize format, margins, and typography with a live page-by-page preview."
-        busyMessage="Numbering PDF pages..."
-        doneTitle="Page Numbers Added!"
-        doneBody="Your numbered PDF is ready. Click below to download."
+        submitHint={isEncrypted ? 'Unlock this PDF first before adding page numbers.' : undefined}
+        dropzoneHint="Drop one PDF or a batch packet to stamp up to 6 header/footer zones, dynamic tokens, and continuous zero-padded Bates sequences."
+        busyMessage="Applying headers, footers & page numbers..."
+        doneTitle="Headers, Footers & Numbers Added!"
+        doneBody="Your stamped PDF is ready. Click below to download."
         downloadLabel="Download PDF"
         enablePdfPreview
         previewFileName={outputFileName('numbered', file?.name)}
         enableResultCompare
         errorTitle="Numbering Failed"
+
         settings={
-          <div className="flex flex-col gap-4 min-w-0">
-            <div className="border-b border-border pb-2.5">
+          <div className="flex flex-col gap-3.5 min-w-0">
+            <div className="flex items-center justify-between border-b border-border pb-2.5">
               <span className="text-xs font-semibold uppercase tracking-wider text-muted">
                 01 — Numbering Settings
               </span>
+              <span className="text-[11px] font-mono text-muted">Single-Pass Engine</span>
             </div>
+
+            {/* Continuous Bates Batch Toggle (visible in batch mode) */}
+            {batchModeActive && (
+              <div className="flex flex-col gap-2 rounded-xl border border-accent-border bg-accent-subtle/40 p-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <button
+                      id="continuous-bates-toggle"
+                      type="button"
+                      role="switch"
+                      aria-checked={continuousBates}
+                      onClick={() => setContinuousBates((prev) => !prev)}
+                      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                        continuousBates ? 'bg-accent' : 'bg-border'
+                      }`}
+                    >
+                      <span className="sr-only">Continuous Bates across batch</span>
+                      <span
+                        aria-hidden="true"
+                        className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition duration-200 ${
+                          continuousBates ? 'translate-x-4' : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
+                    <label
+                      htmlFor="continuous-bates-toggle"
+                      className="text-xs font-medium text-foreground cursor-pointer select-none truncate"
+                    >
+                      Continuous Bates across batch
+                    </label>
+                  </div>
+                </div>
+                {continuousBates && (
+                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/60">
+                    <span className="text-[11px] text-muted">
+                      Numbering carries across files in queue order.
+                    </span>
+                    <FormField
+                      label="File # start"
+                      layout="inline"
+                      className="flex items-center gap-1.5 shrink-0"
+                      labelClassName="text-[11px] text-muted whitespace-nowrap"
+                    >
+                      {(fieldProps) => (
+                        <input
+                          {...fieldProps}
+                          type="number"
+                          min={1}
+                          max={1000000}
+                          value={fileStartNumber}
+                          onChange={(e) => handleFileStartNumberChange(e.target.value)}
+                          className="w-16 h-7 rounded-md border border-input-border bg-surface px-1.5 text-xs font-mono text-center text-foreground focus:outline-none focus:border-accent transition-colors"
+                        />
+                      )}
+                    </FormField>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Page mode */}
             <SegmentedControl
               label="Page mode"
               value={pageMode}
               onChange={setPageMode}
-              options={PAGE_NUMBER_MODE_OPTIONS}
+              options={PAGE_MODE_OPTIONS}
               className="flex flex-col gap-1.5"
               labelClassName="text-xs font-medium text-foreground"
               groupClassName="grid grid-cols-2 gap-1 p-1 rounded-lg bg-background border border-border"
@@ -538,91 +963,228 @@ export default function AddPageNumbersPage() {
               }
             />
 
-            {/* Visual 2x3 Position Grid */}
+            {/* Interactive 2x3 Placement Zones Mini-Grid */}
             <div className="flex flex-col gap-1.5 min-w-0">
-              <span className="text-xs font-medium text-foreground">Position</span>
-              <div className="flex items-center gap-3.5 p-3 rounded-lg bg-background border border-border">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-foreground">
+                  Placement zones (click to toggle)
+                </span>
+                <span className="text-[11px] font-mono text-muted">Header &amp; Footer</span>
+              </div>
+              <div
+                role="group"
+                aria-label="Page number position grid"
+                className="rounded-xl bg-background border border-border p-2 space-y-1.5"
+              >
+                <div className="grid grid-cols-3 gap-1.5">
+                  {POSITION_GRID_TOP.map((opt) => {
+                    const active = activeZones.includes(opt.value)
+                    const focused = focusedZone === opt.value
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        aria-label={opt.label}
+                        aria-pressed={active}
+                        title={opt.label}
+                        onClick={() => handleToggleZone(opt.value)}
+                        className={`py-2 px-1 rounded-lg text-[11px] font-mono transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                          active
+                            ? focused
+                              ? 'border-2 border-accent bg-accent-subtle text-accent-text font-semibold'
+                              : 'border-2 border-accent/70 bg-surface text-foreground font-medium'
+                            : 'border border-border bg-surface/60 text-muted hover:text-foreground hover:border-input-border'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    )
+                  })}
+                </div>
                 <div
-                  role="group"
-                  aria-label="Page number position grid"
-                  className="w-24 aspect-[3/4] rounded-md bg-surface border border-border p-1.5 flex flex-col justify-between shrink-0"
+                  aria-hidden="true"
+                  className="h-5 rounded border border-dashed border-border/80 flex items-center justify-center"
                 >
-                  <div className="grid grid-cols-3 gap-1">
-                    {POSITION_GRID_TOP.map((opt) => {
-                      const active = position === opt.value
-                      return (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          aria-label={opt.label}
-                          aria-pressed={active}
-                          title={opt.label}
-                          onClick={() => setPosition(opt.value)}
-                          className={`h-4 rounded-sm border transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                            active
-                              ? 'bg-accent border-accent'
-                              : 'bg-background border-input-border hover:border-accent-border'
-                          }`}
-                        />
-                      )
-                    })}
-                  </div>
-                  <div aria-hidden="true" className="space-y-1 px-1 opacity-30">
-                    <div className="h-1 bg-muted rounded-full w-3/4" />
-                    <div className="h-1 bg-muted rounded-full w-full" />
-                    <div className="h-1 bg-muted rounded-full w-5/6" />
-                    <div className="h-1 bg-muted rounded-full w-2/3" />
-                  </div>
-                  <div className="grid grid-cols-3 gap-1">
-                    {POSITION_GRID_BOTTOM.map((opt) => {
-                      const active = position === opt.value
-                      return (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          aria-label={opt.label}
-                          aria-pressed={active}
-                          title={opt.label}
-                          onClick={() => setPosition(opt.value)}
-                          className={`h-4 rounded-sm border transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                            active
-                              ? 'bg-accent border-accent'
-                              : 'bg-background border-input-border hover:border-accent-border'
-                          }`}
-                        />
-                      )
-                    })}
-                  </div>
+                  <span className="text-[10px] font-mono text-muted">Document Content Area</span>
                 </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {POSITION_GRID_BOTTOM.map((opt) => {
+                    const active = activeZones.includes(opt.value)
+                    const focused = focusedZone === opt.value
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        aria-label={opt.label}
+                        aria-pressed={active}
+                        title={opt.label}
+                        onClick={() => handleToggleZone(opt.value)}
+                        className={`py-2 px-1 rounded-lg text-[11px] font-mono transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                          active
+                            ? focused
+                              ? 'border-2 border-accent bg-accent-subtle text-accent-text font-semibold'
+                              : 'border-2 border-accent/70 bg-surface text-foreground font-medium'
+                            : 'border border-border bg-surface/60 text-muted hover:text-foreground hover:border-input-border'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+              {pageMode === 'facing' && (
+                <p className="text-[11px] font-mono text-muted">
+                  Odd: {POSITION_LABELS[focusedZone]} · Even:{' '}
+                  {POSITION_LABELS[mirroredFocusedPosition]}
+                  {isFocusedMirrored ? ' (mirrored)' : ''}
+                </p>
+              )}
+            </div>
 
-                <div className="min-w-0 space-y-1">
-                  {pageMode === 'facing' ? (
-                    <>
-                      <p className="text-xs font-mono font-medium text-foreground leading-snug">
-                        Odd: {PAGE_NUMBER_POSITION_LABELS[position]} · Even:{' '}
-                        {PAGE_NUMBER_POSITION_LABELS[mirroredEvenPosition]}
-                      </p>
-                      <p className="text-[11px] text-muted leading-relaxed">
-                        {isPositionMirrored
-                          ? 'Mirrored horizontally on even pages for bound spreads.'
-                          : 'Centered positions stay centered on odd and even pages.'}
-                      </p>
-                    </>
-                  ) : (
-                    <>
-                      <p className="text-xs font-mono font-medium text-foreground leading-snug">
-                        {PAGE_NUMBER_POSITION_LABELS[position]}
-                      </p>
-                      <p className="text-[11px] text-muted leading-relaxed">
-                        Same position on every numbered page.
-                      </p>
-                    </>
-                  )}
+            {/* Active Zone Editor Tabs & Monospace Input + Token Chips */}
+            <div className="rounded-xl border border-border bg-surface/60 p-2.5 space-y-2.5">
+              <div
+                className="flex flex-wrap items-center gap-1 border-b border-border pb-2"
+                role="tablist"
+                aria-label="Active zone editors"
+              >
+                {activeZones.map((zone) => {
+                  const isSelected = zone === focusedZone
+                  return (
+                    <button
+                      key={zone}
+                      type="button"
+                      role="tab"
+                      aria-selected={isSelected}
+                      onClick={() => {
+                        setFocusedZone(zone)
+                        queueMicrotask(() => zoneInputRef.current?.focus())
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                        isSelected
+                          ? 'bg-accent text-accent-foreground shadow-sm'
+                          : 'text-muted hover:text-foreground hover:bg-surface-2'
+                      }`}
+                    >
+                      {POSITION_LABELS[zone]}
+                    </button>
+                  )
+                })}
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <label
+                    htmlFor="zone-template-input"
+                    className="text-[11px] font-medium text-muted"
+                  >
+                    {POSITION_LABELS[focusedZone]} template
+                  </label>
+                  <span className="text-[10px] font-mono text-muted">
+                    {slots[focusedZone].length}/{MAX_SLOT_TEMPLATE_LEN}
+                  </span>
                 </div>
+                <input
+                  id="zone-template-input"
+                  ref={zoneInputRef}
+                  type="text"
+                  maxLength={MAX_SLOT_TEMPLATE_LEN}
+                  value={slots[focusedZone]}
+                  onChange={(e) => handleZoneTextChange(e.target.value)}
+                  placeholder="Type text or click a token chip below…"
+                  className="w-full h-9 px-2.5 rounded-lg border border-input-border bg-background text-xs font-mono text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] text-muted mr-0.5">Insert:</span>
+                {TOKEN_CHIPS.map((chip) => (
+                  <button
+                    key={chip.token}
+                    type="button"
+                    title={chip.title}
+                    onClick={() => handleInsertToken(chip.token)}
+                    className={`px-2 py-0.5 rounded-md border border-border bg-surface hover:border-accent-border hover:bg-surface-2 text-[11px] font-mono transition-colors cursor-pointer ${
+                      'accent' in chip && chip.accent ? 'text-accent-text font-medium' : 'text-foreground'
+                    }`}
+                  >
+                    {chip.token}
+                  </button>
+                ))}
+              </div>
+
+              {slotError && <p className="text-xs text-danger">{slotError}</p>}
+            </div>
+
+            {/* Compact Bates Sequence Card */}
+            <div className="rounded-xl border border-border bg-surface/60 p-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-foreground">Bates Sequence</span>
+                <span
+                  data-testid="bates-live-example"
+                  className="rounded-md border border-border bg-background px-2 py-0.5 text-[11px] font-mono text-accent-text truncate max-w-[60%]"
+                >
+                  {batesLiveExample}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <FormField label="Prefix" labelClassName="text-[11px] text-muted">
+                  {(fieldProps) => (
+                    <input
+                      {...fieldProps}
+                      type="text"
+                      maxLength={MAX_BATES_AFFIX_LEN}
+                      value={batesPrefix}
+                      onChange={(e) => setBatesPrefix(e.target.value)}
+                      placeholder="EXH-"
+                      className="w-full h-8 px-2 rounded-lg border border-input-border bg-background text-xs font-mono text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors"
+                    />
+                  )}
+                </FormField>
+                <FormField label="Suffix" labelClassName="text-[11px] text-muted">
+                  {(fieldProps) => (
+                    <input
+                      {...fieldProps}
+                      type="text"
+                      maxLength={MAX_BATES_AFFIX_LEN}
+                      value={batesSuffix}
+                      onChange={(e) => setBatesSuffix(e.target.value)}
+                      placeholder="optional"
+                      className="w-full h-8 px-2 rounded-lg border border-input-border bg-background text-xs font-mono text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors"
+                    />
+                  )}
+                </FormField>
+                <FormField label="Digits" labelClassName="text-[11px] text-muted">
+                  {(fieldProps) => (
+                    <input
+                      {...fieldProps}
+                      type="number"
+                      min={MIN_BATES_DIGITS}
+                      max={MAX_BATES_DIGITS}
+                      value={batesDigits}
+                      onChange={(e) => handleBatesDigitsChange(e.target.value)}
+                      className="w-full h-8 px-2 rounded-lg border border-input-border bg-background text-xs font-mono text-foreground focus:outline-none focus:border-accent transition-colors"
+                    />
+                  )}
+                </FormField>
+                <FormField label="Start numbering at" labelClassName="text-[11px] text-muted">
+                  {(fieldProps) => (
+                    <input
+                      {...fieldProps}
+                      type="number"
+                      min={1}
+                      max={1000000}
+                      value={startNumber}
+                      onChange={(e) => handleStartNumberChange(e.target.value)}
+                      className="w-full h-8 px-2 rounded-lg border border-input-border bg-background text-xs font-mono text-foreground focus:outline-none focus:border-accent transition-colors"
+                    />
+                  )}
+                </FormField>
               </div>
             </div>
 
-            {/* Skip Cover Page Row */}
+            {/* Skip Cover + Pages to Number + Date Format */}
             <div className="flex items-center justify-between gap-2 py-2 px-2.5 rounded-lg bg-background border border-border">
               <div className="flex items-center gap-2 min-w-0">
                 <button
@@ -670,7 +1232,6 @@ export default function AddPageNumbersPage() {
               </FormField>
             </div>
 
-            {/* Pages to number & Start numbering at */}
             <div className="grid grid-cols-2 gap-3">
               <FormField
                 label="Pages to number"
@@ -684,24 +1245,24 @@ export default function AddPageNumbersPage() {
                     value={pages}
                     onChange={(e) => setPages(e.target.value)}
                     placeholder="all or 2-5, 8"
-                    className="w-full h-10 px-3 rounded-lg border border-input-border bg-surface text-xs font-mono text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors"
+                    className="w-full h-9 px-2.5 rounded-lg border border-input-border bg-surface text-xs font-mono text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors"
                   />
                 )}
               </FormField>
-              <FormField
-                label="Start numbering at"
-                labelClassName="text-xs font-medium text-foreground"
-              >
+              <FormField label="Date format" labelClassName="text-xs font-medium text-foreground">
                 {(fieldProps) => (
-                  <input
+                  <select
                     {...fieldProps}
-                    type="number"
-                    min={1}
-                    max={1000000}
-                    value={startNumber}
-                    onChange={(e) => handleStartNumberChange(e.target.value)}
-                    className="w-full h-10 px-3 rounded-lg border border-input-border bg-surface text-xs text-foreground focus:outline-none focus:border-accent transition-colors"
-                  />
+                    value={dateFormat}
+                    onChange={(e) => setDateFormat(e.target.value)}
+                    className="w-full h-9 px-2.5 rounded-lg border border-input-border bg-surface text-xs font-mono text-foreground focus:outline-none focus:border-accent transition-colors"
+                  >
+                    {DATE_FORMAT_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
                 )}
               </FormField>
             </div>
@@ -714,75 +1275,13 @@ export default function AddPageNumbersPage() {
             )}
             {allSkipped && (
               <p className="text-xs text-danger leading-relaxed -mt-2">
-                Skip first ({skipFirst}) skips every selected page. Lower the skip count or expand the page range.
+                Skip first ({skipFirst}) skips every selected page. Lower the skip count or expand
+                the page range.
               </p>
             )}
 
-            {/* Format selector + live token preview */}
-            <div className="flex flex-col gap-1.5 min-w-0">
-              <FormField
-                label={
-                  <>
-                    <span>Format</span>
-                    <span className="text-[11px] font-mono text-accent-text truncate max-w-[60%]">
-                      {formatPreviewText}
-                    </span>
-                  </>
-                }
-                labelClassName="flex items-center justify-between gap-2 text-xs font-medium text-foreground"
-                error={formatPreset !== 'custom' ? templateError ?? undefined : undefined}
-              >
-                {(fieldProps) => (
-                  <select
-                    {...fieldProps}
-                    value={formatPreset}
-                    onChange={(e) => {
-                      const next = e.target.value
-                      setFormatPreset(next)
-                      if (next !== 'custom') setCustomTemplate(next)
-                    }}
-                    className="w-full h-10 px-3 rounded-lg border border-input-border bg-surface text-sm text-foreground focus:outline-none focus:border-accent transition-colors"
-                  >
-                    {FORMAT_PRESETS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                )}
-              </FormField>
-
-              {formatPreset === 'custom' && (
-                <FormField
-                  label="Custom format template"
-                  srOnlyLabel
-                  className="mt-1 flex flex-col gap-1"
-                  hint={
-                    <>
-                      Use <span className="font-mono text-accent-text">{'{n}'}</span> for the current number and{' '}
-                      <span className="font-mono text-accent-text">{'{total}'}</span> for the last number (max 80 chars).
-                    </>
-                  }
-                  hintClassName="text-[11px] text-muted"
-                  error={templateError ?? undefined}
-                >
-                  {(fieldProps) => (
-                    <input
-                      {...fieldProps}
-                      type="text"
-                      maxLength={80}
-                      value={customTemplate}
-                      onChange={(e) => setCustomTemplate(e.target.value)}
-                      placeholder="e.g. Page {n} of {total}"
-                      className="w-full h-9 px-3 rounded-lg border border-input-border bg-surface text-xs font-mono text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors"
-                    />
-                  )}
-                </FormField>
-              )}
-            </div>
-
-            {/* Typography & Margins (visible by default) */}
-            <div className="border-t border-border pt-3.5 flex flex-col gap-3.5">
+            {/* Typography & Margins */}
+            <div className="border-t border-border pt-3 flex flex-col gap-3">
               <span className="text-xs font-semibold text-foreground">Typography &amp; Margins</span>
 
               {/* Margin presets + custom numeric input */}
@@ -801,8 +1300,8 @@ export default function AddPageNumbersPage() {
                         <input
                           {...fieldProps}
                           type="number"
-                          min={PAGE_NUMBER_MARGIN_MIN}
-                          max={PAGE_NUMBER_MARGIN_MAX}
+                          min={MIN_MARGIN_PT}
+                          max={MAX_MARGIN_PT}
                           step={1}
                           value={marginInput}
                           onChange={(e) => handleMarginInputChange(e.target.value)}
@@ -837,10 +1336,7 @@ export default function AddPageNumbersPage() {
 
               {/* Font & Text Color */}
               <div className="grid grid-cols-2 gap-3">
-                <FormField
-                  label="Font"
-                  labelClassName="text-xs font-medium text-muted"
-                >
+                <FormField label="Font" labelClassName="text-xs font-medium text-muted">
                   {(fieldProps) => (
                     <select
                       {...fieldProps}
@@ -848,7 +1344,7 @@ export default function AddPageNumbersPage() {
                       onChange={(e) => setFontName(e.target.value)}
                       className="w-full h-9 px-2.5 rounded-lg border border-input-border bg-surface text-xs text-foreground focus:outline-none focus:border-accent transition-colors"
                     >
-                      {PAGE_NUMBER_FONT_OPTIONS.map((opt) => (
+                      {FONT_OPTIONS.map((opt) => (
                         <option key={opt.value} value={opt.value}>
                           {opt.label}
                         </option>
@@ -864,7 +1360,7 @@ export default function AddPageNumbersPage() {
                     aria-label="Text Color"
                     className="flex h-9 items-center justify-between gap-1.5 rounded-lg border border-input-border bg-surface px-2.5"
                   >
-                    {PAGE_NUMBER_COLOR_OPTIONS.map((opt) => {
+                    {COLOR_OPTIONS.map((opt) => {
                       const active = color === opt.value
                       return (
                         <button
@@ -901,8 +1397,8 @@ export default function AddPageNumbersPage() {
                   <input
                     {...fieldProps}
                     type="range"
-                    min={PAGE_NUMBER_FONT_SIZE_MIN}
-                    max={PAGE_NUMBER_FONT_SIZE_MAX}
+                    min={6}
+                    max={72}
                     step={1}
                     value={fontSize}
                     onChange={(e) => setFontSize(parseInt(e.target.value, 10))}
@@ -915,12 +1411,12 @@ export default function AddPageNumbersPage() {
         }
         preview={{
           title: '02 — Placement preview',
-          aside: `${pageMode === 'facing' ? 'Facing' : PAGE_NUMBER_POSITION_LABELS[position] ?? position} · ${fontSize}pt ${selectedColor.label}`,
+          aside: `${activeZones.length} ${activeZones.length === 1 ? 'zone' : 'zones'} · ${fontSize}pt ${selectedColor.label}`,
           children: (
             <ScrollableRegion
               variant="pdf"
               aria-label="Page number placement preview"
-              className="flex flex-col items-center"
+              className="flex flex-col items-center gap-4"
             >
               <div
                 className="relative mx-auto w-full max-w-[560px]"
@@ -942,33 +1438,42 @@ export default function AddPageNumbersPage() {
                     </div>
                   )}
                 </PdfFirstPage>
-                {fileUrl && !allSkipped && isCurrentPageNumbered && (
-                      <div
-                        aria-hidden="true"
-                        data-testid="page-number-preview-overlay"
-                        data-position={effectivePreviewPosition}
-                        className="absolute inset-0 pointer-events-none overflow-hidden rounded-lg"
-                      >
-                        <span
-                          className="absolute whitespace-nowrap select-none transition-all duration-200"
-                          style={overlayStyle}
-                        >
-                          {currentOverlayText}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="mt-4 flex flex-col items-center gap-2">
-                    {renderPageStepper()}
-                    <p
-                      className={`text-center text-xs max-w-[48ch] ${
-                        allSkipped ? 'text-danger' : 'text-muted'
-                      }`}
+                {fileUrl &&
+                  !allSkipped &&
+                  isCurrentPageNumbered &&
+                  renderedPreviewOverlays.length > 0 && (
+                    <div
+                      aria-hidden="true"
+                      data-testid="page-number-preview-overlay"
+                      data-position={effectiveFocusedPosition}
+                      className="absolute inset-0 pointer-events-none overflow-hidden rounded-lg"
                     >
-                      {previewCaption}
-                    </p>
-                  </div>
+                      {renderedPreviewOverlays.map((overlay) => (
+                        <span
+                          key={overlay.zone}
+                          data-testid={`preview-slot-${overlay.zone}`}
+                          data-zone={overlay.zone}
+                          data-position={overlay.effectivePos}
+                          className="absolute whitespace-nowrap select-none transition-all duration-200"
+                          style={buildOverlayStyle(overlay.effectivePos)}
+                        >
+                          {overlay.text}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+              </div>
+
+              <div className="flex flex-col items-center gap-2">
+                {renderPageStepper()}
+                <p
+                  className={`text-center text-xs max-w-[52ch] ${
+                    allSkipped ? 'text-danger' : 'text-muted'
+                  }`}
+                >
+                  {previewCaption}
+                </p>
+              </div>
             </ScrollableRegion>
           ),
         }}
@@ -983,24 +1488,33 @@ export default function AddPageNumbersPage() {
       >
         {fileUrl && (
           <div className="flex h-full w-full flex-col">
-            <div className="relative min-h-0 flex-1 w-full" style={{ containerType: 'inline-size' }}>
+            <div
+              className="relative min-h-0 flex-1 w-full"
+              style={{ containerType: 'inline-size' }}
+            >
               <PdfPagePreview
                 source={fileUrl}
                 page={currentPreviewPage}
                 title="Page Numbering Zoom Preview Frame"
               />
-              {!allSkipped && isCurrentPageNumbered && (
+              {!allSkipped && isCurrentPageNumbered && renderedPreviewOverlays.length > 0 && (
                 <div
                   data-testid="page-number-zoom-overlay"
-                  data-position={effectivePreviewPosition}
+                  data-position={effectiveFocusedPosition}
                   className="absolute inset-0 pointer-events-none"
                 >
-                  <span
-                    className="absolute whitespace-nowrap select-none transition-all duration-200"
-                    style={overlayStyle}
-                  >
-                    {currentOverlayText}
-                  </span>
+                  {renderedPreviewOverlays.map((overlay) => (
+                    <span
+                      key={overlay.zone}
+                      data-testid={`zoom-slot-${overlay.zone}`}
+                      data-zone={overlay.zone}
+                      data-position={overlay.effectivePos}
+                      className="absolute whitespace-nowrap select-none transition-all duration-200"
+                      style={buildOverlayStyle(overlay.effectivePos)}
+                    >
+                      {overlay.text}
+                    </span>
+                  ))}
                 </div>
               )}
             </div>

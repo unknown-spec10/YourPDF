@@ -53,7 +53,7 @@ downloads the result as a blob.
 - **Rotate** — any angle, `-360…360` excluding `0`; multiples of 90 use the fast `/Rotate` path.
 - **Organize** — reorder/delete pages.
 - **Watermark** — text overlay with colour, opacity, rotation, font size and per-page targeting.
-- **Add Page Numbers** — stamp page numbers at a position.
+- **Add Page Numbers** - stamp up to six header/footer zones with page, total, filename, date, file-counter, and zero-padded Bates tokens; batch mode stamps each PDF individually with optional continuous numbering across the queue.
 - **OCR** — via ocrmypdf/Tesseract; English, Hindi, Bengali and English + Hindi/Bengali (`language`, default `eng`). Optional scan cleanup (`preprocess`) deskews, removes shadows, and preserves digital pages before recognition.
 - **Sign** - draw, type or upload a signature; drag, resize, any-angle rotation, optional date line.
 - **True Redact** - auto-detect PII (email, phone, card, SSN, Aadhaar, PAN, IP) or draw boxes, then apply irreversible redaction with metadata stripping.

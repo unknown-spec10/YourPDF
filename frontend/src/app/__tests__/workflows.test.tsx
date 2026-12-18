@@ -1132,6 +1132,21 @@ describe('Custom Workflows page', () => {
     fireEvent.change(screen.getByLabelText('Page number font size'), { target: { value: '14' } })
     fireEvent.change(screen.getByLabelText('Page number color'), { target: { value: 'dark-blue' } })
     fireEvent.change(screen.getByLabelText('Page number margin'), { target: { value: '48' } })
+    fireEvent.change(screen.getByLabelText('Page number Footer Left zone template'), {
+      target: { value: 'Case {n}' },
+    })
+    fireEvent.change(screen.getByLabelText('Page number Bates prefix'), {
+      target: { value: 'EXH-' },
+    })
+    fireEvent.change(screen.getByLabelText('Page number Bates suffix'), {
+      target: { value: '-A' },
+    })
+    fireEvent.change(screen.getByLabelText('Page number Bates digits'), {
+      target: { value: '8' },
+    })
+    fireEvent.change(screen.getByLabelText('Page number date format'), {
+      target: { value: 'MM/DD/YYYY' },
+    })
 
     // OCR scan cleanup disclosure
     fireEvent.click(screen.getByRole('button', { name: /Scan cleanup options/i }))
@@ -1166,6 +1181,11 @@ describe('Custom Workflows page', () => {
           position: 'bottom-center',
           page_mode: 'facing',
           format_template: '{n} / {total}',
+          slots: { 'bottom-left': 'Case {n}' },
+          bates_prefix: 'EXH-',
+          bates_suffix: '-A',
+          bates_digits: 8,
+          date_format: 'MM/DD/YYYY',
           start_number: 5,
           skip_first: 1,
           pages: '2-10',

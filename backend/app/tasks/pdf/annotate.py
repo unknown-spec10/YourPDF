@@ -13,8 +13,12 @@ import logging
 import math
 import os
 import re
+import sys
 import uuid
 from collections import OrderedDict
+from datetime import datetime
+from functools import lru_cache
+from typing import Any
 
 from pypdf import PdfReader, PdfWriter, Transformation
 
@@ -29,6 +33,8 @@ from app.tasks.common import (
 )
 from app.tasks.image_decode import decode_bounded_rgba_png
 from app.tasks.pdf.annotate_spec import (
+    DEFAULT_BATES_DIGITS as DEFAULT_BATES_DIGITS,
+    DEFAULT_DATE_FORMAT as DEFAULT_DATE_FORMAT,
     PAGE_NUMBER_COLORS as PAGE_NUMBER_COLORS,
     PAGE_NUMBER_FONTS as PAGE_NUMBER_FONTS,
     PAGE_NUMBER_MODES as PAGE_NUMBER_MODES,
@@ -36,6 +42,8 @@ from app.tasks.pdf.annotate_spec import (
     WATERMARK_COLORS as WATERMARK_COLORS,
     WATERMARK_LAYERS as WATERMARK_LAYERS,
     WATERMARK_POSITIONS as WATERMARK_POSITIONS,
+    normalize_date_format as normalize_date_format,
+    resolve_page_number_slots as resolve_page_number_slots,
     resolve_watermark_color as resolve_watermark_color,
     validate_page_number_options as validate_page_number_options,
     validate_watermark_text_options as validate_watermark_text_options,
@@ -215,9 +223,291 @@ def resolve_page_number_position(
     return position
 
 
-def _format_page_number(template: str, current_page: int, total_pages: int) -> str:
-    """Substitute ``{n}`` and ``{total}`` without interpreting other braces."""
-    return template.replace("{n}", str(current_page)).replace("{total}", str(total_pages))
+_TOKEN_RE = re.compile(r"\{(?:n(?::0(?:10|[1-9])d)?|total|bates|date|filename|file_n)\}")
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
+
+
+def _sanitize_filename_stem(original_filename: str | None) -> str:
+    """Return a clean filename stem without path components, extension, or control chars."""
+    raw = (original_filename or "").replace("\\", "/").strip()
+    base = os.path.basename(raw)
+    stem, _ = os.path.splitext(base)
+    cleaned = _CONTROL_CHARS_RE.sub("", stem).strip()
+    return cleaned or "document"
+
+
+def _format_page_number(
+    template: str,
+    current_page: int,
+    total_pages: int,
+    *,
+    bates_prefix: str = "",
+    bates_suffix: str = "",
+    bates_digits: int = DEFAULT_BATES_DIGITS,
+    date_str: str = "",
+    filename: str = "document",
+    file_n: int = 1,
+) -> str:
+    """Substitute supported pagination/Bates tokens in one pass without str.format()."""
+    bates_value = f"{bates_prefix}{current_page:0{bates_digits}d}{bates_suffix}"
+
+    def _replace(match: re.Match[str]) -> str:
+        token = match.group(0)
+        if token == "{n}":
+            return str(current_page)
+        if token == "{total}":
+            return str(total_pages)
+        if token == "{bates}":
+            return bates_value
+        if token == "{date}":
+            return date_str
+        if token == "{filename}":
+            return filename
+        if token == "{file_n}":
+            return str(file_n)
+        # {n:0Nd} where N is 1..10
+        width = int(token[4:-2])
+        return f"{current_page:0{width}d}"
+
+    return _TOKEN_RE.sub(_replace, template)
+
+
+_MIN_PAGE_NUMBER_FONT_SIZE = 4.0
+_PAGE_NUMBER_FONT_CANDIDATES: dict[str, tuple[str, ...]] = {
+    "Helvetica": (
+        "LiberationSans-Regular.ttf",
+        "DejaVuSans.ttf",
+        "NotoSans-Regular.ttf",
+        "arial.ttf",
+        "segoeui.ttf",
+    ),
+    "Helvetica-Bold": (
+        "LiberationSans-Bold.ttf",
+        "DejaVuSans-Bold.ttf",
+        "NotoSans-Bold.ttf",
+        "arialbd.ttf",
+        "arial.ttf",
+        "LiberationSans-Regular.ttf",
+        "DejaVuSans.ttf",
+    ),
+    "Times-Roman": (
+        "LiberationSerif-Regular.ttf",
+        "DejaVuSerif.ttf",
+        "NotoSerif-Regular.ttf",
+        "times.ttf",
+    ),
+    "Times-Bold": (
+        "LiberationSerif-Bold.ttf",
+        "DejaVuSerif-Bold.ttf",
+        "NotoSerif-Bold.ttf",
+        "timesbd.ttf",
+        "times.ttf",
+        "LiberationSerif-Regular.ttf",
+    ),
+    "Courier": (
+        "LiberationMono-Regular.ttf",
+        "DejaVuSansMono.ttf",
+        "NotoSansMono-Regular.ttf",
+        "cour.ttf",
+    ),
+    "Courier-Bold": (
+        "LiberationMono-Bold.ttf",
+        "DejaVuSansMono-Bold.ttf",
+        "NotoSansMono-Bold.ttf",
+        "courbd.ttf",
+        "cour.ttf",
+        "LiberationMono-Regular.ttf",
+    ),
+}
+# Ordered fallback fonts for characters outside the selected face's glyph map.
+_GENERIC_UNICODE_FONT_FILES = (
+    "NotoSans-Regular.ttf",
+    "DejaVuSans.ttf",
+    "arial.ttf",
+    "segoeui.ttf",
+    "NotoSansDevanagari-Regular.ttf",
+    "NotoSansDevanagariUI-Regular.ttf",
+    "NotoSansBengali-Regular.ttf",
+    "NotoSansBengaliUI-Regular.ttf",
+    "NotoSansArabic-Regular.ttf",
+    "NotoSansHebrew-Regular.ttf",
+    "NotoSansThai-Regular.ttf",
+    "NotoSansTamil-Regular.ttf",
+    "NotoSansTelugu-Regular.ttf",
+    "NotoSansGujarati-Regular.ttf",
+    "NotoSansGurmukhi-Regular.ttf",
+    "NotoSansKannada-Regular.ttf",
+    "NotoSansMalayalam-Regular.ttf",
+    "Nirmala.ttf",
+)
+
+
+@lru_cache(maxsize=1)
+def _font_file_index() -> dict[str, list[str]]:
+    """Index discoverable TrueType fonts by lowercase basename, in search-priority order."""
+    dirs: list[str] = []
+    if sys.platform == "win32":
+        windir = os.environ.get("WINDIR") or r"C:\Windows"
+        dirs.append(os.path.join(windir, "Fonts"))
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if local_app_data:
+            dirs.append(os.path.join(local_app_data, "Microsoft", "Windows", "Fonts"))
+    else:
+        dirs.extend(
+            [
+                "/usr/share/fonts",
+                "/usr/local/share/fonts",
+                os.path.expanduser("~/.fonts"),
+                os.path.expanduser("~/.local/share/fonts"),
+            ]
+        )
+    try:
+        import ocrmypdf
+
+        dirs.insert(0, os.path.join(os.path.dirname(ocrmypdf.__file__), "data"))
+    except Exception:
+        pass
+    index: dict[str, list[str]] = {}
+    seen: set[str] = set()
+    for directory in dirs:
+        if not directory or not os.path.isdir(directory):
+            continue
+        for root, _subdirs, files in os.walk(directory):
+            if root.count(os.sep) - directory.count(os.sep) > 4:
+                continue
+            for name in sorted(files):
+                if not name.lower().endswith(".ttf"):
+                    continue
+                path = os.path.join(root, name)
+                real = os.path.realpath(path)
+                if real in seen:
+                    continue
+                seen.add(real)
+                index.setdefault(name.lower(), []).append(path)
+    return index
+
+
+@lru_cache(maxsize=None)
+def _register_ttf_font(path: str) -> str | None:
+    import hashlib
+
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+
+    name = f"YPDF-{hashlib.sha1(path.encode('utf-8')).hexdigest()[:12]}"
+    if name in pdfmetrics.getRegisteredFontNames():
+        return name
+    try:
+        pdfmetrics.registerFont(TTFont(name, path))
+    except Exception:
+        return None
+    return name
+
+
+@lru_cache(maxsize=None)
+def _resolve_page_number_font(font_name: str) -> str:
+    """Resolve a logical catalog font to an embedded TrueType face when one is installed."""
+    index = _font_file_index()
+    for candidate in _PAGE_NUMBER_FONT_CANDIDATES.get(font_name, ()):
+        for path in index.get(candidate.lower(), ()):
+            registered = _register_ttf_font(path)
+            if registered:
+                return registered
+    return font_name
+
+
+@lru_cache(maxsize=4096)
+def _font_has_glyph(font_name: str, codepoint: int) -> bool:
+    from reportlab.pdfbase import pdfmetrics
+
+    if font_name not in pdfmetrics.getRegisteredFontNames():
+        try:
+            chr(codepoint).encode("cp1252")
+            return True
+        except UnicodeEncodeError:
+            return False
+    try:
+        font = pdfmetrics.getFont(font_name)
+    except Exception:
+        return False
+    face = getattr(font, "face", None)
+    char_map = getattr(face, "charToGlyph", None)
+    return bool(char_map and codepoint in char_map)
+
+
+@lru_cache(maxsize=4096)
+def _fallback_page_number_font(codepoint: int) -> str | None:
+    index = _font_file_index()
+    ordered_paths: list[str] = []
+    seen: set[str] = set()
+    for candidate in _GENERIC_UNICODE_FONT_FILES:
+        for path in index.get(candidate.lower(), ()):
+            if path not in seen:
+                seen.add(path)
+                ordered_paths.append(path)
+    for paths in index.values():
+        for path in paths:
+            if path not in seen:
+                seen.add(path)
+                ordered_paths.append(path)
+    for path in ordered_paths:
+        registered = _register_ttf_font(path)
+        if registered and _font_has_glyph(registered, codepoint):
+            return registered
+    return None
+
+
+def _build_page_number_runs(text: str, logical_font: str) -> list[tuple[str, str]]:
+    primary = _resolve_page_number_font(logical_font)
+    runs: list[tuple[str, str]] = []
+    for char in text:
+        codepoint = ord(char)
+        font = primary
+        if not _font_has_glyph(primary, codepoint):
+            font = _fallback_page_number_font(codepoint) or primary
+        if runs and runs[-1][0] == font:
+            runs[-1] = (font, runs[-1][1] + char)
+        else:
+            runs.append((font, char))
+    return runs
+
+
+def _measure_page_number_runs(runs: list[tuple[str, str]], font_size: float) -> float:
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    return sum(stringWidth(chunk, font_name, font_size) for font_name, chunk in runs)
+
+
+def _fit_page_number_runs(
+    text: str,
+    logical_font: str,
+    font_size: float,
+    max_width: float,
+) -> tuple[list[tuple[str, str]], float, float]:
+    """Embedded-font runs, shrinking then ellipsizing so a slot never overflows the page."""
+    runs = _build_page_number_runs(text, logical_font)
+    width = _measure_page_number_runs(runs, font_size)
+    if width <= max_width or width <= 0:
+        return runs, font_size, width
+    effective_size = max(_MIN_PAGE_NUMBER_FONT_SIZE, font_size * max_width / width)
+    width = _measure_page_number_runs(runs, effective_size)
+    if width <= max_width:
+        return runs, effective_size, width
+
+    suffix = "..."
+    trimmed = text
+    while trimmed:
+        candidate = trimmed + suffix
+        runs = _build_page_number_runs(candidate, logical_font)
+        width = _measure_page_number_runs(runs, effective_size)
+        if width <= max_width:
+            return runs, effective_size, width
+        trimmed = trimmed[:-1]
+    runs = _build_page_number_runs(suffix, logical_font)
+    width = _measure_page_number_runs(runs, effective_size)
+    if width <= max_width:
+        return runs, effective_size, width
+    return [], effective_size, 0.0
 
 
 def _draw_page_number(
@@ -233,36 +523,54 @@ def _draw_page_number(
     font_size: int = 10,
     color: str = "gray",
     margin: float = 36.0,
+    bates_prefix: str = "",
+    bates_suffix: str = "",
+    bates_digits: int = DEFAULT_BATES_DIGITS,
+    date_str: str = "",
+    filename: str = "document",
+    file_n: int = 1,
 ):
     from reportlab.lib.colors import HexColor
+    from reportlab.pdfbase.pdfmetrics import stringWidth
 
-    c.setFont(font_name, font_size)
     c.setFillColor(HexColor(PAGE_NUMBER_COLORS.get((color or "gray").lower(), "#808080")))
 
-    text = _format_page_number(format_template, current_page, total_pages)
+    text = _format_page_number(
+        format_template,
+        current_page,
+        total_pages,
+        bates_prefix=bates_prefix,
+        bates_suffix=bates_suffix,
+        bates_digits=bates_digits,
+        date_str=date_str,
+        filename=filename,
+        file_n=file_n,
+    )
     m = float(margin)
-    x = width / 2.0
     y = m
 
     if "top" in position:
         y = height - m
 
+    max_width = max(1.0, float(width) - 2.0 * m)
+    runs, effective_size, text_width = _fit_page_number_runs(
+        text, font_name, float(font_size), max_width
+    )
+    if not runs:
+        return
+
     if "left" in position:
         x = m
-        align = "left"
     elif "right" in position:
-        x = width - m
-        align = "right"
+        x = float(width) - m - text_width
     else:
-        x = width / 2.0
-        align = "center"
+        x = (float(width) - text_width) / 2.0
 
-    if align == "left":
-        c.drawString(x, y, text)
-    elif align == "right":
-        c.drawRightString(x, y, text)
-    else:
-        c.drawCentredString(x, y, text)
+    cursor = x
+    for run_font, chunk in runs:
+        c.setFont(run_font, effective_size)
+        c.drawString(cursor, y, chunk)
+        cursor += stringWidth(chunk, run_font, effective_size)
 
 
 def create_page_number_pdf(
@@ -932,6 +1240,89 @@ def sign_pdf_task(
             cleanup_paths(output_path)
 
 
+def _stamp_pdf_reader_slots(
+    reader: PdfReader,
+    *,
+    target_indices: list[int],
+    start_number: int,
+    effective_total: int,
+    active_slots: dict[str, str],
+    font_name: str,
+    font_size: int,
+    color_key: str,
+    margin: float,
+    page_mode: str,
+    bates_prefix: str,
+    bates_suffix: str,
+    bates_digits: int,
+    date_str: str,
+    filename_stem: str,
+    file_n: int,
+) -> PdfWriter:
+    """Stamp all active header/footer/Bates slots onto a single in-memory canvas and merge."""
+    from reportlab.pdfgen import canvas
+
+    writer = PdfWriter()
+    number_by_index = {
+        page_idx: start_number + seq_idx for seq_idx, page_idx in enumerate(target_indices)
+    }
+
+    # Batched in-memory overlay (#21): one reportlab Canvas over a BytesIO,
+    # one overlay page per input page, each sized to that page's DISPLAY
+    # size so rotated/cropped pages get their stamps at the displayed
+    # position (#73); the merge below applies the rotation/crop transform.
+    overlay_buf = io.BytesIO()
+    c = canvas.Canvas(overlay_buf)
+    for idx, page in enumerate(reader.pages):
+        _, _, _, disp_w, disp_h = _page_display_geometry(page)
+        c.setPageSize((disp_w, disp_h))
+        if idx in number_by_index:
+            current_num = number_by_index[idx]
+            for slot_pos, slot_template in active_slots.items():
+                effective_position = resolve_page_number_position(slot_pos, idx + 1, page_mode)
+                _draw_page_number(
+                    c,
+                    disp_w,
+                    disp_h,
+                    current_num,
+                    effective_total,
+                    effective_position,
+                    format_template=slot_template,
+                    font_name=font_name,
+                    font_size=font_size,
+                    color=color_key,
+                    margin=margin,
+                    bates_prefix=bates_prefix,
+                    bates_suffix=bates_suffix,
+                    bates_digits=bates_digits,
+                    date_str=date_str,
+                    filename=filename_stem,
+                    file_n=file_n,
+                )
+        c.showPage()
+    c.save()
+    overlay_buf.seek(0)
+
+    num_reader = PdfReader(overlay_buf)
+    for idx, page in enumerate(reader.pages):
+        out_page = writer.add_page(page)
+        if idx not in number_by_index:
+            continue
+        rotation_deg, x0, y0, disp_w, disp_h = _page_display_geometry(out_page)
+        overlay_page = num_reader.pages[idx]
+        _merge_display_overlay(
+            out_page,
+            overlay_page,
+            rotation_deg,
+            x0,
+            y0,
+            disp_w,
+            disp_h,
+            translate_unrotated_origin=True,
+        )
+    return writer
+
+
 def add_page_numbers_task(
     file_path: str,
     position: str = "bottom-center",
@@ -945,8 +1336,16 @@ def add_page_numbers_task(
     margin: float = 36.0,
     original_filename: str | None = None,
     page_mode: str = "single",
+    *,
+    slots: dict[str, Any] | str | None = None,
+    bates_prefix: str = "",
+    bates_suffix: str = "",
+    bates_digits: int = DEFAULT_BATES_DIGITS,
+    date_format: str = DEFAULT_DATE_FORMAT,
+    file_n: int = 1,
+    total_number: int | None = None,
 ) -> FileArtifact:
-    """Stamp configurable page numbers onto selected PDF pages and return a FileArtifact."""
+    """Stamp configurable headers, footers, page numbers, or Bates stamps onto a PDF."""
     logger.info(
         f"Starting page numbering task for {file_path}. Position: {position}, mode: {page_mode}"
     )
@@ -961,7 +1360,18 @@ def add_page_numbers_task(
         color=color,
         margin=margin,
         page_mode=page_mode,
+        slots=slots,
+        bates_prefix=bates_prefix,
+        bates_suffix=bates_suffix,
+        bates_digits=bates_digits,
+        date_format=date_format,
+        file_start_number=file_n,
+        total_number=total_number,
     )
+    active_slots = resolve_page_number_slots(slots, position, template)
+    strftime_pattern = normalize_date_format(date_format)
+    date_str = datetime.now().strftime(strftime_pattern)
+    filename_stem = _sanitize_filename_stem(original_filename)
 
     file_path = resolve_path(file_path)
 
@@ -981,7 +1391,6 @@ def add_page_numbers_task(
         total_pages = len(reader.pages)
         validate_source_pages(total_pages)
         signatures_invalidated = has_digital_signature_reader(reader, file_path)
-        writer = PdfWriter()
         raw_indices = _parse_watermark_pages(pages, total_pages)
         target_indices = sorted({i for i in raw_indices if i >= skip_first})
         if not target_indices:
@@ -990,58 +1399,31 @@ def add_page_numbers_task(
                 f"{total_pages}-page document). Reduce skip_first or adjust the page range."
             )
 
-        number_by_index = {
-            page_idx: start_number + seq_idx for seq_idx, page_idx in enumerate(target_indices)
-        }
         numbered_total = start_number + len(target_indices) - 1
-
-        # Batched in-memory overlay (#21): one reportlab Canvas over a BytesIO,
-        # one overlay page per input page, each sized to that page's DISPLAY
-        # size so rotated/cropped pages get their number at the displayed
-        # position (#73); the merge below applies the rotation/crop transform.
-        from reportlab.pdfgen import canvas
-
-        overlay_buf = io.BytesIO()
-        c = canvas.Canvas(overlay_buf)
-        for idx, page in enumerate(reader.pages):
-            _, _, _, disp_w, disp_h = _page_display_geometry(page)
-            c.setPageSize((disp_w, disp_h))
-            if idx in number_by_index:
-                effective_position = resolve_page_number_position(position, idx + 1, page_mode)
-                _draw_page_number(
-                    c,
-                    disp_w,
-                    disp_h,
-                    number_by_index[idx],
-                    numbered_total,
-                    effective_position,
-                    format_template=template,
-                    font_name=font_name,
-                    font_size=font_size,
-                    color=color_key,
-                    margin=margin,
-                )
-            c.showPage()
-        c.save()
-        overlay_buf.seek(0)
-
-        num_reader = PdfReader(overlay_buf)
-        for idx, page in enumerate(reader.pages):
-            out_page = writer.add_page(page)
-            if idx not in number_by_index:
-                continue
-            rotation_deg, x0, y0, disp_w, disp_h = _page_display_geometry(out_page)
-            overlay_page = num_reader.pages[idx]
-            _merge_display_overlay(
-                out_page,
-                overlay_page,
-                rotation_deg,
-                x0,
-                y0,
-                disp_w,
-                disp_h,
-                translate_unrotated_origin=True,
+        effective_total = total_number if total_number is not None else numbered_total
+        if effective_total < numbered_total:
+            raise InvalidRequest(
+                "total_number must cover the highest page number in this document "
+                f"({numbered_total})."
             )
+        writer = _stamp_pdf_reader_slots(
+            reader,
+            target_indices=target_indices,
+            start_number=start_number,
+            effective_total=effective_total,
+            active_slots=active_slots,
+            font_name=font_name,
+            font_size=font_size,
+            color_key=color_key,
+            margin=margin,
+            page_mode=page_mode,
+            bates_prefix=bates_prefix,
+            bates_suffix=bates_suffix,
+            bates_digits=bates_digits,
+            date_str=date_str,
+            filename_stem=filename_stem,
+            file_n=file_n,
+        )
 
         with open(output_path, "wb") as f:
             writer.write(f)

@@ -1495,6 +1495,13 @@ def add_page_numbers(
     skip_first: int = Form(0),
     start_number: int = Form(1),
     format_template: str = Form("Page {n} of {total}"),
+    slots: str | None = Form(None),
+    bates_prefix: str = Form(""),
+    bates_suffix: str = Form(""),
+    bates_digits: int = Form(6),
+    date_format: str = Form("%Y-%m-%d"),
+    file_n: int = Form(1),
+    total_number: int | None = Form(None),
     font_name: str = Form("Helvetica"),
     font_size: int = Form(10),
     color: str = Form("gray"),
@@ -1512,6 +1519,13 @@ def add_page_numbers(
         color=color,
         margin=margin,
         page_mode=page_mode,
+        slots=slots,
+        bates_prefix=bates_prefix,
+        bates_suffix=bates_suffix,
+        bates_digits=bates_digits,
+        date_format=date_format,
+        file_start_number=file_n,
+        total_number=total_number,
     )
 
     relative_path = save_upload_file(file, ".pdf")
@@ -1529,6 +1543,13 @@ def add_page_numbers(
         margin=margin,
         original_filename=file.filename,
         page_mode=page_mode,
+        slots=slots,
+        bates_prefix=bates_prefix,
+        bates_suffix=bates_suffix,
+        bates_digits=bates_digits,
+        date_format=date_format,
+        file_n=file_n,
+        total_number=total_number,
     )
     return file_response(artifact, headers=_artifact_sig_headers(artifact))
 

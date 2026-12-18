@@ -87,6 +87,28 @@ function dropPdf(name = 'report.pdf') {
   fireEvent.drop(dropzone, { dataTransfer: { files: [file], types: ['Files'] } })
 }
 
+function dropPdfs(names: string[]) {
+  const files = names.map((name) => new File(['%PDF-1.4'], name, { type: 'application/pdf' }))
+  const dropzone = screen.getByRole('button', { name: /drop/i })
+  fireEvent.drop(dropzone, { dataTransfer: { files, types: ['Files'] } })
+}
+
+function makeBatchFetchMock() {
+  return vi.fn(async (_url: string, init?: RequestInit) => {
+    const form = init?.body as FormData
+    const file = form.get('file') as File
+    return {
+      ok: true,
+      status: 200,
+      headers: new Headers({
+        'content-type': 'application/pdf',
+        'content-disposition': `attachment; filename="numbered_${file.name}"`,
+      }),
+      blob: async () => new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+    }
+  })
+}
+
 describe('/add-page-numbers workspace', () => {
   let urlSeq = 0
 
@@ -170,10 +192,14 @@ describe('/add-page-numbers workspace', () => {
     const stepper = await screen.findByRole('group', { name: 'Preview page navigation' })
     await within(stepper).findByText('Page 1 of 4')
 
-    // Enable Facing pages and select Footer Right
+    // Enable Facing pages, activate Footer Right with template, and deactivate Footer Center
     fireEvent.click(screen.getByRole('button', { name: 'Facing pages' }))
     fireEvent.click(screen.getByRole('button', { name: 'Footer Right' }))
-    expect(screen.getByText('Odd: Footer Right · Even: Footer Left')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Footer Right template'), {
+      target: { value: 'Page {n} of {total}' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Footer Center' }))
+    expect(screen.getByText(/Odd: Footer Right · Even: Footer Left/)).toBeInTheDocument()
 
     // Enable Skip cover -> page 1 has no overlay
     fireEvent.click(screen.getByRole('switch', { name: 'Skip cover' }))
@@ -203,31 +229,133 @@ describe('/add-page-numbers workspace', () => {
     expect(within(dialog).getByText('Odd · Primary')).toBeInTheDocument()
   })
 
-  it('submits page_mode and expanded style options in FormData', async () => {
+  it('submits multi-zone slots, Bates options, page_mode, and expanded style options in FormData', async () => {
     render(<AddPageNumbersPage />)
-    dropPdf()
+    dropPdf('Q3_Report.pdf')
 
     const stepper = await screen.findByRole('group', { name: 'Preview page navigation' })
     await within(stepper).findByText('Page 1 of 4')
 
     fireEvent.click(screen.getByRole('button', { name: 'Facing pages' }))
+
+    // Activate Header Left and set title
+    fireEvent.click(screen.getByRole('button', { name: 'Header Left' }))
+    fireEvent.change(screen.getByLabelText('Header Left template'), {
+      target: { value: 'Q3 Compliance Report' },
+    })
+
+    // Activate Footer Right and insert {bates} chip
     fireEvent.click(screen.getByRole('button', { name: 'Footer Right' }))
+    fireEvent.click(screen.getByRole('button', { name: '{bates}' }))
+
+    // Deactivate default Footer Center
+    fireEvent.click(screen.getByRole('button', { name: 'Footer Center' }))
+
+    // Configure Bates prefix, digits, and start number
+    fireEvent.change(screen.getByLabelText('Prefix'), { target: { value: 'EXH-' } })
+    fireEvent.change(screen.getByLabelText('Digits'), { target: { value: '6' } })
+    fireEvent.change(screen.getByLabelText('Start numbering at'), { target: { value: '1' } })
+    expect(screen.getByTestId('bates-live-example')).toHaveTextContent('EXH-000001')
+
+    // Verify both overlays render simultaneously in live preview
+    expect(screen.getByTestId('preview-slot-top-left')).toHaveTextContent('Q3 Compliance Report')
+    expect(screen.getByTestId('preview-slot-bottom-right')).toHaveTextContent('EXH-000001')
+
     fireEvent.change(screen.getByLabelText('Font'), { target: { value: 'Times-Bold' } })
     fireEvent.click(screen.getByRole('button', { name: 'Red' }))
     fireEvent.change(screen.getByLabelText(/Font Size/), { target: { value: '24' } })
     fireEvent.change(screen.getByLabelText('Margin (pt)'), { target: { value: '72' } })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Add Page Numbers' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Apply Headers, Footers & Bates' }))
 
     await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
     const [endpoint, formData] = mocks.submitJob.mock.calls[0] as [string, FormData]
     expect(endpoint).toBe('/api/v1/add-page-numbers')
     expect(formData.get('page_mode')).toBe('facing')
-    expect(formData.get('position')).toBe('bottom-right')
+    expect(JSON.parse(String(formData.get('slots')))).toEqual({
+      'top-left': 'Q3 Compliance Report',
+      'bottom-right': '{bates}',
+    })
+    expect(formData.get('bates_prefix')).toBe('EXH-')
+    expect(formData.get('bates_digits')).toBe('6')
     expect(formData.get('font_name')).toBe('Times-Bold')
     expect(formData.get('color')).toBe('red')
     expect(formData.get('font_size')).toBe('24')
     expect(formData.get('margin')).toBe('72')
+  })
+
+  it('stamps ordered multi-file packets through per-file requests with continuous numbering', async () => {
+    const fetchMock = makeBatchFetchMock()
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<AddPageNumbersPage />)
+    dropPdfs(['exhibit_a.pdf', 'exhibit_b.pdf', 'exhibit_c.pdf'])
+
+    expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Process 3 files' })).toBeInTheDocument()
+    const continuousSwitch = screen.getByRole('switch', {
+      name: /Continuous Bates across batch/,
+    })
+    expect(continuousSwitch).toHaveAttribute('aria-checked', 'true')
+
+    fireEvent.change(screen.getByLabelText('Footer Center template'), {
+      target: { value: '{bates}' },
+    })
+    fireEvent.change(screen.getByLabelText('Prefix'), { target: { value: 'EXH-' } })
+    fireEvent.change(screen.getByLabelText('Digits'), { target: { value: '6' } })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Process 3 files' }))
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
+    await waitFor(() => expect(screen.getAllByText('Done')).toHaveLength(3))
+
+    const byName = new Map<string, FormData>()
+    for (const [url, init] of fetchMock.mock.calls as Array<[string, RequestInit]>) {
+      expect(url).toContain('/api/v1/add-page-numbers')
+      expect(url).not.toContain('/batch-bates')
+      const form = init.body as FormData
+      const file = form.get('file') as File
+      byName.set(file.name, form)
+    }
+    expect([...byName.keys()].sort()).toEqual([
+      'exhibit_a.pdf',
+      'exhibit_b.pdf',
+      'exhibit_c.pdf',
+    ])
+    const expected = [
+      ['exhibit_a.pdf', '1', '1'],
+      ['exhibit_b.pdf', '5', '2'],
+      ['exhibit_c.pdf', '9', '3'],
+    ] as const
+    for (const [name, start, fileN] of expected) {
+      const form = byName.get(name)!
+      expect(JSON.parse(String(form.get('slots')))).toEqual({ 'bottom-center': '{bates}' })
+      expect(form.get('bates_prefix')).toBe('EXH-')
+      expect(form.get('bates_digits')).toBe('6')
+      expect(form.get('start_number')).toBe(start)
+      expect(form.get('total_number')).toBe('12')
+      expect(form.get('file_n')).toBe(fileN)
+    }
+  })
+
+  it('restarts numbering per file when continuous batch mode is disabled', async () => {
+    const fetchMock = makeBatchFetchMock()
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<AddPageNumbersPage />)
+    dropPdfs(['one.pdf', 'two.pdf'])
+    expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
+    fireEvent.click(
+      await screen.findByRole('switch', { name: /Continuous Bates across batch/ }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    for (const [_url, init] of fetchMock.mock.calls as Array<[string, RequestInit]>) {
+      const form = init.body as FormData
+      expect(form.get('start_number')).toBe('1')
+      expect(form.get('total_number')).toBeNull()
+    }
   })
 
   it('guards Remove, Replace, and beforeunload when settings are modified, and clears on completion', async () => {
@@ -282,8 +410,8 @@ describe('/add-page-numbers workspace', () => {
         'content-disposition': 'attachment; filename="numbered_report.pdf"',
       }),
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Add Page Numbers' }))
-    expect(await screen.findByText('Page Numbers Added!')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Apply Headers, Footers & Bates' }))
+    expect(await screen.findByText('Headers, Footers & Numbers Added!')).toBeInTheDocument()
     expect(isUnloadPrevented()).toBe(false)
   })
 
@@ -304,10 +432,10 @@ describe('/add-page-numbers workspace', () => {
     fireEvent.click(screen.getByText('Single page'))
     expect(isUnloadPrevented()).toBe(false)
 
-    // position
+    // zone toggle on and back off
     fireEvent.click(screen.getByLabelText('Header Left'))
     expect(isUnloadPrevented()).toBe(true)
-    fireEvent.click(screen.getByLabelText('Footer Center'))
+    fireEvent.click(screen.getByLabelText('Header Left'))
     expect(isUnloadPrevented()).toBe(false)
 
     // skipFirst
@@ -331,13 +459,18 @@ describe('/add-page-numbers workspace', () => {
     fireEvent.change(startInput, { target: { value: '1' } })
     expect(isUnloadPrevented()).toBe(false)
 
-    // formatPreset & customTemplate
-    const formatSelect = screen.getByLabelText(/Format/)
-    fireEvent.change(formatSelect, { target: { value: 'custom' } })
+    // zone template
+    const templateInput = screen.getByLabelText('Footer Center template')
+    fireEvent.change(templateInput, { target: { value: 'P{n}' } })
     expect(isUnloadPrevented()).toBe(true)
-    fireEvent.change(screen.getByLabelText('Custom format template'), { target: { value: 'P{n}' } })
+    fireEvent.change(templateInput, { target: { value: 'Page {n} of {total}' } })
+    expect(isUnloadPrevented()).toBe(false)
+
+    // batesPrefix
+    const prefixInput = screen.getByLabelText('Prefix')
+    fireEvent.change(prefixInput, { target: { value: 'EXH-' } })
     expect(isUnloadPrevented()).toBe(true)
-    fireEvent.change(formatSelect, { target: { value: 'Page {n} of {total}' } })
+    fireEvent.change(prefixInput, { target: { value: '' } })
     expect(isUnloadPrevented()).toBe(false)
 
     // margin & marginInput

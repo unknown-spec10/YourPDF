@@ -394,6 +394,43 @@ describe('workflow sharing and persistence', () => {
     expect(
       validateSteps([{ ...makeStep('page_numbers'), options: { skip_first: 1_000_001 } }]),
     ).toMatch(/skip first/i)
+    expect(
+      validateSteps([
+        {
+          ...makeStep('page_numbers'),
+          options: {
+            slots: { 'top-left': 'Case #42', 'bottom-right': '{bates}' },
+            bates_prefix: 'DISC-',
+            bates_digits: 6,
+            date_format: 'YYYY-MM-DD',
+          },
+        },
+      ]),
+    ).toBeNull()
+    expect(
+      validateSteps([
+        { ...makeStep('page_numbers'), options: { slots: { 'middle-center': 'Nope' } } },
+      ]),
+    ).toMatch(/zone/i)
+    expect(
+      validateSteps([{ ...makeStep('page_numbers'), options: { slots: {} } }]),
+    ).toMatch(/at least one/i)
+    expect(
+      validateSteps([
+        { ...makeStep('page_numbers'), options: { slots: { 'top-left': 'X'.repeat(121) } } },
+      ]),
+    ).toMatch(/120/i)
+    expect(
+      validateSteps([
+        { ...makeStep('page_numbers'), options: { bates_prefix: 'P'.repeat(41) } },
+      ]),
+    ).toMatch(/Bates prefix/i)
+    expect(
+      validateSteps([{ ...makeStep('page_numbers'), options: { bates_digits: 11 } }]),
+    ).toMatch(/Bates digits/i)
+    expect(
+      validateSteps([{ ...makeStep('page_numbers'), options: { date_format: '%Q' } }]),
+    ).toMatch(/date format/i)
     // a JSON bool is not a numeric permissions flag on either layer
     expect(
       validateSteps([

@@ -2223,9 +2223,7 @@ def test_pdf_to_pptx_editable_always_ocr_preserves_logo_on_scanned_page(client, 
     pictures = [s for s in slide.shapes if s.shape_type == MSO_SHAPE_TYPE.PICTURE]
     # The full-page scan image is skipped, but the small logo remains.
     assert len(pictures) == 1
-    assert "Forced OCR Slide Heading" in " ".join(
-        s.text for s in slide.shapes if s.has_text_frame
-    )
+    assert "Forced OCR Slide Heading" in " ".join(s.text for s in slide.shapes if s.has_text_frame)
 
 
 def test_pdf_to_pptx_subset_selection_passes_render_budget(client, monkeypatch):

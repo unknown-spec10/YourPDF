@@ -7,6 +7,7 @@ unselected pages at their original ``/MediaBox`` dimensions.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import math
 import os
@@ -369,8 +370,8 @@ def _make_target_mapper(
     clip_rect: Any,
     pymupdf: Any,
 ):
-    source_region = clip_rect if clip_rect is not None else pymupdf.Rect(
-        0, 0, visual_width, visual_height
+    source_region = (
+        clip_rect if clip_rect is not None else pymupdf.Rect(0, 0, visual_width, visual_height)
     )
     scale_x = dest_rect.width / source_region.width if source_region.width else 1.0
     scale_y = dest_rect.height / source_region.height if source_region.height else 1.0
@@ -437,7 +438,9 @@ def _copy_page_interactive_content(
             quads = []
             for i in range(0, len(points), 4):
                 if i + 3 < len(points):
-                    quads.append(pymupdf.Quad(points[i], points[i + 1], points[i + 2], points[i + 3]))
+                    quads.append(
+                        pymupdf.Quad(points[i], points[i + 1], points[i + 2], points[i + 3])
+                    )
             new_annot = fn(quads) if quads else fn(mapped)
         elif annot_type == 4:
             new_annot = dest_page.add_rect_annot(mapped)
@@ -456,7 +459,9 @@ def _copy_page_interactive_content(
             vertices = annot.vertices or []
             points = [map_point(float(pt[0]), float(pt[1])) for pt in vertices]
             if len(points) >= 3:
-                add = dest_page.add_polygon_annot if annot_type == 6 else dest_page.add_polyline_annot
+                add = (
+                    dest_page.add_polygon_annot if annot_type == 6 else dest_page.add_polyline_annot
+                )
                 new_annot = add(points)
         elif annot_type == 15:  # Ink
             strokes = []
@@ -470,19 +475,15 @@ def _copy_page_interactive_content(
             continue
         colors = annot.colors or {}
         if colors.get("stroke") or colors.get("fill"):
-            try:
+            with contextlib.suppress(Exception):
                 new_annot.set_colors(
                     stroke=colors.get("stroke") or None,
                     fill=colors.get("fill") or None,
                 )
-            except Exception:
-                pass
         if annot.opacity is not None and annot.opacity >= 0:
-            try:
+            with contextlib.suppress(Exception):
                 new_annot.set_opacity(annot.opacity)
-            except Exception:
-                pass
-        try:
+        with contextlib.suppress(Exception):
             new_annot.set_info(
                 {
                     key: value
@@ -490,20 +491,14 @@ def _copy_page_interactive_content(
                     if key in ("content", "title", "subject", "creationDate", "modDate")
                 }
             )
-        except Exception:
-            pass
-        try:
+        with contextlib.suppress(Exception):
             new_annot.update()
-        except Exception:
-            pass
 
     for link in source_page.get_links() or []:
         new_link = {k: v for k, v in link.items() if k not in ("xref", "id")}
         new_link["from"] = map_rect(link["from"])
-        try:
+        with contextlib.suppress(Exception):
             dest_page.insert_link(new_link)
-        except Exception:
-            pass
 
     for widget in source_page.widgets() or []:
         original_rect = widget.rect

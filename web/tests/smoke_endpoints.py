@@ -520,6 +520,20 @@ def build_cases(pdf: bytes) -> list[Case]:
             expect_type=PDF,
         ),
         Case(
+            "pdf/add-page-numbers (header/footer Bates)",
+            "/api/v1/add-page-numbers",
+            pdf_file,
+            {
+                "slots": json.dumps(
+                    {"top-left": "{filename}", "bottom-right": "{bates} · Page {n} of {total}"}
+                ),
+                "bates_prefix": "EXH-",
+                "bates_digits": "6",
+                "date_format": "YYYY-MM-DD",
+            },
+            expect_type=PDF,
+        ),
+        Case(
             "pdf/ocr",
             "/api/v1/ocr",
             scanned_pdf_file,

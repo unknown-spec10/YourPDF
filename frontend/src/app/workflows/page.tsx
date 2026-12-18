@@ -114,7 +114,13 @@ import {
 } from '@/lib/workflows'
 import { METADATA_MODE_OPTIONS, METADATA_STANDARD_FIELDS } from '@/lib/metadata'
 import {
+  PAGE_NUMBER_BATES_AFFIX_MAX_LENGTH,
+  PAGE_NUMBER_BATES_DIGITS_DEFAULT,
+  PAGE_NUMBER_BATES_DIGITS_MAX,
+  PAGE_NUMBER_BATES_DIGITS_MIN,
   PAGE_NUMBER_COLOR_OPTIONS,
+  PAGE_NUMBER_DATE_FORMAT_DEFAULT,
+  PAGE_NUMBER_DATE_FORMAT_OPTIONS,
   PAGE_NUMBER_FONT_OPTIONS,
   PAGE_NUMBER_FONT_SIZE_MAX,
   PAGE_NUMBER_FONT_SIZE_MIN,
@@ -123,7 +129,10 @@ import {
   PAGE_NUMBER_MARGIN_MAX,
   PAGE_NUMBER_MARGIN_MIN,
   PAGE_NUMBER_MODE_OPTIONS,
+  PAGE_NUMBER_POSITION_LABELS,
   PAGE_NUMBER_POSITION_OPTIONS,
+  PAGE_NUMBER_SLOT_ORDER,
+  PAGE_NUMBER_SLOT_TEMPLATE_MAX_LENGTH,
   PAGE_NUMBER_START_MAX,
   PAGE_NUMBER_START_MIN,
 } from '@/lib/pageNumbers'
@@ -373,6 +382,9 @@ function buildWorkflowFormData(
           if (normalized.start_number !== undefined) {
             normalized.start_number = Number(normalized.start_number)
           }
+          if (normalized.bates_digits !== undefined) {
+            normalized.bates_digits = Number(normalized.bates_digits)
+          }
           if (normalized.font_size !== undefined) {
             normalized.font_size = Number(normalized.font_size)
           }
@@ -472,6 +484,11 @@ const WATERMARK_ADVANCED_FIELDS = ['position', 'layer', 'tile'] as const
 const PAGE_NUMBERS_ADVANCED_FIELDS = [
   'page_mode',
   'format_template',
+  'slots',
+  'bates_prefix',
+  'bates_suffix',
+  'bates_digits',
+  'date_format',
   'start_number',
   'skip_first',
   'pages',
@@ -480,6 +497,20 @@ const PAGE_NUMBERS_ADVANCED_FIELDS = [
   'color',
   'margin',
 ] as const
+
+const PAGE_NUMBER_DATE_FORMAT_ALIASES: Record<string, string> = {
+  '%Y-%m-%d': 'YYYY-MM-DD',
+  '%m/%d/%Y': 'MM/DD/YYYY',
+  '%d/%m/%Y': 'DD/MM/YYYY',
+  '%b %d, %Y': 'MMM DD, YYYY',
+  '%B %d, %Y': 'MMMM DD, YYYY',
+}
+
+function normalizeWorkflowDateFormat(value: unknown): string {
+  const raw = typeof value === 'string' ? value.trim() : ''
+  if (!raw) return PAGE_NUMBER_DATE_FORMAT_DEFAULT
+  return PAGE_NUMBER_DATE_FORMAT_ALIASES[raw] ?? raw
+}
 const OCR_CLEANUP_FIELDS = [
   'mode',
   'dpi',
@@ -2158,6 +2189,16 @@ function StepOptions({
     )
     const showCustomFormat = customFormatMode || !isPresetFormat
     const formatSelectValue = showCustomFormat ? '__custom__' : currentTemplate
+    const currentSlots = isPlainRecord(step.options.slots) ? step.options.slots : {}
+    const currentDateFormat = normalizeWorkflowDateFormat(step.options.date_format)
+    const updateZoneSlot = (position: string, value: string) => {
+      const next: Record<string, string> = {}
+      for (const zone of PAGE_NUMBER_SLOT_ORDER) {
+        const candidate = zone === position ? value : currentSlots[zone]
+        if (typeof candidate === 'string' && candidate.length > 0) next[zone] = candidate
+      }
+      onChange('slots', Object.keys(next).length > 0 ? next : undefined)
+    }
     const pageNumbersAdvancedErrors = countFieldErrors(fieldErrors, PAGE_NUMBERS_ADVANCED_FIELDS)
 
     return (
@@ -2281,6 +2322,122 @@ function StepOptions({
               )}
             </FormField>
           )}
+          <div className="flex flex-col gap-1">
+            <span className="text-[10px] text-muted">Header &amp; footer zones (optional)</span>
+            <div className="grid grid-cols-2 gap-1.5">
+              {PAGE_NUMBER_SLOT_ORDER.map((position) => (
+                <FormField
+                  key={position}
+                  label={PAGE_NUMBER_POSITION_LABELS[position]}
+                  className="flex flex-col gap-1 min-w-0"
+                  labelClassName="text-[10px] text-muted"
+                >
+                  {(fieldProps) => (
+                    <input
+                      {...fieldProps}
+                      aria-label={`Page number ${PAGE_NUMBER_POSITION_LABELS[position]} zone template`}
+                      maxLength={PAGE_NUMBER_SLOT_TEMPLATE_MAX_LENGTH}
+                      value={typeof currentSlots[position] === 'string' ? String(currentSlots[position]) : ''}
+                      onChange={(event) => updateZoneSlot(position, event.target.value)}
+                      placeholder="e.g. Page {n} of {total}"
+                      className={`h-7 w-full rounded-md border bg-background px-1.5 font-mono text-[11px] text-foreground ${controlBorderClass(Boolean(fieldErrors.slots))}`}
+                    />
+                  )}
+                </FormField>
+              ))}
+            </div>
+            {fieldErrors.slots && <p className={STEP_ERROR_CLASS}>{fieldErrors.slots}</p>}
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            <FormField
+              label="Bates prefix"
+              error={fieldErrors.bates_prefix}
+              className="flex flex-col gap-1 min-w-0"
+              labelClassName="text-[10px] text-muted"
+              errorClassName={STEP_ERROR_CLASS}
+            >
+              {(fieldProps) => (
+                <input
+                  {...fieldProps}
+                  aria-label="Page number Bates prefix"
+                  maxLength={PAGE_NUMBER_BATES_AFFIX_MAX_LENGTH}
+                  value={String(step.options.bates_prefix ?? '')}
+                  onChange={(event) => onChange('bates_prefix', event.target.value)}
+                  placeholder="EXH-"
+                  className={`h-7 w-full rounded-md border bg-background px-1.5 font-mono text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.bates_prefix))}`}
+                />
+              )}
+            </FormField>
+            <FormField
+              label="Bates suffix"
+              error={fieldErrors.bates_suffix}
+              className="flex flex-col gap-1 min-w-0"
+              labelClassName="text-[10px] text-muted"
+              errorClassName={STEP_ERROR_CLASS}
+            >
+              {(fieldProps) => (
+                <input
+                  {...fieldProps}
+                  aria-label="Page number Bates suffix"
+                  maxLength={PAGE_NUMBER_BATES_AFFIX_MAX_LENGTH}
+                  value={String(step.options.bates_suffix ?? '')}
+                  onChange={(event) => onChange('bates_suffix', event.target.value)}
+                  placeholder="optional"
+                  className={`h-7 w-full rounded-md border bg-background px-1.5 font-mono text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.bates_suffix))}`}
+                />
+              )}
+            </FormField>
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            <FormField
+              label="Bates digits"
+              error={fieldErrors.bates_digits}
+              className="flex flex-col gap-1 min-w-0"
+              labelClassName="text-[10px] text-muted"
+              errorClassName={STEP_ERROR_CLASS}
+            >
+              {(fieldProps) => (
+                <input
+                  {...fieldProps}
+                  aria-label="Page number Bates digits"
+                  type="number"
+                  min={PAGE_NUMBER_BATES_DIGITS_MIN}
+                  max={PAGE_NUMBER_BATES_DIGITS_MAX}
+                  step={1}
+                  value={
+                    step.options.bates_digits === undefined
+                      ? String(PAGE_NUMBER_BATES_DIGITS_DEFAULT)
+                      : String(step.options.bates_digits)
+                  }
+                  onChange={(event) => onChange('bates_digits', event.target.value)}
+                  className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors.bates_digits))}`}
+                />
+              )}
+            </FormField>
+            <FormField
+              label="Date format"
+              error={fieldErrors.date_format}
+              className="flex flex-col gap-1 min-w-0"
+              labelClassName="text-[10px] text-muted"
+              errorClassName={STEP_ERROR_CLASS}
+            >
+              {(fieldProps) => (
+                <select
+                  {...fieldProps}
+                  aria-label="Page number date format"
+                  value={currentDateFormat}
+                  onChange={(event) => onChange('date_format', event.target.value)}
+                  className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.date_format))}`}
+                >
+                  {PAGE_NUMBER_DATE_FORMAT_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </FormField>
+          </div>
           <div className="grid grid-cols-2 gap-1.5">
             <FormField
               label="Start number"

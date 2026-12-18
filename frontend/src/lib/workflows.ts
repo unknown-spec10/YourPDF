@@ -29,7 +29,11 @@ import {
   type NupPaperSize,
 } from '@/lib/nupLayout'
 import {
+  PAGE_NUMBER_BATES_AFFIX_MAX_LENGTH,
+  PAGE_NUMBER_BATES_DIGITS_MAX,
+  PAGE_NUMBER_BATES_DIGITS_MIN,
   PAGE_NUMBER_COLOR_OPTIONS,
+  PAGE_NUMBER_DATE_FORMAT_OPTIONS,
   PAGE_NUMBER_FONT_OPTIONS,
   PAGE_NUMBER_FONT_SIZE_MAX,
   PAGE_NUMBER_FONT_SIZE_MIN,
@@ -39,6 +43,7 @@ import {
   PAGE_NUMBER_MODE_OPTIONS,
   PAGE_NUMBER_POSITION_OPTIONS,
   PAGE_NUMBER_SKIP_FIRST_MAX,
+  PAGE_NUMBER_SLOT_TEMPLATE_MAX_LENGTH,
   PAGE_NUMBER_START_MAX,
   PAGE_NUMBER_START_MIN,
 } from '@/lib/pageNumbers'
@@ -151,6 +156,14 @@ const PAGE_NUMBER_POSITIONS = new Set<string>(PAGE_NUMBER_POSITION_OPTIONS.map((
 const PAGE_NUMBER_MODES = new Set<string>(PAGE_NUMBER_MODE_OPTIONS.map((o) => o.value))
 const PAGE_NUMBER_FONTS = new Set<string>(PAGE_NUMBER_FONT_OPTIONS.map((o) => o.value))
 const PAGE_NUMBER_COLORS = new Set<string>(PAGE_NUMBER_COLOR_OPTIONS.map((o) => o.value))
+const PAGE_NUMBER_DATE_FORMATS = new Set<string>([
+  ...PAGE_NUMBER_DATE_FORMAT_OPTIONS.map((o) => o.value),
+  '%Y-%m-%d',
+  '%m/%d/%Y',
+  '%d/%m/%Y',
+  '%b %d, %Y',
+  '%B %d, %Y',
+])
 const OCR_MODES = new Set(['skip', 'force', 'redo'])
 const OCR_CLEANUP_MODES = new Set(['ocr_clean', 'bw_print', 'color_clean'])
 const OCR_ENHANCE_DPI_MIN = 150
@@ -459,6 +472,71 @@ function validateStepFields(
       const template = String(step.options.format_template)
       if (!template.trim() || template.length > PAGE_NUMBER_FORMAT_MAX_LENGTH) {
         errors.format_template = `Page Numbers format template must be 1 to ${PAGE_NUMBER_FORMAT_MAX_LENGTH} characters.`
+      }
+    }
+    if (step.options.slots !== undefined && step.options.slots !== null) {
+      const slots = step.options.slots
+      if (typeof slots !== 'object' || Array.isArray(slots)) {
+        errors.slots = 'Page Numbers header/footer zones must be an object mapping positions to templates.'
+      } else {
+        let hasText = false
+        let invalidMessage: string | null = null
+        for (const [key, value] of Object.entries(slots as Record<string, unknown>)) {
+          if (!PAGE_NUMBER_POSITIONS.has(key)) {
+            invalidMessage = `Page Numbers zone "${key}" is invalid.`
+            break
+          }
+          if (value !== null && typeof value !== 'string') {
+            invalidMessage = `Page Numbers zone "${key}" template must be a string.`
+            break
+          }
+          if (typeof value === 'string') {
+            if (value.length > PAGE_NUMBER_SLOT_TEMPLATE_MAX_LENGTH) {
+              invalidMessage = `Page Numbers zone "${key}" template must be ${PAGE_NUMBER_SLOT_TEMPLATE_MAX_LENGTH} characters or fewer.`
+              break
+            }
+            if (value.trim()) hasText = true
+          }
+        }
+        if (invalidMessage) {
+          errors.slots = invalidMessage
+        } else if (!hasText) {
+          errors.slots = 'At least one header or footer zone must contain text.'
+        }
+      }
+    }
+    if (step.options.bates_prefix !== undefined) {
+      if (
+        typeof step.options.bates_prefix !== 'string' ||
+        step.options.bates_prefix.length > PAGE_NUMBER_BATES_AFFIX_MAX_LENGTH
+      ) {
+        errors.bates_prefix = `Page Numbers Bates prefix must be ${PAGE_NUMBER_BATES_AFFIX_MAX_LENGTH} characters or fewer.`
+      }
+    }
+    if (step.options.bates_suffix !== undefined) {
+      if (
+        typeof step.options.bates_suffix !== 'string' ||
+        step.options.bates_suffix.length > PAGE_NUMBER_BATES_AFFIX_MAX_LENGTH
+      ) {
+        errors.bates_suffix = `Page Numbers Bates suffix must be ${PAGE_NUMBER_BATES_AFFIX_MAX_LENGTH} characters or fewer.`
+      }
+    }
+    if (step.options.bates_digits !== undefined) {
+      const raw = String(step.options.bates_digits).trim()
+      const digits = Number(step.options.bates_digits)
+      if (
+        !raw ||
+        !Number.isInteger(digits) ||
+        digits < PAGE_NUMBER_BATES_DIGITS_MIN ||
+        digits > PAGE_NUMBER_BATES_DIGITS_MAX
+      ) {
+        errors.bates_digits = `Page Numbers Bates digits must be a whole number between ${PAGE_NUMBER_BATES_DIGITS_MIN} and ${PAGE_NUMBER_BATES_DIGITS_MAX}.`
+      }
+    }
+    if (step.options.date_format !== undefined) {
+      const dateFormat = String(step.options.date_format).trim()
+      if (!dateFormat || dateFormat.length > 30 || !PAGE_NUMBER_DATE_FORMATS.has(dateFormat)) {
+        errors.date_format = 'Page Numbers date format is invalid.'
       }
     }
     if (step.options.font_name !== undefined) {
@@ -1112,7 +1190,7 @@ const NUMERIC_OPTION_KEYS: Partial<Record<WorkflowTool, readonly string[]>> = {
   crop: ['x0', 'y0', 'x1', 'y1'],
   nup: ['pages_per_sheet', 'margin', 'spacing'],
   watermark: ['opacity', 'rotation', 'font_size', 'image_scale'],
-  page_numbers: ['skip_first', 'start_number', 'font_size', 'margin'],
+  page_numbers: ['skip_first', 'start_number', 'bates_digits', 'font_size', 'margin'],
   ocr: ['dpi'],
   protect: ['permissions_flag'],
 }

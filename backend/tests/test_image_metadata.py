@@ -855,9 +855,7 @@ def test_inspect_png_legacy_raw_profile_exif_without_load():
 
 
 def test_inspect_header_only_accepts_truncated_pixel_payload(client):
-    raw, _, _ = _make_image_with_metadata(
-        "JPEG", include_icc=False, include_xmp_iptc=False
-    )
+    raw, _, _ = _make_image_with_metadata("JPEG", include_icc=False, include_xmp_iptc=False)
     truncated = raw[:-512] + b"\xff\xd9"
     # The file opens from headers but its pixel payload cannot be decoded.
     with tempfile.TemporaryDirectory() as tmp:

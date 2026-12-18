@@ -110,6 +110,7 @@ export default function ImageMetadataPage() {
   useEffect(() => {
     return () => {
       inspectAbortRef.current?.abort()
+      inspectAbortRef.current = null
     }
   }, [])
 
@@ -128,7 +129,7 @@ export default function ImageMetadataPage() {
     setInspectErrorCode(null)
     setIsInspecting(false)
     job.reset()
-  }, [job])
+  }, [job.reset])
 
   const handleBatchEscalate = useCallback(() => {
     inspectAbortRef.current?.abort()
@@ -139,7 +140,7 @@ export default function ImageMetadataPage() {
     setInspectErrorCode(null)
     setInspectData(null)
     job.reset()
-  }, [job])
+  }, [job.reset])
 
   const handleRetry = useCallback(() => {
     if (inspectError && file) {
@@ -147,7 +148,7 @@ export default function ImageMetadataPage() {
       return
     }
     job.reset()
-  }, [file, inspectError, job, runInspect])
+  }, [file, inspectError, job.reset, runInspect])
 
   const handleSubmit = async () => {
     if (!file || isInspecting || !inspectData) return

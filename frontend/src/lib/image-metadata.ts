@@ -166,9 +166,9 @@ export function formatImageMetadataTagLabel(rawKey: string): string {
   if (trimmed.startsWith('PNG:')) {
     const inner = trimmed.slice(4).trim()
     if (!inner) return 'PNG text'
-    const knownPng = KNOWN_PNG_KEYS[inner.toLowerCase()]
-    if (knownPng) {
-      return `PNG text: ${knownPng}`
+    const pngKey = inner.toLowerCase()
+    if (Object.prototype.hasOwnProperty.call(KNOWN_PNG_KEYS, pngKey)) {
+      return `PNG text: ${KNOWN_PNG_KEYS[pngKey]}`
     }
     return `PNG text: ${humanizeUnknownKey(inner)}`
   }
@@ -255,14 +255,13 @@ export function formatScrubDoneBody(
   let tagSentence: string
   if (tagCount === 0) {
     tagSentence = inspectData.has_gps
-      ? '0 metadata tags were detected, and GPS location data was removed while keeping visual orientation.'
-      : '0 metadata tags were detected (no GPS location was present). A verified metadata-free copy was saved while keeping visual orientation.'
+      ? 'No metadata tags were detected, and GPS location data was removed while keeping visual orientation.'
+      : 'No metadata tags were detected (no GPS location was present). A metadata-free copy was saved while keeping visual orientation.'
   } else {
-    const tagPhrase = tagCount === 1 ? '1 metadata tag' : `${tagCount} metadata tags`
     const gpsPhrase = inspectData.has_gps
-      ? 'including GPS location'
-      : 'no GPS location was present'
-    tagSentence = `Removed ${tagPhrase} (${gpsPhrase}) while keeping visual orientation.`
+      ? ', including GPS location,'
+      : ' (no GPS location was present)'
+    tagSentence = `Removed the detected metadata${gpsPhrase} while keeping visual orientation.`
   }
 
   let profileSentence: string

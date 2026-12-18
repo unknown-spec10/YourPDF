@@ -95,6 +95,9 @@ describe('formatImageMetadataTagLabel', () => {
     expect(formatImageMetadataTagLabel('CustomCameraTag')).toBe('Custom camera tag')
     expect(formatImageMetadataTagLabel('my_custom_field')).toBe('My custom field')
     expect(formatImageMetadataTagLabel('GPSImgDirection')).toBe('GPS img direction')
+    expect(formatImageMetadataTagLabel('PNG:constructor')).toBe('PNG text: Constructor')
+    expect(formatImageMetadataTagLabel('PNG:__proto__')).toBe('PNG text: Proto')
+    expect(formatImageMetadataTagLabel('PNG:toString')).toBe('PNG text: To string')
   })
 })
 
@@ -128,19 +131,19 @@ describe('formatHiddenSummary and formatColorProfileSummary', () => {
 })
 
 describe('formatScrubDoneBody', () => {
-  it('reports exact removed tag count, GPS removal, and kept ICC profile', () => {
+  it('reports detected metadata removal, GPS removal, and kept ICC profile', () => {
     expect(formatScrubDoneBody(makeInspectData(), true)).toBe(
-      'Removed 6 metadata tags (including GPS location) while keeping visual orientation. Display P3 color profile was kept.',
+      'Removed the detected metadata, including GPS location, while keeping visual orientation. Display P3 color profile was kept.',
     )
   })
 
   it('reports removed ICC profile when preserveIcc is false', () => {
     expect(formatScrubDoneBody(makeInspectData(), false)).toBe(
-      'Removed 6 metadata tags (including GPS location) while keeping visual orientation. Display P3 color profile was removed.',
+      'Removed the detected metadata, including GPS location, while keeping visual orientation. Display P3 color profile was removed.',
     )
   })
 
-  it('handles singular tag without GPS and without ICC profile', () => {
+  it('handles detected metadata without GPS and without ICC profile', () => {
     const data = makeInspectData({
       has_gps: false,
       gps: null,
@@ -149,7 +152,7 @@ describe('formatScrubDoneBody', () => {
       tags: [{ tag: 'Software', value: 'Photoshop', category: 'software' }],
     })
     expect(formatScrubDoneBody(data, true)).toBe(
-      'Removed 1 metadata tag (no GPS location was present) while keeping visual orientation. No color profile was embedded in this image.',
+      'Removed the detected metadata (no GPS location was present) while keeping visual orientation. No color profile was embedded in this image.',
     )
   })
 
@@ -164,7 +167,7 @@ describe('formatScrubDoneBody', () => {
       tags: [],
     })
     expect(formatScrubDoneBody(data, true)).toBe(
-      '0 metadata tags were detected (no GPS location was present). A verified metadata-free copy was saved while keeping visual orientation. sRGB color profile was kept.',
+      'No metadata tags were detected (no GPS location was present). A metadata-free copy was saved while keeping visual orientation. sRGB color profile was kept.',
     )
   })
 })

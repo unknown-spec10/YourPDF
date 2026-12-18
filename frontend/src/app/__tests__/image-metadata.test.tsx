@@ -162,7 +162,7 @@ describe('ImageMetadataPage', () => {
     })
     expect(
       screen.getByText(
-        'Removed 6 metadata tags (including GPS location) while keeping visual orientation. Display P3 color profile was removed.',
+        'Removed the detected metadata, including GPS location, while keeping visual orientation. Display P3 color profile was removed.',
       ),
     ).toBeInTheDocument()
 
@@ -326,7 +326,7 @@ describe('ImageMetadataPage', () => {
     })
     expect(
       screen.getByText(
-        '0 metadata tags were detected (no GPS location was present). A verified metadata-free copy was saved while keeping visual orientation. sRGB color profile was kept.',
+        'No metadata tags were detected (no GPS location was present). A metadata-free copy was saved while keeping visual orientation. sRGB color profile was kept.',
       ),
     ).toBeInTheDocument()
   })

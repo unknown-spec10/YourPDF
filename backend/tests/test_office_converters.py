@@ -328,8 +328,11 @@ def test_xlsx_to_pdf_applies_openpyxl_page_setup_and_cleans_up_temp_copy(
             assert not sheet["fit_to_page"]
 
 
-def test_xlsx_to_pdf_maps_openpyxl_load_error_to_http_400(client):
-    with patch("openpyxl.load_workbook", side_effect=ValueError("corrupt sheet xml")):
+def test_xlsx_to_pdf_maps_layout_patch_error_to_http_400(client):
+    with patch(
+        "app.tasks.office_tasks._patch_worksheet_print_xml",
+        side_effect=ValueError("corrupt sheet xml"),
+    ):
         response = client.post(
             "/api/v1/office/xlsx-to-pdf",
             files={"file": ("broken.xlsx", _make_xlsx_bytes(), XLSX_CT)},
@@ -338,6 +341,228 @@ def test_xlsx_to_pdf_maps_openpyxl_load_error_to_http_400(client):
 
     assert response.status_code == 400
     assert "could not be opened" in response.json()["detail"].lower()
+
+
+def test_prepare_xlsx_with_layout_rejects_corrupt_zip_malformed_xml_and_doctype(tmp_path):
+    from app.tasks.office_tasks import _prepare_xlsx_with_layout
+
+    # 1. Corrupt ZIP
+    bad_zip = tmp_path / "bad.xlsx"
+    bad_zip.write_bytes(b"not a zip archive")
+    with pytest.raises(InvalidRequest, match="could not be opened"):
+        _prepare_xlsx_with_layout(
+            str(bad_zip), str(tmp_path), orientation="landscape", fit_to_page="none"
+        )
+    assert not list(tmp_path.glob("prepared_*.xlsx"))
+
+    # 2. Malformed worksheet XML
+    malformed = _patch_zip(
+        _make_xlsx_bytes(), {"xl/worksheets/sheet1.xml": b"<worksheet><unclosed>"}
+    )
+    bad_xml = tmp_path / "malformed.xlsx"
+    bad_xml.write_bytes(malformed)
+    with pytest.raises(InvalidRequest, match="could not be opened"):
+        _prepare_xlsx_with_layout(
+            str(bad_xml), str(tmp_path), orientation="landscape", fit_to_page="none"
+        )
+    assert not list(tmp_path.glob("prepared_*.xlsx"))
+
+    # 3. DOCTYPE declaration in worksheet XML
+    doctype_xml = (
+        b'<?xml version="1.0" encoding="UTF-8"?>'
+        b'<!DOCTYPE worksheet [<!ENTITY xxe "boom">]>'
+        b'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        b"<sheetData/></worksheet>"
+    )
+    doctype_xlsx = tmp_path / "doctype.xlsx"
+    doctype_xlsx.write_bytes(
+        _patch_zip(_make_xlsx_bytes(), {"xl/worksheets/sheet1.xml": doctype_xml})
+    )
+    with pytest.raises(InvalidRequest, match="could not be opened"):
+        _prepare_xlsx_with_layout(
+            str(doctype_xlsx), str(tmp_path), orientation="portrait", fit_to_page="fit_columns"
+        )
+    assert not list(tmp_path.glob("prepared_*.xlsx"))
+
+
+def test_xlsx_to_pdf_never_calls_openpyxl_for_custom_layout(client):
+    sample_pdf = _make_text_pdf_bytes(1)
+
+    def _fake_convert(file_path: str, output_dir: str, **_kwargs) -> str:
+        out_path = Path(output_dir) / f"{Path(file_path).stem}.pdf"
+        out_path.write_bytes(sample_pdf)
+        return str(out_path)
+
+    with (
+        patch("app.tasks.office_tasks.convert_office_to_pdf", side_effect=_fake_convert),
+        patch(
+            "openpyxl.load_workbook",
+            side_effect=AssertionError("openpyxl.load_workbook must not be called"),
+        ),
+    ):
+        response = client.post(
+            "/api/v1/office/xlsx-to-pdf",
+            files={"file": ("quarterly.xlsx", _make_xlsx_bytes(), XLSX_CT)},
+            data={"orientation": "landscape", "fit_to_page": "fit_columns"},
+        )
+
+    assert response.status_code == 200
+    assert response.content.startswith(b"%PDF-")
+
+
+def test_prepare_xlsx_with_layout_preserves_non_worksheet_parts_byte_for_byte(tmp_path):
+    from app.tasks.office_tasks import _prepare_xlsx_with_layout
+
+    extra_parts = {
+        "xl/charts/chart1.xml": (
+            b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            b'<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">'
+            b"<c:chart/></c:chartSpace>"
+        ),
+        "xl/drawings/drawing1.xml": (
+            b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            b'<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"/>'
+        ),
+        "xl/media/image1.png": b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRfake-png-payload",
+    }
+    src_bytes = _patch_zip(_make_xlsx_bytes(), extra_parts)
+    src_path = tmp_path / "rich.xlsx"
+    src_path.write_bytes(src_bytes)
+
+    prepared_path = _prepare_xlsx_with_layout(
+        str(src_path), str(tmp_path), orientation="landscape", fit_to_page="fit_sheet"
+    )
+    try:
+        with zipfile.ZipFile(prepared_path, "r") as zout:
+            for part_name, expected_bytes in extra_parts.items():
+                assert zout.read(part_name) == expected_bytes
+    finally:
+        Path(prepared_path).unlink(missing_ok=True)
+
+
+def test_prepare_xlsx_with_layout_ooxml_variants_and_element_order(tmp_path):
+    from lxml import etree
+
+    from app.tasks.office_tasks import _prepare_xlsx_with_layout
+
+    ns_trans = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    ns_strict = "http://purl.oclc.org/ooxml/spreadsheetml/main"
+    rel_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    strict_rel_ns = "http://purl.oclc.org/ooxml/officeDocument/relationships"
+
+    # Sheet 1: existing <sheetPr> (with tabColor + outlinePr) and existing <pageSetup>
+    sheet_existing = (
+        f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f'<worksheet xmlns="{ns_trans}">'
+        f'<sheetPr><tabColor rgb="FFFF0000"/><outlinePr summaryBelow="1"/></sheetPr>'
+        f"<sheetData/>"
+        f'<pageSetup paperSize="9" orientation="portrait"/>'
+        f"<headerFooter/>"
+        f"</worksheet>"
+    ).encode()
+
+    # Sheet 2: missing <sheetPr> and <pageSetup>, has <drawing>, <tableParts>, <extLst>, hidden
+    sheet_missing = (
+        f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f'<worksheet xmlns="{ns_trans}">'
+        f"<sheetData/>"
+        f'<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>'
+        f"<drawing/>"
+        f"<tableParts/>"
+        f"<extLst/>"
+        f"</worksheet>"
+    ).encode()
+
+    # Sheet 3: Strict OOXML namespace at a non-standard path
+    sheet_strict = (
+        f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f'<worksheet xmlns="{ns_strict}">'
+        f"<sheetData/>"
+        f"<headerFooter/>"
+        f"</worksheet>"
+    ).encode()
+
+    workbook_xml = (
+        f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f'<workbook xmlns="{ns_trans}" xmlns:r="{rel_ns}" xmlns:sr="{strict_rel_ns}">'
+        f"<sheets>"
+        f'<sheet name="Existing" sheetId="1" r:id="rId1"/>'
+        f'<sheet name="HiddenMissing" sheetId="2" state="hidden" r:id="rId2"/>'
+        f'<sheet name="StrictCustom" sheetId="3" sr:id="rId3"/>'
+        f"</sheets>"
+        f"</workbook>"
+    ).encode()
+
+    rels_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        f'<Relationship Id="rId1" Type="{rel_ns}/worksheet" Target="worksheets/sheet1.xml"/>'
+        f'<Relationship Id="rId2" Type="{rel_ns}/worksheet" Target="/xl/worksheets/sheet2.xml"/>'
+        f'<Relationship Id="rId3" Type="{strict_rel_ns}/worksheet" Target="custom_sheets/report.xml"/>'
+        "</Relationships>"
+    ).encode()
+
+    src_path = tmp_path / "variants.xlsx"
+    with zipfile.ZipFile(src_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", "<Types/>")
+        zf.writestr("xl/workbook.xml", workbook_xml)
+        zf.writestr("xl/_rels/workbook.xml.rels", rels_xml)
+        zf.writestr("xl/worksheets/sheet1.xml", sheet_existing)
+        zf.writestr("xl/worksheets/sheet2.xml", sheet_missing)
+        zf.writestr("xl/custom_sheets/report.xml", sheet_strict)
+
+    prepared_path = _prepare_xlsx_with_layout(
+        str(src_path), str(tmp_path), orientation="landscape", fit_to_page="fit_columns"
+    )
+    try:
+        with zipfile.ZipFile(prepared_path, "r") as zout:
+            # Verify Sheet 1 (existing sheetPr + pageSetup)
+            root1 = etree.fromstring(zout.read("xl/worksheets/sheet1.xml"))
+            tags1 = [etree.QName(c.tag).localname for c in root1]
+            assert tags1 == ["sheetPr", "sheetData", "pageSetup", "headerFooter"]
+            spr_tags1 = [etree.QName(c.tag).localname for c in root1[0]]
+            assert spr_tags1 == ["tabColor", "outlinePr", "pageSetUpPr"]
+            assert root1[0][2].get("fitToPage") == "1"
+            ps1 = root1[2]
+            assert ps1.get("paperSize") == "9"
+            assert ps1.get("orientation") == "landscape"
+            assert ps1.get("fitToWidth") == "1"
+            assert ps1.get("fitToHeight") == "0"
+
+            # Verify Sheet 2 (missing sheetPr + pageSetup inserted in valid CT_Worksheet order)
+            root2 = etree.fromstring(zout.read("xl/worksheets/sheet2.xml"))
+            tags2 = [etree.QName(c.tag).localname for c in root2]
+            assert tags2 == [
+                "sheetPr",
+                "sheetData",
+                "pageMargins",
+                "pageSetup",
+                "drawing",
+                "tableParts",
+                "extLst",
+            ]
+            assert root2[0][0].tag == f"{{{ns_trans}}}pageSetUpPr"
+            assert root2[0][0].get("fitToPage") == "1"
+            ps2 = root2[3]
+            assert ps2.tag == f"{{{ns_trans}}}pageSetup"
+            assert ps2.get("orientation") == "landscape"
+            assert ps2.get("fitToWidth") == "1"
+            assert ps2.get("fitToHeight") == "0"
+
+            # Verify Sheet 3 (Strict OOXML namespace + non-standard path)
+            root3 = etree.fromstring(zout.read("xl/custom_sheets/report.xml"))
+            tags3 = [etree.QName(c.tag).localname for c in root3]
+            assert tags3 == ["sheetPr", "sheetData", "pageSetup", "headerFooter"]
+            assert root3[0].tag == f"{{{ns_strict}}}sheetPr"
+            assert root3[0][0].tag == f"{{{ns_strict}}}pageSetUpPr"
+            assert root3[0][0].get("fitToPage") == "1"
+            ps3 = root3[2]
+            assert ps3.tag == f"{{{ns_strict}}}pageSetup"
+            assert ps3.get("orientation") == "landscape"
+            assert ps3.get("fitToWidth") == "1"
+            assert ps3.get("fitToHeight") == "0"
+    finally:
+        Path(prepared_path).unlink(missing_ok=True)
 
 
 @pytest.mark.skipif(not find_soffice(), reason="LibreOffice not installed")

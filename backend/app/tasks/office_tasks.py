@@ -2,7 +2,13 @@
 
 import logging
 import os
+import posixpath
+import shutil
 import uuid
+import zipfile
+from typing import BinaryIO
+
+from lxml import etree
 
 from app.errors import DomainError, InvalidRequest
 from app.tasks.common import (
@@ -156,6 +162,204 @@ def docx_to_images_task(
     )
 
 
+_XLSX_CORRUPT_DETAIL = "This spreadsheet could not be opened. It may be corrupt."
+
+_WORKSHEET_REL_TYPES = frozenset(
+    {
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet",
+        "http://purl.oclc.org/ooxml/officeDocument/relationships/worksheet",
+    }
+)
+_RELATIONSHIP_ID_ATTRS = (
+    "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id",
+    "{http://purl.oclc.org/ooxml/officeDocument/relationships}id",
+)
+_PRE_PAGESETUPPR_TAGS = frozenset({"tabColor", "outlinePr"})
+_POST_PAGESETUP_TAGS = frozenset(
+    {
+        "headerFooter",
+        "rowBreaks",
+        "colBreaks",
+        "customProperties",
+        "cellWatches",
+        "ignoredErrors",
+        "smartTags",
+        "drawing",
+        "legacyDrawing",
+        "legacyDrawingHF",
+        "drawingHF",
+        "picture",
+        "oleObjects",
+        "controls",
+        "webPublishItems",
+        "tableParts",
+        "extLst",
+    }
+)
+
+
+def _xml_localname(tag: object) -> str | None:
+    if not isinstance(tag, str):
+        return None
+    if tag.startswith("{"):
+        return tag.rsplit("}", 1)[1]
+    return tag
+
+
+def _make_ooxml_xml_parser() -> etree.XMLParser:
+    return etree.XMLParser(
+        resolve_entities=False,
+        no_network=True,
+        load_dtd=False,
+        dtd_validation=False,
+        huge_tree=False,
+    )
+
+
+def _parse_ooxml_xml_stream(stream: BinaryIO, parser: etree.XMLParser) -> etree._ElementTree:
+    try:
+        tree = etree.parse(stream, parser=parser)
+    except etree.XMLSyntaxError as e:
+        raise InvalidRequest(_XLSX_CORRUPT_DETAIL) from e
+    if tree.docinfo.doctype:
+        raise InvalidRequest(_XLSX_CORRUPT_DETAIL)
+    return tree
+
+
+def _resolve_workbook_target(target: str) -> str | None:
+    cleaned = target.strip().replace("\\", "/")
+    if not cleaned:
+        return None
+    if cleaned.startswith("/"):
+        normalized = posixpath.normpath(cleaned.lstrip("/"))
+    else:
+        normalized = posixpath.normpath(posixpath.join("xl", cleaned))
+    if normalized in ("", ".") or normalized == ".." or normalized.startswith("../"):
+        return None
+    return normalized
+
+
+def _discover_xlsx_worksheet_paths(
+    zin: zipfile.ZipFile,
+    parser: etree.XMLParser,
+) -> set[str]:
+    """Return archive member paths for worksheet XML parts in an XLSX package."""
+    zip_names = set(zin.namelist())
+    discovered: set[str] = set()
+
+    if "xl/workbook.xml" in zip_names and "xl/_rels/workbook.xml.rels" in zip_names:
+        with zin.open("xl/workbook.xml", "r") as wb_fh:
+            wb_root = _parse_ooxml_xml_stream(wb_fh, parser).getroot()
+        with zin.open("xl/_rels/workbook.xml.rels", "r") as rels_fh:
+            rels_root = _parse_ooxml_xml_stream(rels_fh, parser).getroot()
+
+        rels_by_id: dict[str, tuple[str, str]] = {}
+        for elem in rels_root.iter():
+            if _xml_localname(elem.tag) != "Relationship":
+                continue
+            rel_id = elem.get("Id")
+            rel_type = (elem.get("Type") or "").strip()
+            target = (elem.get("Target") or "").strip()
+            if rel_id and target:
+                rels_by_id[rel_id] = (rel_type, target)
+
+        for elem in wb_root.iter():
+            if _xml_localname(elem.tag) != "sheet":
+                continue
+            rel_id = None
+            for attr in _RELATIONSHIP_ID_ATTRS:
+                rel_id = elem.get(attr)
+                if rel_id:
+                    break
+            if not rel_id or rel_id not in rels_by_id:
+                continue
+            rel_type, target = rels_by_id[rel_id]
+            if rel_type not in _WORKSHEET_REL_TYPES:
+                continue
+            resolved = _resolve_workbook_target(target)
+            if resolved and resolved in zip_names:
+                discovered.add(resolved)
+
+    if discovered:
+        return discovered
+
+    return {
+        name
+        for name in zip_names
+        if name.startswith("xl/worksheets/")
+        and name.endswith(".xml")
+        and "/" not in name[len("xl/worksheets/") :]
+    }
+
+
+def _find_direct_child(parent: etree._Element, localname: str) -> etree._Element | None:
+    for child in parent:
+        if _xml_localname(child.tag) == localname:
+            return child
+    return None
+
+
+def _patch_worksheet_print_xml(
+    src_stream: BinaryIO,
+    dst_stream: BinaryIO,
+    *,
+    orientation: str,
+    fit_to_page: str,
+    parser: etree.XMLParser,
+) -> None:
+    """Patch only <sheetPr>/<pageSetUpPr> and <pageSetup> in a worksheet XML stream."""
+    tree = _parse_ooxml_xml_stream(src_stream, parser)
+    root = tree.getroot()
+    if _xml_localname(root.tag) != "worksheet":
+        raise InvalidRequest(_XLSX_CORRUPT_DETAIL)
+
+    ns = etree.QName(root.tag).namespace
+
+    def _q(local: str) -> str:
+        return f"{{{ns}}}{local}" if ns else local
+
+    wants_fit = fit_to_page in ("fit_columns", "fit_sheet")
+    wants_orientation = orientation in ("portrait", "landscape")
+
+    if wants_fit:
+        sheet_pr = _find_direct_child(root, "sheetPr")
+        if sheet_pr is None:
+            sheet_pr = etree.Element(_q("sheetPr"))
+            root.insert(0, sheet_pr)
+
+        page_setup_pr = _find_direct_child(sheet_pr, "pageSetUpPr")
+        if page_setup_pr is None:
+            insert_idx = 0
+            for idx, child in enumerate(sheet_pr):
+                if _xml_localname(child.tag) in _PRE_PAGESETUPPR_TAGS:
+                    insert_idx = idx + 1
+            page_setup_pr = etree.Element(_q("pageSetUpPr"))
+            sheet_pr.insert(insert_idx, page_setup_pr)
+        page_setup_pr.set("fitToPage", "1")
+
+    if wants_orientation or wants_fit:
+        page_setup = _find_direct_child(root, "pageSetup")
+        if page_setup is None:
+            insert_idx = len(root)
+            for idx, child in enumerate(root):
+                if _xml_localname(child.tag) in _POST_PAGESETUP_TAGS:
+                    insert_idx = idx
+                    break
+            page_setup = etree.Element(_q("pageSetup"))
+            root.insert(insert_idx, page_setup)
+
+        if wants_orientation:
+            page_setup.set("orientation", orientation)
+        if fit_to_page == "fit_columns":
+            page_setup.set("fitToWidth", "1")
+            page_setup.set("fitToHeight", "0")
+        elif fit_to_page == "fit_sheet":
+            page_setup.set("fitToWidth", "1")
+            page_setup.set("fitToHeight", "1")
+
+    tree.write(dst_stream, xml_declaration=True, encoding="UTF-8", standalone=True)
+
+
 def _prepare_xlsx_with_layout(
     file_path: str,
     output_dir: str,
@@ -166,31 +370,44 @@ def _prepare_xlsx_with_layout(
     """Write a temporary XLSX copy with updated worksheet print settings.
 
     Only used when non-default orientation/scaling is requested; the default path converts the
-    original upload directly. The openpyxl round-trip rewrites the package, so advanced Excel
-    parts it does not model (charts, images, pivot tables, macros) may not survive.
+    original upload directly. Patches only worksheet print-setup XML inside the ZIP archive
+    with lxml and copies all other parts verbatim so charts, images, drawings, and pivot tables
+    remain intact without deserializing cells into Python objects.
     """
-    import openpyxl
-
     prepared_path = os.path.join(output_dir, f"prepared_{uuid.uuid4()}.xlsx")
-    wb = None
+    parser = _make_ooxml_xml_parser()
     try:
-        wb = openpyxl.load_workbook(file_path)
-        for ws in wb.worksheets:
-            if orientation == "portrait":
-                ws.page_setup.orientation = ws.ORIENTATION_PORTRAIT
-            elif orientation == "landscape":
-                ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
-
-            if fit_to_page == "fit_columns":
-                ws.sheet_properties.pageSetUpPr.fitToPage = True
-                ws.page_setup.fitToWidth = 1
-                ws.page_setup.fitToHeight = 0
-            elif fit_to_page == "fit_sheet":
-                ws.sheet_properties.pageSetUpPr.fitToPage = True
-                ws.page_setup.fitToWidth = 1
-                ws.page_setup.fitToHeight = 1
-
-        wb.save(prepared_path)
+        with (
+            zipfile.ZipFile(file_path, "r") as zin,
+            zipfile.ZipFile(prepared_path, "w", compression=zipfile.ZIP_DEFLATED) as zout,
+        ):
+            worksheet_paths = _discover_xlsx_worksheet_paths(zin, parser)
+            for info in zin.infolist():
+                out_info = zipfile.ZipInfo(
+                    filename=info.filename,
+                    date_time=info.date_time,
+                )
+                if info.filename in worksheet_paths:
+                    out_info.compress_type = zipfile.ZIP_DEFLATED
+                    with zin.open(info, "r") as src_fh, zout.open(out_info, "w") as dst_fh:
+                        _patch_worksheet_print_xml(
+                            src_fh,
+                            dst_fh,
+                            orientation=orientation,
+                            fit_to_page=fit_to_page,
+                            parser=parser,
+                        )
+                elif info.is_dir():
+                    out_info.compress_type = info.compress_type
+                    out_info.external_attr = info.external_attr
+                    zout.writestr(out_info, b"")
+                else:
+                    out_info.compress_type = info.compress_type
+                    out_info.external_attr = info.external_attr
+                    out_info.comment = info.comment
+                    out_info.extra = info.extra
+                    with zin.open(info, "r") as src_fh, zout.open(out_info, "w") as dst_fh:
+                        shutil.copyfileobj(src_fh, dst_fh, length=64 * 1024)
         return prepared_path
     except DomainError:
         cleanup_paths(prepared_path)
@@ -198,10 +415,7 @@ def _prepare_xlsx_with_layout(
     except Exception as e:
         cleanup_paths(prepared_path)
         logger.error("XLSX layout preprocessing failed: %s", e)
-        raise InvalidRequest("This spreadsheet could not be opened. It may be corrupt.") from e
-    finally:
-        if wb is not None:
-            wb.close()
+        raise InvalidRequest(_XLSX_CORRUPT_DETAIL) from e
 
 
 def xlsx_to_pdf_task(

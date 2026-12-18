@@ -1,6 +1,6 @@
 'use client'
 
-import { useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, PointerEvent, ReactNode } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 
@@ -54,41 +54,112 @@ export default function BeforeAfterSlider({
   const [position, setPosition] = useState(() => clamp(initialPosition))
   const [dragging, setDragging] = useState(false)
   const trackRef = useRef<HTMLDivElement>(null)
+  const beforeLayerRef = useRef<HTMLDivElement>(null)
+  const dividerRef = useRef<HTMLDivElement>(null)
   const handleRef = useRef<HTMLDivElement>(null)
+  const beforeLabelRef = useRef<HTMLSpanElement>(null)
+  const afterLabelRef = useRef<HTMLSpanElement>(null)
 
-  const positionFromClientX = (clientX: number): number | null => {
-    const rect = trackRef.current?.getBoundingClientRect()
+  const draggingRef = useRef(false)
+  const trackRectRef = useRef<{ left: number; width: number } | null>(null)
+  const positionRef = useRef(position)
+
+  const positionFromRect = (
+    clientX: number,
+    rect: { left: number; width: number } | null,
+  ): number | null => {
     if (!rect || rect.width <= 0) return null
     return clamp(((clientX - rect.left) / rect.width) * 100)
+  }
+
+  const applyPositionToDom = (next: number) => {
+    if (beforeLayerRef.current) {
+      beforeLayerRef.current.style.clipPath = `inset(0 ${100 - next}% 0 0)`
+    }
+    if (dividerRef.current) {
+      dividerRef.current.style.left = `${next}%`
+    }
+    if (handleRef.current) {
+      handleRef.current.setAttribute('aria-valuenow', String(Math.round(next)))
+    }
+    if (beforeLabelRef.current) {
+      const showBefore = next > 16
+      beforeLabelRef.current.classList.toggle('opacity-100', showBefore)
+      beforeLabelRef.current.classList.toggle('opacity-0', !showBefore)
+    }
+    if (afterLabelRef.current) {
+      const showAfter = next < 84
+      afterLabelRef.current.classList.toggle('opacity-100', showAfter)
+      afterLabelRef.current.classList.toggle('opacity-0', !showAfter)
+    }
+  }
+
+  // If a parent triggers a re-render while a drag is in progress, restore the live DOM position
+  // before paint so React's last committed `position` state does not snap the divider back.
+  useLayoutEffect(() => {
+    if (draggingRef.current) {
+      applyPositionToDom(positionRef.current)
+    }
+  })
+
+  // Refresh the cached track bounds if the viewport resizes mid-drag so pointer coordinates
+  // stay aligned with the track without reading layout on every pointermove.
+  useEffect(() => {
+    if (!dragging) return
+    const onResize = () => {
+      if (!draggingRef.current) return
+      const rect = trackRef.current?.getBoundingClientRect()
+      if (rect && rect.width > 0) {
+        trackRectRef.current = { left: rect.left, width: rect.width }
+      }
+    }
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [dragging])
+
+  const finishDrag = () => {
+    if (!draggingRef.current) return
+    draggingRef.current = false
+    trackRectRef.current = null
+    setPosition(positionRef.current)
+    setDragging(false)
   }
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     // Ignore secondary buttons on a mouse; touch and pen report button 0 anyway.
     if (event.pointerType === 'mouse' && event.button !== 0) return
     if (handleOnly && !handleRef.current?.contains(event.target as Node)) return
-    const next = positionFromClientX(event.clientX)
+    const rect = trackRef.current?.getBoundingClientRect()
+    if (!rect || rect.width <= 0) return
+    const cachedRect = { left: rect.left, width: rect.width }
+    const next = positionFromRect(event.clientX, cachedRect)
     if (next === null) return
     event.preventDefault()
     event.currentTarget.setPointerCapture?.(event.pointerId)
+    trackRectRef.current = cachedRect
+    draggingRef.current = true
+    positionRef.current = next
     setDragging(true)
     setPosition(next)
     handleRef.current?.focus({ preventScroll: true })
   }
 
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
-    if (!dragging) return
-    const next = positionFromClientX(event.clientX)
-    if (next !== null) setPosition(next)
+    if (!draggingRef.current) return
+    const next = positionFromRect(event.clientX, trackRectRef.current)
+    if (next === null) return
+    positionRef.current = next
+    applyPositionToDom(next)
   }
 
   const stopDragging = (event: PointerEvent<HTMLDivElement>) => {
-    if (!dragging) return
+    if (!draggingRef.current) return
     try {
       event.currentTarget.releasePointerCapture?.(event.pointerId)
     } catch {
       // The browser already released capture (pointercancel / lost capture); nothing to do.
     }
-    setDragging(false)
+    finishDrag()
   }
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -111,7 +182,9 @@ export default function BeforeAfterSlider({
         return
     }
     event.preventDefault()
-    setPosition(clamp(next))
+    const clamped = clamp(next)
+    positionRef.current = clamped
+    setPosition(clamped)
   }
 
   // Labels sit under the handle at the extremes. Fading them out instead of letting them sit
@@ -133,13 +206,14 @@ export default function BeforeAfterSlider({
         onPointerMove={onPointerMove}
         onPointerUp={stopDragging}
         onPointerCancel={stopDragging}
-        onLostPointerCapture={() => setDragging(false)}
+        onLostPointerCapture={finishDrag}
       >
         <div data-testid="after-layer" className="relative w-full">
           {after}
         </div>
 
         <div
+          ref={beforeLayerRef}
           data-testid="before-layer"
           className="pointer-events-none absolute inset-0"
           style={{
@@ -152,6 +226,7 @@ export default function BeforeAfterSlider({
 
         {/* Divider + handle */}
         <div
+          ref={dividerRef}
           className="pointer-events-none absolute inset-y-0 z-20 w-0"
           style={{ left: `${position}%`, transition: dragging ? 'none' : 'left 160ms ease-out' }}
         >
@@ -177,6 +252,7 @@ export default function BeforeAfterSlider({
 
         {beforeLabel && (
           <span
+            ref={beforeLabelRef}
             className={`pointer-events-none absolute bottom-3 left-3 z-30 max-w-[45%] truncate rounded-md bg-black/55 px-2.5 py-1 text-xs font-medium text-white/95 backdrop-blur-md transition-opacity duration-200 ${
               showBeforeLabel ? 'opacity-100' : 'opacity-0'
             }`}
@@ -186,6 +262,7 @@ export default function BeforeAfterSlider({
         )}
         {afterLabel && (
           <span
+            ref={afterLabelRef}
             className={`pointer-events-none absolute bottom-3 right-3 z-30 max-w-[45%] truncate rounded-md bg-black/55 px-2.5 py-1 text-xs font-medium text-white/95 backdrop-blur-md transition-opacity duration-200 ${
               showAfterLabel ? 'opacity-100' : 'opacity-0'
             }`}

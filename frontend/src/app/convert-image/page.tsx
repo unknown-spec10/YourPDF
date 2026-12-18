@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { Pipette, RefreshCw } from 'lucide-react'
 import ImageResultCompare from '@/components/compare/ImageResultCompare'
 import ImageSourcePreview from '@/components/tool/ImageSourcePreview'
+import MetadataStripBadge from '@/components/tool/MetadataStripBadge'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
@@ -73,6 +74,7 @@ export default function ConvertImagePage() {
   const job = useFileJob<ConvertImageArgs>(convertImageSubmitter)
 
   const isSvg = file?.name.toLowerCase().endsWith('.svg') ?? false
+  const hideMetadataBadge = isSvg || targetFormat === 'svg'
   const showSvgRenderWidth = targetFormat !== 'svg' && (!file || isSvg)
   const showBackgroundColor = targetFormat === 'jpg' || targetFormat === 'bmp'
   const showQuality = targetFormat === 'jpg' || targetFormat === 'webp' || targetFormat === 'avif'
@@ -190,6 +192,15 @@ export default function ConvertImagePage() {
           ]
             .filter(Boolean)
             .join(' ')}
+          {!hideMetadataBadge && job.metadataStripped !== null ? (
+            <span className="mt-2 flex justify-center">
+              <MetadataStripBadge
+                metadataStripped={job.metadataStripped}
+                metadataPresent={job.metadataPresent}
+                hidden={hideMetadataBadge}
+              />
+            </span>
+          ) : null}
         </>
       }
       downloadLabel="Download image"

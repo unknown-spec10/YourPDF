@@ -10,7 +10,7 @@ from __future__ import annotations
 import bisect
 import ipaddress
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -66,13 +66,17 @@ class FlatPage:
     line_ids: list[int]
 
 
-def flatten_dict(rawdict: dict) -> FlatPage:
-    """Fast span-level map for dense pages.
+def _normalize_bbox(bbox: Any) -> tuple[float, float, float, float] | None:
+    if not bbox:
+        return None
+    x0, y0, x1, y1 = bbox
+    return (float(x0), float(y0), float(x1), float(y1))
 
-    `rawdict` is character-level and tight, but it is an order of magnitude more expensive
-    on very dense pages. `dict` gives span bboxes; we still map every character and group
-    the final match by line, so the redaction rects remain line-level and accurate.
-    """
+
+def _flatten_page(
+    rawdict: dict,
+    iter_span: Callable[[dict], Iterator[tuple[str, tuple[float, float, float, float] | None]]],
+) -> FlatPage:
     chars: list[str] = []
     boxes: list[tuple[float, float, float, float] | None] = []
     line_ids: list[int] = []
@@ -84,10 +88,7 @@ def flatten_dict(rawdict: dict) -> FlatPage:
         for line in block.get("lines", []):
             wrote_line = False
             for span in line.get("spans", []):
-                text = str(span.get("text") or "")
-                bbox = span.get("bbox")
-                box = tuple(float(v) for v in bbox) if bbox else None
-                for char in text:
+                for char, box in iter_span(span):
                     chars.append(char)
                     boxes.append(box)
                     line_ids.append(line_id)
@@ -101,39 +102,42 @@ def flatten_dict(rawdict: dict) -> FlatPage:
     return FlatPage("".join(chars), boxes, line_ids)
 
 
+def _iter_dict_span(span: dict) -> Iterator[tuple[str, tuple[float, float, float, float] | None]]:
+    text = str(span.get("text") or "")
+    if not text:
+        return
+    box = _normalize_bbox(span.get("bbox"))
+    for char in text:
+        yield char, box
+
+
+def _iter_rawdict_span(
+    span: dict,
+) -> Iterator[tuple[str, tuple[float, float, float, float] | None]]:
+    for char in span.get("chars", []):
+        value = str(char.get("c") or "")
+        if not value:
+            continue
+        yield value, _normalize_bbox(char.get("bbox"))
+
+
+def flatten_dict(rawdict: dict) -> FlatPage:
+    """Fast span-level map for dense pages.
+
+    `rawdict` is character-level and tight, but it is an order of magnitude more expensive
+    on very dense pages. `dict` gives span bboxes; we still map every character and group
+    the final match by line, so the redaction rects remain line-level and accurate.
+    """
+    return _flatten_page(rawdict, _iter_dict_span)
+
+
 def flatten_rawdict(rawdict: dict) -> FlatPage:
     """Build a page string plus a char-index -> bbox/line map.
 
     Newlines are synthetic separators with no bbox. They let a regex span a line wrap
     without pretending there is a visible rectangle across the whole gap.
     """
-    chars: list[str] = []
-    boxes: list[tuple[float, float, float, float] | None] = []
-    line_ids: list[int] = []
-    line_id = 0
-
-    for block in rawdict.get("blocks", []):
-        if block.get("type") != 0:
-            continue
-        for line in block.get("lines", []):
-            wrote_line = False
-            for span in line.get("spans", []):
-                for char in span.get("chars", []):
-                    value = str(char.get("c") or "")
-                    if not value:
-                        continue
-                    bbox = char.get("bbox")
-                    chars.append(value)
-                    boxes.append(tuple(float(v) for v in bbox) if bbox else None)
-                    line_ids.append(line_id)
-                    wrote_line = True
-            if wrote_line:
-                chars.append("\n")
-                boxes.append(None)
-                line_ids.append(line_id)
-                line_id += 1
-
-    return FlatPage("".join(chars), boxes, line_ids)
+    return _flatten_page(rawdict, _iter_rawdict_span)
 
 
 def normalize_with_map(text: str, drop: set[str]) -> tuple[str, list[int]]:

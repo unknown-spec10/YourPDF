@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   push: vi.fn(),
-  takeFile: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
   lastPreviewProps: null as Record<string, unknown> | null,
@@ -17,11 +16,7 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
   stashFiles: vi.fn().mockResolvedValue(undefined),
-  takeFile: mocks.takeFile,
-  takeFiles: async (path: string) => {
-    const file = await mocks.takeFile(path)
-    return file ? [file] : []
-  },
+  takeFiles: vi.fn().mockResolvedValue([]),
   clearHandoff: mocks.clearHandoff,
 }))
 
@@ -33,6 +28,7 @@ vi.mock('@/components/tool/ImageSourcePreview', () => ({
 }))
 
 import RotateImagePage from '../rotate-image/page'
+import { useAppStore } from '@/lib/store'
 
 function dropFiles(files: File[]) {
   const dropzone = screen.getByRole('button', { name: /drop/i })
@@ -60,14 +56,15 @@ describe('RotateImagePage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.lastPreviewProps = null
-    mocks.takeFile.mockResolvedValue(null)
     mocks.stashFile.mockResolvedValue(undefined)
     mocks.clearHandoff.mockResolvedValue(undefined)
+    useAppStore.getState().clearDirtyWorkspace()
     URL.createObjectURL = vi.fn(() => 'blob:rotate-result')
     URL.revokeObjectURL = vi.fn()
   })
 
   afterEach(() => {
+    useAppStore.getState().clearDirtyWorkspace()
     vi.unstubAllGlobals()
   })
 
@@ -232,4 +229,76 @@ describe('RotateImagePage', () => {
     expect(colorsByFile.get('opaque.jpg')).toBe('white')
     expect(colorsByFile.get('alpha.png')).toBe('transparent')
   })
+
+  it('registers dirty state on transform edits, guards reset, and clears on reset or completion', async () => {
+    const fetchMock = vi.fn(async () =>
+      makeBinaryResponse('image/png', 'rotated_photo.png'),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<RotateImagePage />)
+    dropFiles([new File(['png'], 'photo.png', { type: 'image/png' })])
+    expect(await screen.findByTestId('image-source-preview')).toBeInTheDocument()
+
+    // Clean defaults: not dirty and Remove file works without confirmation
+    expect(useAppStore.getState().dirtyWorkspace).toBeNull()
+
+    // Apply rotation -> dirty workspace registered
+    fireEvent.click(screen.getByRole('button', { name: /Rotate right/i }))
+    expect(useAppStore.getState().dirtyWorkspace).toMatchObject({
+      route: '/rotate-image',
+      toolTitle: 'Rotate Image',
+      reason: 'edits',
+      fileName: 'photo.png',
+    })
+
+    // Resetting transform back to defaults clears dirty state
+    fireEvent.click(screen.getByRole('button', { name: 'Reset' }))
+    expect(useAppStore.getState().dirtyWorkspace).toBeNull()
+
+    // Re-apply flip -> Remove file opens discard dialog; confirming clears dirty state
+    fireEvent.click(screen.getByRole('button', { name: /Flip horizontal/i }))
+    expect(useAppStore.getState().dirtyWorkspace?.route).toBe('/rotate-image')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+    expect(useAppStore.getState().dirtyWorkspace?.route).toBe('/rotate-image')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and remove' }))
+    expect(await screen.findByRole('button', { name: /drop/i })).toBeInTheDocument()
+    expect(useAppStore.getState().dirtyWorkspace).toBeNull()
+
+    // Re-load, edit, and complete job -> dirty state clears when done
+    dropFiles([new File(['png'], 'photo.png', { type: 'image/png' })])
+    expect(await screen.findByTestId('image-source-preview')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Rotate left/i }))
+    expect(useAppStore.getState().dirtyWorkspace?.route).toBe('/rotate-image')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply transform' }))
+    expect(await screen.findByText('Transform complete')).toBeInTheDocument()
+    expect(useAppStore.getState().dirtyWorkspace).toBeNull()
+  })
+
+  it('resets the edited transform and clears dirty state when replacing a file', async () => {
+    render(<RotateImagePage />)
+    dropFiles([new File(['png'], 'photo.png', { type: 'image/png' })])
+    expect(await screen.findByTestId('image-source-preview')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /Rotate right/i }))
+    expect(useAppStore.getState().dirtyWorkspace?.route).toBe('/rotate-image')
+
+    const replaceInput = screen.getByRole('button', { name: 'Replace' })
+      .nextElementSibling as HTMLInputElement
+    fireEvent.change(replaceInput, {
+      target: { files: [new File(['png'], 'next.png', { type: 'image/png' })] },
+    })
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard and replace' }))
+
+    expect(await screen.findByTestId('image-source-preview')).toBeInTheDocument()
+    expect(screen.getByLabelText('Custom angle in degrees')).toHaveValue(0)
+    expect(useAppStore.getState().dirtyWorkspace).toBeNull()
+  })
+
 })

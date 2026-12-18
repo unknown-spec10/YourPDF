@@ -104,7 +104,7 @@ export default function GlobalNavigationGuard() {
         previous?.href ?? `${window.location.origin}${activeDirty.route}`
       const restoreState = previous?.state ?? window.history.state
       window.history.pushState(restoreState, '', restoreHref)
-      setPendingNavigation({ href: targetHref })
+      setPendingNavigation({ href: targetHref, fromPopState: true })
     }
     window.addEventListener('popstate', onPopState, true)
     return () => window.removeEventListener('popstate', onPopState, true)
@@ -129,6 +129,11 @@ export default function GlobalNavigationGuard() {
     const target = useAppStore.getState().pendingNavigation
     clearDirtyWorkspace()
     if (!target) return
+
+    if (target.fromPopState) {
+      window.history.go(-1)
+      return
+    }
 
     const navOptions = target.scroll !== undefined ? { scroll: target.scroll } : undefined
     if (target.replace) {

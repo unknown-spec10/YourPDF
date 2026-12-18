@@ -6,7 +6,6 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { Accept } from 'react-dropzone'
 import {
   AlertTriangle,
-  Eye,
   FileText,
   Lock,
   Plus,
@@ -115,6 +114,8 @@ export interface ToolShellProps {
   batch?: BatchConfig
   /** Invoked when single-file mode escalates into batch mode without calling `onReset`. */
   onBatchEscalate?: () => void
+  /** Reports whether the batch queue is currently active (used for deferred option fetches). */
+  onBatchModeChange?: (active: boolean) => void
 
   // Selected file(s): pass `file` for a single-file tool, `files` for a multi-file one.
   file?: File | null
@@ -353,6 +354,7 @@ export default function ToolShell({
   supportsBatch = false,
   batch,
   onBatchEscalate,
+  onBatchModeChange,
   file,
   files,
   onFileAccepted,
@@ -458,6 +460,9 @@ export default function ToolShell({
   )
   const batchJob = useBatchJob(batchConfig)
   const batchMode = batchEnabled && batchJob.items.length > 0
+  useEffect(() => {
+    onBatchModeChange?.(batchMode)
+  }, [batchMode, onBatchModeChange])
   const hasFiles = selected.length > 0 || batchMode
   const isActive = editorMode || hasFiles
   const overBudget = exceedsUploadBudget(selected)
@@ -1419,7 +1424,9 @@ export default function ToolShell({
             className={`${editorMode ? '' : 'animate-panel-enter '}flex flex-col gap-3 sm:gap-5 min-w-0 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
               (useMobilePreviewFirst || (useMobileFormFirst && Boolean(submitLabel))) &&
               !isLockedWorkspace
-                ? 'pb-28 lg:pb-0'
+                ? useMobilePreviewFirst && submitHint
+                  ? 'pb-32 lg:pb-0'
+                  : 'pb-28 lg:pb-0'
                 : ''
             }`}
           >
@@ -1670,30 +1677,37 @@ export default function ToolShell({
               role="region"
               aria-label="Mobile workspace actions"
               data-testid="mobile-bottom-bar"
-              className="fixed inset-x-0 bottom-0 z-30 flex items-center gap-3 border-t border-border bg-background/95 px-4 py-3 backdrop-blur-md lg:hidden"
+              className="fixed inset-x-0 bottom-0 z-30 flex flex-col gap-1.5 border-t border-border bg-background/95 px-4 py-3 backdrop-blur-md lg:hidden"
             >
-              {settings && (
-                <button
-                  ref={mobileSettingsTriggerRef}
-                  type="button"
-                  onClick={() => setMobileSettingsOpen(true)}
-                  aria-haspopup="dialog"
-                  aria-expanded={mobileSettingsOpen}
-                  className="inline-flex h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl border border-card-border bg-surface px-4 text-sm font-medium text-foreground transition-colors hover:bg-surface-2"
-                >
-                  <SlidersHorizontal className="h-4 w-4 text-muted" aria-hidden="true" />
-                  <span>{mobileSettingsLabel}</span>
-                </button>
+              {(settings || submitLabel) && (
+                <div className="flex items-center gap-3">
+                  {settings && (
+                    <button
+                      ref={mobileSettingsTriggerRef}
+                      type="button"
+                      onClick={() => setMobileSettingsOpen(true)}
+                      aria-haspopup="dialog"
+                      aria-expanded={mobileSettingsOpen}
+                      className="inline-flex h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl border border-card-border bg-surface px-4 text-sm font-medium text-foreground transition-colors hover:bg-surface-2"
+                    >
+                      <SlidersHorizontal className="h-4 w-4 text-muted" aria-hidden="true" />
+                      <span>{mobileSettingsLabel}</span>
+                    </button>
+                  )}
+                  {submitLabel && (
+                    <button
+                      type="button"
+                      onClick={onSubmit}
+                      disabled={isSubmitting || effectiveSubmitDisabled || overBudget}
+                      className="flex h-11 flex-1 cursor-pointer items-center justify-center rounded-xl bg-accent px-5 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {submitLabel}
+                    </button>
+                  )}
+                </div>
               )}
-              {submitLabel && (
-                <button
-                  type="button"
-                  onClick={onSubmit}
-                  disabled={isSubmitting || effectiveSubmitDisabled || overBudget}
-                  className="flex h-11 flex-1 cursor-pointer items-center justify-center rounded-xl bg-accent px-5 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {submitLabel}
-                </button>
+              {submitHint && (
+                <p className="text-center text-[11px] leading-tight text-muted">{submitHint}</p>
               )}
             </div>
 
@@ -2037,19 +2051,6 @@ export function ToolShellResetButton({
       }}
     >
       {children}
-    </button>
-  )
-}
-
-/** Internal "Preview PDF" action rendered by ToolShell in the success state. */
-function PreviewAction({ onClick }: { onClick: () => void }) {
-  return (
-    <button
-      onClick={onClick}
-      className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-border px-6 text-sm font-semibold hover:bg-surface-2 transition-colors cursor-pointer"
-    >
-      <Eye className="h-4 w-4" />
-      <span>Preview PDF</span>
     </button>
   )
 }

@@ -183,6 +183,9 @@ describe('zipUnpack', () => {
     expect(result.ok).toBe(false)
     if (result.ok) return
     expect(result.reason).toBe('compressed-too-large')
+    expect(result.message).toBe(
+      `ZIP archive exceeds the ${Math.round(MAX_CLIENT_UNZIP_BYTES / (1024 * 1024))} MB in-browser unpacking limit.`,
+    )
     expect(arrayBufferSpy).not.toHaveBeenCalled()
   })
 
@@ -197,6 +200,7 @@ describe('zipUnpack', () => {
     expect(result.ok).toBe(false)
     if (result.ok) return
     expect(result.reason).toBe('uncompressed-too-large')
+    expect(result.message).toBe('ZIP archive expands beyond the 0 MB in-browser unpacking limit.')
   })
 
   it('enforces maxEntries from entry headers before decompression completes', async () => {
@@ -210,6 +214,26 @@ describe('zipUnpack', () => {
     expect(result.ok).toBe(false)
     if (result.ok) return
     expect(result.reason).toBe('too-many-entries')
+    expect(result.message).toBe(
+      'ZIP archive contains more than 2 files that can be opened in another tool.',
+    )
+  })
+
+  it('prioritizes too-many-entries over uncompressed-too-large when both limits fail', async () => {
+    const zipBlob = makeZipBlob({
+      'a.pdf': new Uint8Array(1024),
+      'b.pdf': new Uint8Array(1024),
+      'c.pdf': new Uint8Array(1024),
+    })
+    expect(zipBlob.size).toBeLessThan(1024)
+
+    const result = await unpackZipEntries(zipBlob, { maxEntries: 2, maxBytes: 1024 })
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.reason).toBe('too-many-entries')
+    expect(result.message).toBe(
+      'ZIP archive contains more than 2 files that can be opened in another tool.',
+    )
   })
 
   it('counts filterEntry exclusions as skippedCount without extracting them', async () => {
@@ -234,6 +258,7 @@ describe('zipUnpack', () => {
     expect(result.ok).toBe(false)
     if (result.ok) return
     expect(result.reason).toBe('corrupt')
+    expect(result.message).toBe('Could not unpack the ZIP archive in your browser.')
   })
 
   describe('inspectZipManifest', () => {
@@ -324,6 +349,9 @@ describe('zipUnpack', () => {
       expect(result.ok).toBe(false)
       if (result.ok) return
       expect(result.reason).toBe('uncompressed-too-large')
+      expect(result.message).toBe(
+        `ZIP archive expands beyond the ${Math.round(MAX_CLIENT_UNZIP_BYTES / (1024 * 1024))} MB in-browser unpacking limit.`,
+      )
     })
 
     it('enforces maxBytes (compressed and uncompressed), maxEntries, and filterEntry skippedCount', async () => {
@@ -332,13 +360,23 @@ describe('zipUnpack', () => {
       const sliceSpy = vi.spyOn(oversizedCompressed, 'slice')
       const compressedRes = await inspectZipManifest(oversizedCompressed)
       expect(compressedRes.ok).toBe(false)
-      if (!compressedRes.ok) expect(compressedRes.reason).toBe('compressed-too-large')
+      if (!compressedRes.ok) {
+        expect(compressedRes.reason).toBe('compressed-too-large')
+        expect(compressedRes.message).toBe(
+          `ZIP archive exceeds the ${Math.round(MAX_CLIENT_UNZIP_BYTES / (1024 * 1024))} MB in-browser unpacking limit.`,
+        )
+      }
       expect(sliceSpy).not.toHaveBeenCalled()
 
       const bombBlob = makeZipBlob({ 'bomb.pdf': new Uint8Array(2048) })
       const bombRes = await inspectZipManifest(bombBlob, { maxBytes: 1024 })
       expect(bombRes.ok).toBe(false)
-      if (!bombRes.ok) expect(bombRes.reason).toBe('uncompressed-too-large')
+      if (!bombRes.ok) {
+        expect(bombRes.reason).toBe('uncompressed-too-large')
+        expect(bombRes.message).toBe(
+          'ZIP archive expands beyond the 0 MB in-browser unpacking limit.',
+        )
+      }
 
       const manyBlob = makeZipBlob({
         'a.pdf': new Uint8Array([1]),
@@ -347,7 +385,12 @@ describe('zipUnpack', () => {
       })
       const manyRes = await inspectZipManifest(manyBlob, { maxEntries: 2 })
       expect(manyRes.ok).toBe(false)
-      if (!manyRes.ok) expect(manyRes.reason).toBe('too-many-entries')
+      if (!manyRes.ok) {
+        expect(manyRes.reason).toBe('too-many-entries')
+        expect(manyRes.message).toBe(
+          'ZIP archive contains more than 2 files that can be opened in another tool.',
+        )
+      }
 
       const mixedBlob = makeZipBlob({
         'keep.pdf': new Uint8Array([1, 2]),
@@ -364,16 +407,39 @@ describe('zipUnpack', () => {
       }
     })
 
+    it('prioritizes too-many-entries over uncompressed-too-large when both limits fail', async () => {
+      const zipBlob = makeZipBlob({
+        'a.pdf': new Uint8Array(1024),
+        'b.pdf': new Uint8Array(1024),
+        'c.pdf': new Uint8Array(1024),
+      })
+      expect(zipBlob.size).toBeLessThan(1024)
+
+      const result = await inspectZipManifest(zipBlob, { maxEntries: 2, maxBytes: 1024 })
+      expect(result.ok).toBe(false)
+      if (result.ok) return
+      expect(result.reason).toBe('too-many-entries')
+      expect(result.message).toBe(
+        'ZIP archive contains more than 2 files that can be opened in another tool.',
+      )
+    })
+
     it('returns corrupt for truncated or non-ZIP blobs', async () => {
       const nonZip = new Blob(['not a zip archive'], { type: 'application/zip' })
       const nonZipRes = await inspectZipManifest(nonZip)
       expect(nonZipRes.ok).toBe(false)
-      if (!nonZipRes.ok) expect(nonZipRes.reason).toBe('corrupt')
+      if (!nonZipRes.ok) {
+        expect(nonZipRes.reason).toBe('corrupt')
+        expect(nonZipRes.message).toBe('Could not unpack the ZIP archive in your browser.')
+      }
 
       const tiny = new Blob([new Uint8Array(4)], { type: 'application/zip' })
       const tinyRes = await inspectZipManifest(tiny)
       expect(tinyRes.ok).toBe(false)
-      if (!tinyRes.ok) expect(tinyRes.reason).toBe('corrupt')
+      if (!tinyRes.ok) {
+        expect(tinyRes.reason).toBe('corrupt')
+        expect(tinyRes.message).toBe('Could not unpack the ZIP archive in your browser.')
+      }
     })
   })
 
@@ -440,6 +506,49 @@ describe('zipUnpack', () => {
       expect(fflateCounts.unzip + fflateCounts.unzipSync).toBe(2)
       if (!chainResult.ok) return
       expect(chainResult.entries.map((entry) => entry.name)).toEqual(['document.pdf'])
+    })
+
+    it('enforces maxEntries, uncompressed maxBytes, and too-many-entries precedence on cached projections without re-unzipping', async () => {
+      const zipBlob = makeZipBlob({
+        'a.pdf': new Uint8Array(1024),
+        'b.pdf': new Uint8Array(1024),
+        'c.pdf': new Uint8Array(1024),
+      })
+      expect(zipBlob.size).toBeLessThan(1024)
+
+      const initial = await unpackZipEntries(zipBlob)
+      expect(initial.ok).toBe(true)
+      expect(fflateCounts.unzip + fflateCounts.unzipSync).toBe(1)
+
+      const tooManyRes = await unpackZipEntries(zipBlob, { maxEntries: 2 })
+      expect(tooManyRes.ok).toBe(false)
+      if (!tooManyRes.ok) {
+        expect(tooManyRes.reason).toBe('too-many-entries')
+        expect(tooManyRes.message).toBe(
+          'ZIP archive contains more than 2 files that can be opened in another tool.',
+        )
+      }
+      expect(fflateCounts.unzip + fflateCounts.unzipSync).toBe(1)
+
+      const tooLargeRes = await unpackZipEntries(zipBlob, { maxBytes: 1024 })
+      expect(tooLargeRes.ok).toBe(false)
+      if (!tooLargeRes.ok) {
+        expect(tooLargeRes.reason).toBe('uncompressed-too-large')
+        expect(tooLargeRes.message).toBe(
+          'ZIP archive expands beyond the 0 MB in-browser unpacking limit.',
+        )
+      }
+      expect(fflateCounts.unzip + fflateCounts.unzipSync).toBe(1)
+
+      const precedenceRes = await unpackZipEntries(zipBlob, { maxEntries: 2, maxBytes: 1024 })
+      expect(precedenceRes.ok).toBe(false)
+      if (!precedenceRes.ok) {
+        expect(precedenceRes.reason).toBe('too-many-entries')
+        expect(precedenceRes.message).toBe(
+          'ZIP archive contains more than 2 files that can be opened in another tool.',
+        )
+      }
+      expect(fflateCounts.unzip + fflateCounts.unzipSync).toBe(1)
     })
 
     it('treats archives with encrypted entries as corrupt in the manifest', async () => {

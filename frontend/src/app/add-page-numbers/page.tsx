@@ -15,16 +15,31 @@ import { outputFileName } from '@/lib/filenames'
 import { formatPages, pluralize } from '@/lib/format'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
+import {
+  PAGE_NUMBER_COLOR_OPTIONS,
+  PAGE_NUMBER_FONT_OPTIONS,
+  PAGE_NUMBER_FONT_SIZE_MAX,
+  PAGE_NUMBER_FONT_SIZE_MIN,
+  PAGE_NUMBER_FORMAT_MAX_LENGTH,
+  PAGE_NUMBER_FORMAT_PRESETS,
+  PAGE_NUMBER_MARGIN_MAX,
+  PAGE_NUMBER_MARGIN_MIN,
+  PAGE_NUMBER_MODE_OPTIONS,
+  PAGE_NUMBER_POSITION_LABELS,
+  PAGE_NUMBER_POSITION_OPTIONS,
+  PAGE_NUMBER_START_MAX,
+  PAGE_NUMBER_START_MIN,
+  type PageNumberMode,
+  type PageNumberPosition,
+} from '@/lib/pageNumbers'
 import { parsePageSpec } from '@/lib/pageRanges'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import { PREVIEW_ZOOM_OVERLAY_CLASS } from '@/components/tool/PreviewTriggerButton'
 
-type PageMode = 'single' | 'facing'
-
 type AddPageNumbersArgs = {
   file: File
-  position: string
-  page_mode: PageMode
+  position: PageNumberPosition
+  page_mode: PageNumberMode
   pages: string
   skip_first: number
   start_number: number
@@ -64,37 +79,16 @@ const addPageNumbersSubmitter = ({
     }),
   )
 
-const PAGE_MODE_OPTIONS = [
-  { label: 'Single page', value: 'single' },
-  { label: 'Facing pages', value: 'facing' },
-] as const
+const POSITION_GRID_TOP = PAGE_NUMBER_POSITION_OPTIONS.filter((opt) =>
+  opt.value.startsWith('top-'),
+)
 
-const POSITION_GRID_TOP = [
-  { value: 'top-left', label: 'Header Left' },
-  { value: 'top-center', label: 'Header Center' },
-  { value: 'top-right', label: 'Header Right' },
-] as const
-
-const POSITION_GRID_BOTTOM = [
-  { value: 'bottom-left', label: 'Footer Left' },
-  { value: 'bottom-center', label: 'Footer Center' },
-  { value: 'bottom-right', label: 'Footer Right' },
-] as const
-
-const POSITION_LABELS: Record<string, string> = {
-  'bottom-center': 'Footer Center',
-  'bottom-left': 'Footer Left',
-  'bottom-right': 'Footer Right',
-  'top-center': 'Header Center',
-  'top-left': 'Header Left',
-  'top-right': 'Header Right',
-}
+const POSITION_GRID_BOTTOM = PAGE_NUMBER_POSITION_OPTIONS.filter((opt) =>
+  opt.value.startsWith('bottom-'),
+)
 
 const FORMAT_PRESETS = [
-  { label: 'Page {n} of {total}', value: 'Page {n} of {total}' },
-  { label: '{n} / {total}', value: '{n} / {total}' },
-  { label: '{n}', value: '{n}' },
-  { label: 'Page {n}', value: 'Page {n}' },
+  ...PAGE_NUMBER_FORMAT_PRESETS,
   { label: 'Custom…', value: 'custom' },
 ] as const
 
@@ -105,56 +99,6 @@ const MARGIN_PRESETS = [
   { label: 'Wide', value: 72 },
 ] as const
 
-const FONT_OPTIONS = [
-  {
-    label: 'Helvetica',
-    value: 'Helvetica',
-    cssFamily: 'ui-sans-serif, system-ui, -apple-system, sans-serif',
-    cssWeight: 400,
-  },
-  {
-    label: 'Helvetica Bold',
-    value: 'Helvetica-Bold',
-    cssFamily: 'ui-sans-serif, system-ui, -apple-system, sans-serif',
-    cssWeight: 700,
-  },
-  {
-    label: 'Times Roman',
-    value: 'Times-Roman',
-    cssFamily: 'ui-serif, Georgia, "Times New Roman", serif',
-    cssWeight: 400,
-  },
-  {
-    label: 'Times Bold',
-    value: 'Times-Bold',
-    cssFamily: 'ui-serif, Georgia, "Times New Roman", serif',
-    cssWeight: 700,
-  },
-  {
-    label: 'Courier',
-    value: 'Courier',
-    cssFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-    cssWeight: 400,
-  },
-  {
-    label: 'Courier Bold',
-    value: 'Courier-Bold',
-    cssFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-    cssWeight: 700,
-  },
-] as const
-
-const COLOR_OPTIONS = [
-  { label: 'Gray', value: 'gray', hex: '#808080' },
-  { label: 'Black', value: 'black', hex: '#000000' },
-  { label: 'Dark Blue', value: 'dark-blue', hex: '#1E3A8A' },
-  { label: 'Blue', value: 'blue', hex: '#1D4ED8' },
-  { label: 'Red', value: 'red', hex: '#B91C1C' },
-] as const
-
-const MIN_MARGIN_PT = 6
-const MAX_MARGIN_PT = 144
-
 // Letter dimensions in points, used to keep preview typography and margins proportional.
 const LETTER_WIDTH_PT = 612
 const LETTER_HEIGHT_PT = 792
@@ -163,18 +107,26 @@ function formatPageNumber(template: string, current: number, total: number): str
   return template.replaceAll('{n}', String(current)).replaceAll('{total}', String(total))
 }
 
-function resolvePageNumberPosition(position: string, pageNumber: number, pageMode: PageMode): string {
+function resolvePageNumberPosition(
+  position: PageNumberPosition,
+  pageNumber: number,
+  pageMode: PageNumberMode,
+): PageNumberPosition {
   if (pageMode === 'facing' && pageNumber % 2 === 0) {
-    if (position.endsWith('-left')) return `${position.slice(0, -5)}-right`
-    if (position.endsWith('-right')) return `${position.slice(0, -6)}-left`
+    if (position.endsWith('-left')) {
+      return `${position.slice(0, -5)}-right` as PageNumberPosition
+    }
+    if (position.endsWith('-right')) {
+      return `${position.slice(0, -6)}-left` as PageNumberPosition
+    }
   }
   return position
 }
 
 export default function AddPageNumbersPage() {
   const [file, setFile] = useState<File | null>(null)
-  const [pageMode, setPageMode] = useState<PageMode>('single')
-  const [position, setPosition] = useState('bottom-center')
+  const [pageMode, setPageMode] = useState<PageNumberMode>('single')
+  const [position, setPosition] = useState<PageNumberPosition>('bottom-center')
   const [skipFirst, setSkipFirst] = useState(0)
   const [lastNonZeroSkip, setLastNonZeroSkip] = useState(1)
   const [pages, setPages] = useState('all')
@@ -202,18 +154,20 @@ export default function AddPageNumbersPage() {
   const templateError =
     templateTrimmed.length === 0
       ? 'Format template cannot be empty.'
-      : effectiveTemplate.length > 80
-        ? 'Format template must be 80 characters or fewer.'
+      : effectiveTemplate.length > PAGE_NUMBER_FORMAT_MAX_LENGTH
+        ? `Format template must be ${PAGE_NUMBER_FORMAT_MAX_LENGTH} characters or fewer.`
         : null
 
   const marginTrimmed = marginInput.trim()
   const parsedMargin = marginTrimmed === '' ? Number.NaN : Number(marginTrimmed)
   const marginError =
-    !Number.isFinite(parsedMargin) || parsedMargin < MIN_MARGIN_PT || parsedMargin > MAX_MARGIN_PT
-      ? `Margin must be between ${MIN_MARGIN_PT} and ${MAX_MARGIN_PT} pt.`
+    !Number.isFinite(parsedMargin) ||
+    parsedMargin < PAGE_NUMBER_MARGIN_MIN ||
+    parsedMargin > PAGE_NUMBER_MARGIN_MAX
+      ? `Margin must be between ${PAGE_NUMBER_MARGIN_MIN} and ${PAGE_NUMBER_MARGIN_MAX} pt.`
       : null
   const previewMargin = marginError
-    ? Math.min(MAX_MARGIN_PT, Math.max(MIN_MARGIN_PT, margin))
+    ? Math.min(PAGE_NUMBER_MARGIN_MAX, Math.max(PAGE_NUMBER_MARGIN_MIN, margin))
     : parsedMargin
 
   const pagesTrimmed = pages.trim()
@@ -280,8 +234,10 @@ export default function AddPageNumbersPage() {
   const isMirroredOnCurrentPage =
     pageMode === 'facing' && isCurrentPageEven && effectivePreviewPosition !== position
 
-  const selectedFont = FONT_OPTIONS.find((f) => f.value === fontName) ?? FONT_OPTIONS[0]
-  const selectedColor = COLOR_OPTIONS.find((c) => c.value === color) ?? COLOR_OPTIONS[0]
+  const selectedFont =
+    PAGE_NUMBER_FONT_OPTIONS.find((f) => f.value === fontName) ?? PAGE_NUMBER_FONT_OPTIONS[0]
+  const selectedColor =
+    PAGE_NUMBER_COLOR_OPTIONS.find((c) => c.value === color) ?? PAGE_NUMBER_COLOR_OPTIONS[0]
 
   const job = useFileJob<AddPageNumbersArgs>(addPageNumbersSubmitter)
 
@@ -303,7 +259,11 @@ export default function AddPageNumbersPage() {
 
   const handleStartNumberChange = (raw: string) => {
     const parsed = parseInt(raw, 10)
-    setStartNumber(Number.isNaN(parsed) ? 1 : Math.max(1, Math.min(1_000_000, parsed)))
+    setStartNumber(
+      Number.isNaN(parsed)
+        ? PAGE_NUMBER_START_MIN
+        : Math.max(PAGE_NUMBER_START_MIN, Math.min(PAGE_NUMBER_START_MAX, parsed)),
+    )
   }
 
   const handleMarginPresetChange = (value: string) => {
@@ -315,7 +275,11 @@ export default function AddPageNumbersPage() {
   const handleMarginInputChange = (raw: string) => {
     setMarginInput(raw)
     const parsed = Number(raw.trim())
-    if (Number.isFinite(parsed) && parsed >= MIN_MARGIN_PT && parsed <= MAX_MARGIN_PT) {
+    if (
+      Number.isFinite(parsed) &&
+      parsed >= PAGE_NUMBER_MARGIN_MIN &&
+      parsed <= PAGE_NUMBER_MARGIN_MAX
+    ) {
       setMargin(parsed)
     }
   }
@@ -407,11 +371,12 @@ export default function AddPageNumbersPage() {
 
   const fileMetaParts = [
     numPages !== null ? formatPages(numPages) : null,
-    pageMode === 'facing' ? 'Facing pages' : POSITION_LABELS[position] ?? position,
+    pageMode === 'facing' ? 'Facing pages' : PAGE_NUMBER_POSITION_LABELS[position] ?? position,
     skipSummary,
   ].filter(Boolean)
 
-  const effectivePositionLabel = POSITION_LABELS[effectivePreviewPosition] ?? effectivePreviewPosition
+  const effectivePositionLabel =
+    PAGE_NUMBER_POSITION_LABELS[effectivePreviewPosition] ?? effectivePreviewPosition
 
   const stepperBadgeText = !isCurrentPageNumbered
     ? `${currentPageParity} · Skipped`
@@ -560,7 +525,7 @@ export default function AddPageNumbersPage() {
               label="Page mode"
               value={pageMode}
               onChange={setPageMode}
-              options={PAGE_MODE_OPTIONS}
+              options={PAGE_NUMBER_MODE_OPTIONS}
               className="flex flex-col gap-1.5"
               labelClassName="text-xs font-medium text-foreground"
               groupClassName="grid grid-cols-2 gap-1 p-1 rounded-lg bg-background border border-border"
@@ -634,7 +599,8 @@ export default function AddPageNumbersPage() {
                   {pageMode === 'facing' ? (
                     <>
                       <p className="text-xs font-mono font-medium text-foreground leading-snug">
-                        Odd: {POSITION_LABELS[position]} · Even: {POSITION_LABELS[mirroredEvenPosition]}
+                        Odd: {PAGE_NUMBER_POSITION_LABELS[position]} · Even:{' '}
+                        {PAGE_NUMBER_POSITION_LABELS[mirroredEvenPosition]}
                       </p>
                       <p className="text-[11px] text-muted leading-relaxed">
                         {isPositionMirrored
@@ -645,7 +611,7 @@ export default function AddPageNumbersPage() {
                   ) : (
                     <>
                       <p className="text-xs font-mono font-medium text-foreground leading-snug">
-                        {POSITION_LABELS[position]}
+                        {PAGE_NUMBER_POSITION_LABELS[position]}
                       </p>
                       <p className="text-[11px] text-muted leading-relaxed">
                         Same position on every numbered page.
@@ -835,8 +801,8 @@ export default function AddPageNumbersPage() {
                         <input
                           {...fieldProps}
                           type="number"
-                          min={MIN_MARGIN_PT}
-                          max={MAX_MARGIN_PT}
+                          min={PAGE_NUMBER_MARGIN_MIN}
+                          max={PAGE_NUMBER_MARGIN_MAX}
                           step={1}
                           value={marginInput}
                           onChange={(e) => handleMarginInputChange(e.target.value)}
@@ -882,7 +848,7 @@ export default function AddPageNumbersPage() {
                       onChange={(e) => setFontName(e.target.value)}
                       className="w-full h-9 px-2.5 rounded-lg border border-input-border bg-surface text-xs text-foreground focus:outline-none focus:border-accent transition-colors"
                     >
-                      {FONT_OPTIONS.map((opt) => (
+                      {PAGE_NUMBER_FONT_OPTIONS.map((opt) => (
                         <option key={opt.value} value={opt.value}>
                           {opt.label}
                         </option>
@@ -898,7 +864,7 @@ export default function AddPageNumbersPage() {
                     aria-label="Text Color"
                     className="flex h-9 items-center justify-between gap-1.5 rounded-lg border border-input-border bg-surface px-2.5"
                   >
-                    {COLOR_OPTIONS.map((opt) => {
+                    {PAGE_NUMBER_COLOR_OPTIONS.map((opt) => {
                       const active = color === opt.value
                       return (
                         <button
@@ -935,8 +901,8 @@ export default function AddPageNumbersPage() {
                   <input
                     {...fieldProps}
                     type="range"
-                    min={6}
-                    max={72}
+                    min={PAGE_NUMBER_FONT_SIZE_MIN}
+                    max={PAGE_NUMBER_FONT_SIZE_MAX}
                     step={1}
                     value={fontSize}
                     onChange={(e) => setFontSize(parseInt(e.target.value, 10))}
@@ -949,7 +915,7 @@ export default function AddPageNumbersPage() {
         }
         preview={{
           title: '02 — Placement preview',
-          aside: `${pageMode === 'facing' ? 'Facing' : POSITION_LABELS[position] ?? position} · ${fontSize}pt ${selectedColor.label}`,
+          aside: `${pageMode === 'facing' ? 'Facing' : PAGE_NUMBER_POSITION_LABELS[position] ?? position} · ${fontSize}pt ${selectedColor.label}`,
           children: (
             <ScrollableRegion
               variant="pdf"

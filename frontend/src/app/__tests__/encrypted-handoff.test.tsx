@@ -31,7 +31,6 @@ vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
   stashFiles: vi.fn().mockResolvedValue(undefined),
   takeFiles: mocks.takeFiles,
-  takeFile: vi.fn().mockResolvedValue(null),
   clearHandoff: mocks.clearHandoff,
 }))
 

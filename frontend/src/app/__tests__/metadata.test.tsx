@@ -161,7 +161,7 @@ describe('Edit Metadata page', () => {
     const filenameInput = screen.getByLabelText('Output filename')
     fireEvent.change(filenameInput, { target: { value: 'custom_metadata_report' } })
     fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
-    expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveTextContent(
+    expect(await screen.findByTestId('mock-pdf-preview-modal')).toHaveTextContent(
       'custom_metadata_report.pdf',
     )
   })
@@ -210,7 +210,7 @@ describe('Edit Metadata page', () => {
     uploadPdf('locked.pdf')
 
     expect(await screen.findByText('Could Not Inspect PDF')).toBeInTheDocument()
-    expect(screen.getByTestId('inline-pdf-unlock-card')).toBeInTheDocument()
+    expect(await screen.findByTestId('inline-pdf-unlock-card')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Unlock & continue/i })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Open Unlock PDF/i })).toBeInTheDocument()
   })
@@ -228,20 +228,20 @@ describe('Edit Metadata page', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Apply metadata changes' }))
 
     expect(await screen.findByText('Metadata Updated!')).toBeInTheDocument()
-    const modal = screen.getByTestId('mock-pdf-preview-modal')
-    expect(modal).toHaveAttribute('data-open', 'false')
+    expect(screen.queryByTestId('mock-pdf-preview-modal')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
+    const modal = await screen.findByTestId('mock-pdf-preview-modal')
+    expect(modal).toHaveAttribute('data-open', 'true')
     expect(modal).toHaveAttribute('data-url', 'blob:mock-metadata')
     expect(modal).toHaveAttribute('data-filename', 'metadata_Q3_Board_Report.pdf')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
-    expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveAttribute('data-open', 'true')
-
     fireEvent.click(screen.getByRole('button', { name: 'Close modal' }))
-    expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveAttribute('data-open', 'false')
+    expect(screen.queryByTestId('mock-pdf-preview-modal')).not.toBeInTheDocument()
 
     // Re-open, then Adjust settings closes the modal and unmounts the done view.
     fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
-    expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveAttribute('data-open', 'true')
+    expect(await screen.findByTestId('mock-pdf-preview-modal')).toHaveAttribute('data-open', 'true')
     fireEvent.click(screen.getByRole('button', { name: 'Adjust settings' }))
     expect(screen.queryByTestId('mock-pdf-preview-modal')).not.toBeInTheDocument()
 
@@ -249,13 +249,12 @@ describe('Edit Metadata page', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Scrub metadata' }))
 
     expect(await screen.findByText('Metadata Scrubbed!')).toBeInTheDocument()
-    expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveAttribute(
-      'data-filename',
-      'scrubbed_Q3_Board_Report.pdf',
-    )
+    expect(screen.queryByTestId('mock-pdf-preview-modal')).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
-    expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveAttribute('data-open', 'true')
+    const scrubbedModal = await screen.findByTestId('mock-pdf-preview-modal')
+    expect(scrubbedModal).toHaveAttribute('data-open', 'true')
+    expect(scrubbedModal).toHaveAttribute('data-filename', 'scrubbed_Q3_Board_Report.pdf')
     fireEvent.click(screen.getByRole('button', { name: 'Start over' }))
     await screen.findByRole('button', { name: /drop/i })
     expect(screen.queryByTestId('mock-pdf-preview-modal')).not.toBeInTheDocument()

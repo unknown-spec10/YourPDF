@@ -5,7 +5,7 @@ import { Eye, EyeOff, Loader2, Lock, Unlock } from 'lucide-react'
 import AppLink from '@/components/AppLink'
 import { useInlinePdfUnlock } from '@/hooks/useInlinePdfUnlock'
 import { useToolHandoffs } from '@/hooks/useToolHandoffs'
-import { buildUnlockHandoffHref } from '@/lib/tools'
+import { buildUnlockHandoffHref } from '@/lib/toolRoutes'
 
 export interface InlinePdfUnlockCardProps {
   /** Locked PDF File to decrypt via `/api/v1/unlock`. */

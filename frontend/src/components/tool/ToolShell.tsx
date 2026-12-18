@@ -1,5 +1,6 @@
 'use client'
 
+import dynamic from 'next/dynamic'
 import { usePathname, useRouter } from 'next/navigation'
 import type { ButtonHTMLAttributes, ReactNode } from 'react'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
@@ -21,21 +22,17 @@ import {
 import DropZone, { type RejectedFile } from '@/components/DropZone'
 import ErrorBoundary from '@/components/ErrorBoundary'
 import FilePickerButton from '@/components/FilePickerButton'
-import PdfPreviewModal from '@/components/PdfPreviewModal'
-import InlinePdfUnlockCard from '@/components/pdf/InlinePdfUnlockCard'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import ProgressBar from '@/components/ProgressBar'
-import ResultCompare from '@/components/compare/ResultCompare'
 import AlertBanner from '@/components/tool/AlertBanner'
-import BatchWorkspace from '@/components/tool/BatchWorkspace'
 import { type ZipChainState } from '@/components/tool/ChainBar'
 import ConfirmDialog from '@/components/tool/ConfirmDialog'
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import MobileSettingsSheet from '@/components/tool/MobileSettingsSheet'
-import ResultCompletionCard, { useEditableFileName } from '@/components/tool/ResultCompletionCard'
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
 import { dedupeFilename, useBatchJob, type BatchConfig, type BatchItem } from '@/hooks/useBatchJob'
 import { useDirtyGuard, type DirtyGuardPrompt, type UseDirtyGuardResult } from '@/hooks/useDirtyGuard'
+import { useEditableFileName } from '@/hooks/useEditableFileName'
 import { useAppStore } from '@/lib/store'
 import { useJobFocus } from '@/hooks/useJobFocus'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
@@ -45,12 +42,7 @@ import { formatBytes } from '@/lib/format'
 import { outputFileName } from '@/lib/filenames'
 import { handoffResultFile, handoffResultFiles } from '@/lib/chainHandoff'
 import { clearHandoff, stashFile, takeFiles } from '@/lib/handoff'
-import {
-  detectInputFile,
-  getBatchChainableTools,
-  normalizeToolRoute,
-  resolveReturnTool,
-} from '@/lib/tools'
+import { normalizeToolRoute, resolveReturnTool } from '@/lib/toolRoutes'
 import {
   MAX_BATCH_FILES,
   MAX_CLIENT_UNZIP_BYTES,
@@ -62,13 +54,48 @@ import {
   fitToBudget,
   totalBytes,
 } from '@/lib/limits'
-import {
-  inferZipEntryMime,
-  inspectZipManifest,
-  isZipBlob,
-  unpackZipEntries,
-  zipEntryBaseName,
-} from '@/lib/zipUnpack'
+import { isZipBlob } from '@/lib/zipBlob'
+
+const PdfPreviewModal = dynamic(() => import('@/components/PdfPreviewModal'), {
+  ssr: false,
+  loading: () => null,
+})
+
+const InlinePdfUnlockCard = dynamic(() => import('@/components/pdf/InlinePdfUnlockCard'), {
+  ssr: false,
+  loading: () => (
+    <div className="w-full max-w-md rounded-xl border border-card-border bg-surface p-4 text-center text-sm text-muted">
+      Loading unlock form…
+    </div>
+  ),
+})
+
+const ResultCompare = dynamic(() => import('@/components/compare/ResultCompare'), {
+  ssr: false,
+  loading: () => (
+    <div className="w-full rounded-xl border border-card-border bg-surface p-6 text-center text-sm text-muted">
+      Loading comparison…
+    </div>
+  ),
+})
+
+const BatchWorkspace = dynamic(() => import('@/components/tool/BatchWorkspace'), {
+  ssr: false,
+  loading: () => (
+    <div className="rounded-xl border border-card-border bg-surface p-6 text-center text-sm text-muted">
+      Loading batch workspace…
+    </div>
+  ),
+})
+
+const ResultCompletionCard = dynamic(() => import('@/components/tool/ResultCompletionCard'), {
+  ssr: false,
+  loading: () => (
+    <div className="flex w-full flex-col items-center gap-3 py-8 text-center text-sm text-muted">
+      Loading result…
+    </div>
+  ),
+})
 
 /**
  * Everything a tool page renders except its own controls.
@@ -962,73 +989,91 @@ export default function ToolShell({
     setZipChainState({ status: 'unpacking' })
 
     void (async () => {
-      // Inspect only ZIP Central Directory headers so ChainBar renders without decompressing
-      // archive payloads until the user clicks a target tool.
-      const manifest = await inspectZipManifest(resultBlob, {
-        maxBytes: MAX_CLIENT_UNZIP_BYTES,
-        maxEntries: MAX_BATCH_FILES,
-        filterEntry: (path) =>
-          detectInputFile(inferZipEntryMime(path), zipEntryBaseName(path)) !== null,
-      })
-      if (cancelled) return
+      try {
+        const [zipUnpack, toolsMod] = await Promise.all([
+          import('@/lib/zipUnpack'),
+          import('@/lib/tools'),
+        ])
+        if (cancelled) return
 
-      if (!manifest.ok) {
-        setZipChainState({
-          status: 'unavailable',
-          reason:
-            manifest.reason === 'too-many-entries'
-              ? `This ZIP archive contains more than ${MAX_BATCH_FILES} chainable files, which exceeds the ${MAX_BATCH_FILES}-file batch handoff limit. Download the ZIP first to process them in smaller batches.`
-              : manifest.reason === 'compressed-too-large' ||
-                  manifest.reason === 'uncompressed-too-large'
-                ? 'This ZIP archive expands beyond the 50 MB in-browser unpacking limit. Download the ZIP first to open files in another tool.'
-                : 'Could not inspect this ZIP archive in your browser. Download the ZIP first to open files in another tool.',
+        // Inspect only ZIP Central Directory headers so ChainBar renders without decompressing
+        // archive payloads until the user clicks a target tool.
+        const manifest = await zipUnpack.inspectZipManifest(resultBlob, {
+          maxBytes: MAX_CLIENT_UNZIP_BYTES,
+          maxEntries: MAX_BATCH_FILES,
+          filterEntry: (path) =>
+            toolsMod.detectInputFile(
+              zipUnpack.inferZipEntryMime(path),
+              zipUnpack.zipEntryBaseName(path),
+            ) !== null,
         })
-        return
-      }
+        if (cancelled) return
 
-      const chainableEntries = manifest.entries
-      const skippedCount = manifest.skippedCount
-
-      if (chainableEntries.length === 0) {
-        // Download-only fallback when an archive contains no chainable files.
-        setZipChainState(null)
-        return
-      }
-      if (chainableEntries.some((entry) => entry.size > MAX_FILE_SIZE_BYTES)) {
-        setZipChainState({
-          status: 'unavailable',
-          reason: `One or more files in this ZIP archive exceed the ${MAX_FILE_SIZE_MB} MB per-file limit. Download the ZIP first to open them manually.`,
-        })
-        return
-      }
-
-      const usedNames = new Set<string>()
-      const chainableFiles = chainableEntries.map((entry) => ({
-        name: dedupeFilename(entry.name, usedNames),
-        type: entry.mimeType,
-        size: entry.size,
-      }))
-
-      if (chainableFiles.length > 1) {
-        const compatible = getBatchChainableTools({
-          route,
-          files: chainableFiles.map((extracted) => ({
-            mimeType: extracted.type,
-            fileName: extracted.name,
-          })),
-          totalBytes: chainableFiles.reduce((sum, file) => sum + file.size, 0),
-        }).all
-        if (compatible.length === 0) {
+        if (!manifest.ok) {
           setZipChainState({
             status: 'unavailable',
             reason:
-              'This ZIP archive contains mixed file types that cannot be chained together. Download the ZIP first to open them individually.',
+              manifest.reason === 'too-many-entries'
+                ? `This ZIP archive contains more than ${MAX_BATCH_FILES} chainable files, which exceeds the ${MAX_BATCH_FILES}-file batch handoff limit. Download the ZIP first to process them in smaller batches.`
+                : manifest.reason === 'compressed-too-large' ||
+                    manifest.reason === 'uncompressed-too-large'
+                  ? 'This ZIP archive expands beyond the 50 MB in-browser unpacking limit. Download the ZIP first to open files in another tool.'
+                  : 'Could not inspect this ZIP archive in your browser. Download the ZIP first to open files in another tool.',
           })
           return
         }
-      }
 
-      setZipChainState({ status: 'ready', files: chainableFiles, skippedCount })
+        const chainableEntries = manifest.entries
+        const skippedCount = manifest.skippedCount
+
+        if (chainableEntries.length === 0) {
+          // Download-only fallback when an archive contains no chainable files.
+          setZipChainState(null)
+          return
+        }
+        if (chainableEntries.some((entry) => entry.size > MAX_FILE_SIZE_BYTES)) {
+          setZipChainState({
+            status: 'unavailable',
+            reason: `One or more files in this ZIP archive exceed the ${MAX_FILE_SIZE_MB} MB per-file limit. Download the ZIP first to open them manually.`,
+          })
+          return
+        }
+
+        const usedNames = new Set<string>()
+        const chainableFiles = chainableEntries.map((entry) => ({
+          name: dedupeFilename(entry.name, usedNames),
+          type: entry.mimeType,
+          size: entry.size,
+        }))
+
+        if (chainableFiles.length > 1) {
+          const compatible = toolsMod.getBatchChainableTools({
+            route,
+            files: chainableFiles.map((extracted) => ({
+              mimeType: extracted.type,
+              fileName: extracted.name,
+            })),
+            totalBytes: chainableFiles.reduce((sum, file) => sum + file.size, 0),
+          }).all
+          if (compatible.length === 0) {
+            setZipChainState({
+              status: 'unavailable',
+              reason:
+                'This ZIP archive contains mixed file types that cannot be chained together. Download the ZIP first to open them individually.',
+            })
+            return
+          }
+        }
+
+        setZipChainState({ status: 'ready', files: chainableFiles, skippedCount })
+      } catch {
+        if (cancelled) return
+        setZipChainState({
+          status: 'unavailable',
+          reason:
+            'Could not inspect this ZIP archive in your browser. Download the ZIP first to open files in another tool.',
+        })
+      }
     })()
 
     return () => {
@@ -1049,11 +1094,18 @@ export default function ToolShell({
           )
           return
         }
-        const unpacked = await unpackZipEntries(resultBlob, {
+        const [zipUnpack, toolsMod] = await Promise.all([
+          import('@/lib/zipUnpack'),
+          import('@/lib/tools'),
+        ])
+        const unpacked = await zipUnpack.unpackZipEntries(resultBlob, {
           maxBytes: MAX_CLIENT_UNZIP_BYTES,
           maxEntries: MAX_BATCH_FILES,
           filterEntry: (path) =>
-            detectInputFile(inferZipEntryMime(path), zipEntryBaseName(path)) !== null,
+            toolsMod.detectInputFile(
+              zipUnpack.inferZipEntryMime(path),
+              zipUnpack.zipEntryBaseName(path),
+            ) !== null,
         })
         if (!unpacked.ok) {
           setShareStatus(
@@ -1998,7 +2050,7 @@ export default function ToolShell({
       </div>
       </ToolShellGuardContext>
       <ConfirmDialog {...dirtyDialogProps} />
-      {canShowPdfPreview && downloadUrl && (
+      {canShowPdfPreview && downloadUrl && isPreviewOpen && (
         <PdfPreviewModal
           isOpen={isPreviewOpen}
           onClose={() => setIsPreviewOpen(false)}

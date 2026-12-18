@@ -201,7 +201,7 @@ describe('CropPdfPage', () => {
     const filenameInput = screen.getByLabelText('Output filename')
     fireEvent.change(filenameInput, { target: { value: 'trimmed_q4_report' } })
     fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
-    expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveTextContent('trimmed_q4_report.pdf')
+    expect(await screen.findByTestId('mock-pdf-preview-modal')).toHaveTextContent('trimmed_q4_report.pdf')
   })
 
   it('resets crop margins to zero and disables Reset again when clicked', async () => {

@@ -358,7 +358,7 @@ describe('ToolShell result screen', () => {
     mocks.stashFile.mockResolvedValue(undefined)
   })
 
-  it('renders the optional before/after panel above the actions', () => {
+  it('renders the optional before/after panel above the actions', async () => {
     renderShell({
       file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
       job: {
@@ -370,7 +370,7 @@ describe('ToolShell result screen', () => {
       doneCompare: <div data-testid="compare-panel">Before / after</div>,
     })
 
-    expect(screen.getByTestId('compare-panel')).toBeInTheDocument()
+    expect(await screen.findByTestId('compare-panel')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /Download PDF/ })).toBeInTheDocument()
   })
 
@@ -1803,7 +1803,7 @@ describe('ToolShell encrypted PDF unlock handoff', () => {
       },
     })
 
-    expect(screen.getByTestId('inline-pdf-unlock-card')).toBeInTheDocument()
+    expect(await screen.findByTestId('inline-pdf-unlock-card')).toBeInTheDocument()
     expect(screen.getByText(/Q4-Financial-Report\.pdf/)).toBeInTheDocument()
     expect(screen.getByText(/continue compressing in place/i)).toBeInTheDocument()
 
@@ -1844,7 +1844,7 @@ describe('ToolShell encrypted PDF unlock handoff', () => {
       },
     })
 
-    fireEvent.click(screen.getByRole('button', { name: /Open Unlock PDF/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /Open Unlock PDF/i }))
 
     expect(await screen.findByText(/Could not send this file to Unlock PDF/i)).toBeInTheDocument()
     const fallbackLink = screen.getByRole('link', { name: /Open Unlock PDF directly/i })
@@ -1883,7 +1883,7 @@ describe('ToolShell encrypted PDF unlock handoff', () => {
       onFileUnlocked,
     })
 
-    expect(screen.getByTestId('inline-pdf-unlock-card')).toBeInTheDocument()
+    expect(await screen.findByTestId('inline-pdf-unlock-card')).toBeInTheDocument()
     expect(screen.getByText(/· Password-protected/i)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Compress PDF' })).toBeNull()
 
@@ -2480,7 +2480,7 @@ describe('ToolShell built-in PDF preview and result compare', () => {
     fileName: 'processed_report.pdf',
   }
 
-  it('opens and closes PdfPreviewModal via the built-in Preview PDF button', () => {
+  it('opens and closes PdfPreviewModal via the built-in Preview PDF button', async () => {
     renderShell({
       file: sampleFile,
       job: doneJob,
@@ -2488,26 +2488,29 @@ describe('ToolShell built-in PDF preview and result compare', () => {
       previewFileName: 'numbered_report.pdf',
     })
 
-    const modal = screen.getByTestId('pdf-preview-modal')
-    expect(modal).toHaveAttribute('data-open', 'false')
+    expect(screen.queryByTestId('pdf-preview-modal')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
+    const modal = await screen.findByTestId('pdf-preview-modal')
+    expect(modal).toHaveAttribute('data-open', 'true')
     expect(modal).toHaveAttribute('data-url', 'blob:done-pdf')
     expect(modal).toHaveAttribute('data-filename', 'numbered_report.pdf')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
-    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'true')
-
     fireEvent.click(screen.getByRole('button', { name: 'Close preview modal' }))
-    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'false')
+    expect(screen.queryByTestId('pdf-preview-modal')).not.toBeInTheDocument()
   })
 
-  it('falls back to resolvedFileName (including edits) when previewFileName is omitted', () => {
+  it('falls back to resolvedFileName (including edits) when previewFileName is omitted', async () => {
     renderShell({
       file: sampleFile,
       job: doneJob,
       enablePdfPreview: true,
     })
 
-    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute(
+    expect(screen.queryByTestId('pdf-preview-modal')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
+    expect(await screen.findByTestId('pdf-preview-modal')).toHaveAttribute(
       'data-filename',
       'processed_report.pdf',
     )
@@ -2536,7 +2539,7 @@ describe('ToolShell built-in PDF preview and result compare', () => {
     ).toBeTruthy()
   })
 
-  it('gates preview button and modal on enablePdfPreview, isDone, downloadUrl, and !doneContent', () => {
+  it('gates preview button and modal on enablePdfPreview, isDone, downloadUrl, and !doneContent', async () => {
     const { rerender } = renderShell({
       file: sampleFile,
       job: doneJob,
@@ -2563,14 +2566,15 @@ describe('ToolShell built-in PDF preview and result compare', () => {
 
     // Open the modal, then toggle enablePdfPreview to false and back to true: must stay closed
     rerender(<ToolShell {...baseProps} job={doneJob} enablePdfPreview />)
+    expect(screen.queryByTestId('pdf-preview-modal')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
-    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'true')
+    expect(await screen.findByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'true')
 
     rerender(<ToolShell {...baseProps} job={doneJob} enablePdfPreview={false} />)
     expect(screen.queryByTestId('pdf-preview-modal')).not.toBeInTheDocument()
 
     rerender(<ToolShell {...baseProps} job={doneJob} enablePdfPreview />)
-    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'false')
+    expect(screen.queryByTestId('pdf-preview-modal')).not.toBeInTheDocument()
 
     // Missing downloadUrl hides modal
     rerender(
@@ -2594,7 +2598,7 @@ describe('ToolShell built-in PDF preview and result compare', () => {
     expect(screen.queryByTestId('pdf-preview-modal')).not.toBeInTheDocument()
   })
 
-  it('closes an open preview modal on Start over and Adjust settings', () => {
+  it('closes an open preview modal on Start over and Adjust settings', async () => {
     const onReset = vi.fn()
     // onAdjustSettings was removed (#208); Adjust settings now falls back to
     // job.reset ?? onRetry, and the mock job has no reset, so onRetry fires.
@@ -2608,28 +2612,28 @@ describe('ToolShell built-in PDF preview and result compare', () => {
     })
 
     fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
-    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'true')
+    expect(await screen.findByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'true')
 
     fireEvent.click(screen.getByRole('button', { name: 'Adjust settings' }))
     expect(onRetryAdjust).toHaveBeenCalledTimes(1)
-    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'false')
+    expect(screen.queryByTestId('pdf-preview-modal')).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
-    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'true')
+    expect(await screen.findByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'true')
 
     fireEvent.click(screen.getByRole('button', { name: 'Start over' }))
     expect(onReset).toHaveBeenCalledTimes(1)
-    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'false')
+    expect(screen.queryByTestId('pdf-preview-modal')).not.toBeInTheDocument()
   })
 
-  it('renders built-in ResultCompare when enableResultCompare is true and doneCompare is unset', () => {
+  it('renders built-in ResultCompare when enableResultCompare is true and doneCompare is unset', async () => {
     renderShell({
       file: sampleFile,
       job: doneJob,
       enableResultCompare: true,
     })
 
-    const compare = screen.getByTestId('result-compare')
+    const compare = await screen.findByTestId('result-compare')
     expect(compare).toHaveAttribute('data-before-name', 'report.pdf')
     expect(compare).toHaveAttribute('data-after-size', '1024')
     expect(compare).toHaveAttribute('data-before-label', 'Before • 2 KB')

@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { Image as ImageIcon } from 'lucide-react'
 import ImageResultCompare from '@/components/compare/ImageResultCompare'
 import ImageSourcePreview from '@/components/tool/ImageSourcePreview'
+import MetadataStripBadge from '@/components/tool/MetadataStripBadge'
 import SegmentedControl from '@/components/tool/SegmentedControl'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
@@ -61,8 +62,10 @@ export default function CompressImagePage() {
     /^[0-9]+$/.test(targetKb) && targetKbValue >= TARGET_KB_MIN && targetKbValue <= TARGET_KB_MAX
 
   const alreadyOptimized = job.noticeCode === 'IMAGE_ALREADY_OPTIMIZED'
+  const metadataStrippedOnly = job.noticeCode === 'IMAGE_METADATA_STRIPPED_ONLY'
   const targetNotReached = job.noticeCode === 'TARGET_NOT_REACHED'
   const targetAlreadyMet = job.noticeCode === 'TARGET_ALREADY_MET'
+  const targetMetMetadataStripped = job.noticeCode === 'TARGET_MET_METADATA_STRIPPED'
 
   const sizeDelta =
     file && job.resultBlob
@@ -130,28 +133,41 @@ export default function CompressImagePage() {
         isTarget
           ? targetNotReached
             ? 'Best Effort Result'
-            : targetAlreadyMet
-              ? 'Already Under Target'
-              : 'Target Reached!'
-          : alreadyOptimized
-            ? 'Already Optimized'
-            : 'Compression complete'
+            : targetMetMetadataStripped
+              ? 'Metadata Stripped'
+              : targetAlreadyMet
+                ? 'Already Under Target'
+                : 'Target Reached!'
+          : metadataStrippedOnly
+            ? 'Metadata Stripped'
+            : alreadyOptimized
+              ? 'Already Optimized'
+              : 'Compression complete'
       }
       doneBody={
         <>
           {isTarget
             ? targetNotReached
               ? `The image could not be reduced to ${targetKb} KB. The smallest result we could produce is below.`
-              : targetAlreadyMet
-                ? `This image is already at or below ${targetKb} KB, so it was not compressed further.`
-                : `The compressed image meets your ${targetKb} KB target.`
-            : alreadyOptimized
-              ? 'Compression would have made this image larger, so it was not compressed further.'
-              : 'Your compressed image is ready. Preview it below, then download.'}
+              : targetMetMetadataStripped
+                ? `This image was already at or below ${targetKb} KB, so it was re-encoded only to strip metadata.`
+                : targetAlreadyMet
+                  ? `This image is already at or below ${targetKb} KB, so it was not compressed further.`
+                  : `The compressed image meets your ${targetKb} KB target.`
+            : metadataStrippedOnly
+              ? 'This image was already optimized, so it was re-encoded only to strip metadata.'
+              : alreadyOptimized
+                ? 'Compression would have made this image larger, so it was not compressed further.'
+                : 'Your compressed image is ready. Preview it below, then download.'}
           {sizeDelta ? (
             <span className="mt-2 block font-mono text-xs tabular-nums text-muted">
               {sizeDelta}
               {isTarget ? ` · target ${targetKb} KB` : ''}
+            </span>
+          ) : null}
+          {job.metadataStripped !== null ? (
+            <span className="mt-2 flex justify-center">
+              <MetadataStripBadge metadataStripped={job.metadataStripped} />
             </span>
           ) : null}
         </>

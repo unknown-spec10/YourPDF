@@ -26,7 +26,9 @@ from app.limits import (
 from app.notices import (
     IMAGE_ALREADY_OPTIMIZED,
     IMAGE_ALREADY_SMALLER,
+    IMAGE_METADATA_STRIPPED_ONLY,
     TARGET_ALREADY_MET,
+    TARGET_MET_METADATA_STRIPPED,
     TARGET_NOT_REACHED,
 )
 from app.tasks.artifacts import ArtifactResultMixin
@@ -453,6 +455,7 @@ class ImageCompressResult(ArtifactResultMixin):
     output_size: int
     notice_code: str | None = None
     already_optimized: bool = False
+    metadata_stripped: bool = False
     target_bytes: int | None = None
     target_reached: bool | None = None
     artifact: FileArtifact | None = None
@@ -466,6 +469,7 @@ class ImageCompressResult(ArtifactResultMixin):
         output_size: int,
         notice_code: str | None = None,
         already_optimized: bool = False,
+        metadata_stripped: bool = False,
         target_bytes: int | None = None,
         target_reached: bool | None = None,
         artifact: FileArtifact | None = None,
@@ -476,6 +480,7 @@ class ImageCompressResult(ArtifactResultMixin):
         object.__setattr__(self, "output_size", output_size)
         object.__setattr__(self, "notice_code", notice_code)
         object.__setattr__(self, "already_optimized", already_optimized)
+        object.__setattr__(self, "metadata_stripped", metadata_stripped)
         object.__setattr__(self, "target_bytes", target_bytes)
         object.__setattr__(self, "target_reached", target_reached)
         object.__setattr__(self, "artifact", artifact)
@@ -553,6 +558,7 @@ def compress_image_task(
                             output_size=original_size,
                             notice_code=TARGET_ALREADY_MET,
                             already_optimized=True,
+                            metadata_stripped=False,
                             target_bytes=target_bytes,
                             target_reached=True,
                         )
@@ -574,8 +580,9 @@ def compress_image_task(
                             download_name=download_name,
                             original_size=original_size,
                             output_size=clean_size,
-                            notice_code=TARGET_ALREADY_MET,
+                            notice_code=TARGET_MET_METADATA_STRIPPED,
                             already_optimized=True,
+                            metadata_stripped=True,
                             target_bytes=target_bytes,
                             target_reached=True,
                         )
@@ -830,6 +837,7 @@ def compress_image_task(
                         download_name=download_name,
                         original_size=original_size,
                         output_size=len(best_meeting),
+                        metadata_stripped=bool(strip_metadata),
                         target_bytes=target_bytes,
                         target_reached=True,
                     )
@@ -847,6 +855,7 @@ def compress_image_task(
                         original_size=original_size,
                         output_size=len(smallest),
                         notice_code=TARGET_NOT_REACHED,
+                        metadata_stripped=bool(strip_metadata),
                         target_bytes=target_bytes,
                         target_reached=False,
                     )
@@ -935,9 +944,11 @@ def compress_image_task(
                 with open(output_path, "wb") as out_file:
                     out_file.write(smallest_clean_bytes)
                 output_size_val = len(smallest_clean_bytes)
+                was_metadata_stripped = True
             else:
                 os.replace(file_path, output_path)
                 output_size_val = original_size
+                was_metadata_stripped = False
             keep_output = True
             return ImageCompressResult(
                 artifact=FileArtifact(
@@ -950,6 +961,7 @@ def compress_image_task(
                 output_size=output_size_val,
                 notice_code=TARGET_NOT_REACHED,
                 already_optimized=True,
+                metadata_stripped=was_metadata_stripped,
                 target_bytes=target_bytes,
                 target_reached=False,
             )
@@ -972,8 +984,9 @@ def compress_image_task(
                     download_name=download_name,
                     original_size=original_size,
                     output_size=compressed_size,
-                    notice_code=IMAGE_ALREADY_OPTIMIZED,
+                    notice_code=IMAGE_METADATA_STRIPPED_ONLY,
                     already_optimized=True,
+                    metadata_stripped=True,
                 )
             logger.info(
                 "Image compression made no size improvement (%s -> %s bytes); returning original.",
@@ -993,6 +1006,7 @@ def compress_image_task(
                 output_size=original_size,
                 notice_code=IMAGE_ALREADY_OPTIMIZED,
                 already_optimized=True,
+                metadata_stripped=False,
             )
 
         keep_output = True
@@ -1005,6 +1019,7 @@ def compress_image_task(
             download_name=download_name,
             original_size=original_size,
             output_size=compressed_size,
+            metadata_stripped=bool(strip_metadata),
         )
     except Exception as e:
         logger.error(f"Image compression failed: {e}")

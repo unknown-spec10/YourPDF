@@ -90,7 +90,7 @@ def compress_image(
         **notice_headers(result.notice_code),
         "X-Original-Bytes": str(result.original_size),
         "X-Compressed-Bytes": str(result.output_size),
-        "X-Metadata-Stripped": "true" if strip_metadata else "false",
+        "X-Metadata-Stripped": "true" if result.metadata_stripped else "false",
     }
     if result.target_bytes is not None:
         headers.update(

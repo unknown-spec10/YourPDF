@@ -211,11 +211,15 @@ describe('ToolShell mobile layout modes', () => {
     expect(titleEl).toHaveClass('sm:truncate')
     expect(titleEl).not.toHaveClass('truncate')
 
-    // Sticky mobile bottom bar has Settings trigger and primary CTA
+    // Sticky mobile bottom bar has Settings trigger, primary CTA, and submitHint directly below
     const bottomBar = screen.getByTestId('mobile-bottom-bar')
     expect(bottomBar).toBeInTheDocument()
     const settingsBtn = within(bottomBar).getByRole('button', { name: 'Settings' })
     const submitBtn = within(bottomBar).getByRole('button', { name: 'Sign PDF' })
+    expect(within(bottomBar).getByText('1 field placed')).toBeInTheDocument()
+
+    // Workspace container keeps extra bottom clearance when submitHint is shown in canvas-first mode
+    expect(screen.getByRole('region', { name: 'Sign PDF workspace' })).toHaveClass('pb-32')
 
     // Submitting from sticky bottom bar invokes onSubmit directly
     fireEvent.click(submitBtn)

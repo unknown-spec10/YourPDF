@@ -248,6 +248,7 @@ def test_save_uploaded_image_scrubs_oserror_and_closes_upload(tmp_path: Path, mo
     assert exc_info.value.detail == "Could not store the upload. Try again."
     assert "/var/secret" not in exc_info.value.detail
     assert buf.closed
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.parametrize(
@@ -292,6 +293,8 @@ def test_save_multi_upload_rolls_back_partial_files_and_closes_uploads(
     assert buf2.closed
     assert len(written_paths) == 2
     assert not written_paths[0].exists()
+    assert not written_paths[1].exists()
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_worker_runner_hands_off_artifact_paths_without_read_bytes(tmp_path: Path, monkeypatch):

@@ -29,8 +29,13 @@ def _write_upload(file: UploadFile, tmp_dir: str, extension: str, prefix: str) -
     filename = f"{prefix}_{uuid.uuid4()}{extension}"
     host_file_path = os.path.join(tmp_dir, filename)
     try:
-        with open(host_file_path, "wb") as f:
-            shutil.copyfileobj(file.file, f)
+        try:
+            with open(host_file_path, "wb") as f:
+                shutil.copyfileobj(file.file, f)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.remove(host_file_path)
+            raise
     finally:
         _close_upload(file)
     return filename, os.path.join("tmp", filename)

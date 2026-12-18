@@ -176,7 +176,7 @@ and `#r=<base64url>`), and passwords are stripped from both.
 
 One-to-one tools can process up to **20 files** without a backend batch endpoint. `ToolShell`
 owns a `useBatchJob` queue: each file is its own existing single-file `POST`, two workers run by
-default (three for compress/rotate/protect/watermark), and a failure marks only that row. That
+default (three for rotate/protect/watermark), and a failure marks only that row. That
 keeps every request under the 30 MB envelope and avoids the 32 MiB aggregate cap; requests carry
 `X-Batch-Job: true` for future rate limiting. Successful results stay as Blobs in the browser and
 `Download All (.zip)` bundles them with `fflate`, deduplicating names. A one-file drop keeps the

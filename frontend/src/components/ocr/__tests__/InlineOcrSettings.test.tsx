@@ -1,8 +1,9 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import InlineOcrSettings from '@/components/ocr/InlineOcrSettings'
 import { useInlineOcrOptions } from '@/hooks/useInlineOcrOptions'
+import { resetOcrLanguagesCache } from '@/lib/ocr'
 
 const SERVER_LANGUAGES = [
   { code: 'eng', label: 'English' },
@@ -21,6 +22,7 @@ function InlineOcrSettingsHarness({
 
 describe('InlineOcrSettings', () => {
   beforeEach(() => {
+    resetOcrLanguagesCache()
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValue({
@@ -70,6 +72,30 @@ describe('InlineOcrSettings', () => {
     expect(
       screen.getByText('Deskews scans and removes shadows. Digital pages stay untouched.'),
     ).toBeInTheDocument()
+  })
+
+  it('keeps the language picker disabled while the server list is loading and enables it after resolution', async () => {
+    let resolveFetch!: (value: unknown) => void
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockReturnValue(
+        new Promise((resolve) => {
+          resolveFetch = resolve
+        }),
+      ),
+    )
+    render(<InlineOcrSettingsHarness languageInputId="pending-language-search" />)
+
+    const combobox = screen.getByRole('combobox', { name: 'Document language' })
+    expect(combobox).toBeDisabled()
+    expect(screen.getByRole('status')).toHaveTextContent('Loading server languages...')
+
+    await act(async () => {
+      resolveFetch({ ok: true, json: async () => ({ languages: SERVER_LANGUAGES, max_languages: 3 }) })
+    })
+
+    await waitFor(() => expect(combobox).not.toBeDisabled())
+    expect(screen.queryByText('Loading server languages...')).not.toBeInTheDocument()
   })
 
   it('supports toggling scan cleanup, selecting languages, Always OCR, and No OCR modes', async () => {

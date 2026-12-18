@@ -7,6 +7,7 @@ import { isRenderCancelledError, renderPdfPageToCanvas } from '@/lib/pdfjs'
 import { observeVisibility } from './visibilityObserver'
 
 const FRAME_SIZE_QUANTUM_PX = 8
+export const RESIZE_DEBOUNCE_MS = 120
 
 interface SharedResizeObserver {
   observer: ResizeObserver
@@ -145,25 +146,69 @@ export function usePdfPageCanvas({
     if (!enabled) return
     const node = frameRef.current
     if (!node) return
-    const apply = (width: number, height: number) => {
-      const nextWidth = quantizeFrameDimension(width)
-      const nextHeight = quantizeFrameDimension(height)
+
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null
+    let committedWidth = 0
+    let committedHeight = 0
+
+    const clearPendingResize = () => {
+      if (debounceTimer !== null) {
+        clearTimeout(debounceTimer)
+        debounceTimer = null
+      }
+    }
+
+    const commitFrame = (nextWidth: number, nextHeight: number) => {
+      committedWidth = nextWidth
+      committedHeight = nextHeight
       setFrame((previous) =>
         previous.width === nextWidth && previous.height === nextHeight
           ? previous
           : { width: nextWidth, height: nextHeight },
       )
     }
+
+    const apply = (width: number, height: number, immediate = false) => {
+      const nextWidth = quantizeFrameDimension(width)
+      const nextHeight = quantizeFrameDimension(height)
+      const hasCommittedSize = committedWidth >= 1 && committedHeight >= 1
+      const isNonZero = nextWidth >= 1 && nextHeight >= 1
+
+      if (immediate || (!hasCommittedSize && isNonZero)) {
+        clearPendingResize()
+        commitFrame(nextWidth, nextHeight)
+        return
+      }
+
+      clearPendingResize()
+      if (nextWidth === committedWidth && nextHeight === committedHeight) {
+        return
+      }
+
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null
+        commitFrame(nextWidth, nextHeight)
+      }, RESIZE_DEBOUNCE_MS)
+    }
+
     // `clientWidth`/`contentRect`, not `getBoundingClientRect`: a rotated preview stage
     // transforms its descendants, and the bounding box would then report the rotated page and
     // shrink the canvas twice.
-    apply(node.clientWidth, node.clientHeight)
+    apply(node.clientWidth, node.clientHeight, true)
+
+    let cleanupObserver: () => void
     if (typeof ResizeObserver === 'undefined') {
       const measure = () => apply(node.clientWidth, node.clientHeight)
       window.addEventListener('resize', measure)
-      return () => window.removeEventListener('resize', measure)
+      cleanupObserver = () => window.removeEventListener('resize', measure)
+    } else {
+      cleanupObserver = observeElementResize(node, (width, height) => apply(width, height))
     }
-    return observeElementResize(node, apply)
+
+    return () => {
+      clearPendingResize()
+      cleanupObserver()
+    }
   }, [frameRef, enabled])
 
   const effectivePageCount = pageCount ?? doc?.numPages ?? 0

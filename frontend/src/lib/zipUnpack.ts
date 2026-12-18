@@ -22,6 +22,12 @@ type UnpackZipFailureReason =
   | 'too-many-entries'
   | 'corrupt'
 
+type ZipFailureResult = {
+  ok: false
+  reason: UnpackZipFailureReason
+  message: string
+}
+
 export type InspectZipManifestResult =
   | {
       ok: true
@@ -30,11 +36,7 @@ export type InspectZipManifestResult =
       /** Non-ignored entries excluded by `filterEntry` (still counted from headers). */
       skippedCount: number
     }
-  | {
-      ok: false
-      reason: UnpackZipFailureReason
-      message: string
-    }
+  | ZipFailureResult
 
 export type UnpackZipResult =
   | {
@@ -44,11 +46,7 @@ export type UnpackZipResult =
       /** Non-ignored entries excluded by `filterEntry` (still counted before decompression). */
       skippedCount: number
     }
-  | {
-      ok: false
-      reason: UnpackZipFailureReason
-      message: string
-    }
+  | ZipFailureResult
 
 export interface UnpackZipOptions {
   /** Maximum allowed compressed AND uncompressed byte total. Defaults to MAX_CLIENT_UNZIP_BYTES. */
@@ -140,12 +138,53 @@ function compareEntryPaths(a: string, b: string): number {
   return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
 }
 
-function corruptResult(message = 'Could not unpack the ZIP archive in your browser.'): {
-  ok: false
-  reason: 'corrupt'
-  message: string
-} {
+function formatLimitMb(maxBytes: number): number {
+  return Math.round(maxBytes / (1024 * 1024))
+}
+
+function corruptResult(
+  message = 'Could not unpack the ZIP archive in your browser.',
+): ZipFailureResult {
   return { ok: false, reason: 'corrupt', message }
+}
+
+function compressedTooLargeResult(maxBytes: number): ZipFailureResult {
+  return {
+    ok: false,
+    reason: 'compressed-too-large',
+    message: `ZIP archive exceeds the ${formatLimitMb(maxBytes)} MB in-browser unpacking limit.`,
+  }
+}
+
+function tooManyEntriesResult(maxEntries: number | undefined): ZipFailureResult {
+  return {
+    ok: false,
+    reason: 'too-many-entries',
+    message: `ZIP archive contains more than ${maxEntries} files that can be opened in another tool.`,
+  }
+}
+
+function uncompressedTooLargeResult(maxBytes: number): ZipFailureResult {
+  return {
+    ok: false,
+    reason: 'uncompressed-too-large',
+    message: `ZIP archive expands beyond the ${formatLimitMb(maxBytes)} MB in-browser unpacking limit.`,
+  }
+}
+
+function checkCompressedSizeLimit(blob: Blob, maxBytes: number): ZipFailureResult | null {
+  return blob.size > maxBytes ? compressedTooLargeResult(maxBytes) : null
+}
+
+function checkUnpackLimits(
+  tooManyEntries: boolean,
+  unpackedOverLimit: boolean,
+  maxEntries: number | undefined,
+  maxBytes: number,
+): ZipFailureResult | null {
+  if (tooManyEntries) return tooManyEntriesResult(maxEntries)
+  if (unpackedOverLimit) return uncompressedTooLargeResult(maxBytes)
+  return null
 }
 
 /**
@@ -161,13 +200,8 @@ export async function inspectZipManifest(
   const filterEntry = options.filterEntry
   const maxEntries = options.maxEntries
 
-  if (blob.size > maxBytes) {
-    return {
-      ok: false,
-      reason: 'compressed-too-large',
-      message: `ZIP archive exceeds the ${Math.round(maxBytes / (1024 * 1024))} MB in-browser unpacking limit.`,
-    }
-  }
+  const compressedLimitError = checkCompressedSizeLimit(blob, maxBytes)
+  if (compressedLimitError) return compressedLimitError
 
   if (blob.size < EOCD_MIN_SIZE) {
     return corruptResult()
@@ -345,21 +379,8 @@ export async function inspectZipManifest(
       }
     }
 
-    if (tooManyEntries) {
-      return {
-        ok: false,
-        reason: 'too-many-entries',
-        message: `ZIP archive contains more than ${maxEntries} files that can be opened in another tool.`,
-      }
-    }
-
-    if (unpackedOverLimit) {
-      return {
-        ok: false,
-        reason: 'uncompressed-too-large',
-        message: `ZIP archive expands beyond the ${Math.round(maxBytes / (1024 * 1024))} MB in-browser unpacking limit.`,
-      }
-    }
+    const limitError = checkUnpackLimits(tooManyEntries, unpackedOverLimit, maxEntries, maxBytes)
+    if (limitError) return limitError
 
     entries.sort((a, b) => compareEntryPaths(a.path, b.path))
     return { ok: true, entries, totalUncompressedBytes, skippedCount: skippedEntries }
@@ -433,21 +454,8 @@ function projectCachedArchive(
     }
   }
 
-  if (tooManyEntries) {
-    return {
-      ok: false,
-      reason: 'too-many-entries',
-      message: `ZIP archive contains more than ${maxEntries} files that can be opened in another tool.`,
-    }
-  }
-
-  if (unpackedOverLimit) {
-    return {
-      ok: false,
-      reason: 'uncompressed-too-large',
-      message: `ZIP archive expands beyond the ${Math.round(maxBytes / (1024 * 1024))} MB in-browser unpacking limit.`,
-    }
-  }
+  const limitError = checkUnpackLimits(tooManyEntries, unpackedOverLimit, maxEntries, maxBytes)
+  if (limitError) return limitError
 
   entries.sort((a, b) => compareEntryPaths(a.path, b.path))
   return { ok: true, entries, totalUncompressedBytes, skippedCount }
@@ -470,13 +478,8 @@ export async function unpackZipEntries(
   const filterEntry = options.filterEntry
   const maxEntries = options.maxEntries
 
-  if (blob.size > maxBytes) {
-    return {
-      ok: false,
-      reason: 'compressed-too-large',
-      message: `ZIP archive exceeds the ${Math.round(maxBytes / (1024 * 1024))} MB in-browser unpacking limit.`,
-    }
-  }
+  const compressedLimitError = checkCompressedSizeLimit(blob, maxBytes)
+  if (compressedLimitError) return compressedLimitError
 
   let cacheEntry = sharedZipCache.get(blob)
   // Await any in-flight unpack, then re-check: another waiter may have started a
@@ -557,21 +560,8 @@ export async function unpackZipEntries(
         unzipped = fflate.unzipSync(bytes, unzipOptions)
       }
 
-      if (tooManyEntries) {
-        return {
-          ok: false,
-          reason: 'too-many-entries',
-          message: `ZIP archive contains more than ${maxEntries} files that can be opened in another tool.`,
-        }
-      }
-
-      if (unpackedOverLimit) {
-        return {
-          ok: false,
-          reason: 'uncompressed-too-large',
-          message: `ZIP archive expands beyond the ${Math.round(maxBytes / (1024 * 1024))} MB in-browser unpacking limit.`,
-        }
-      }
+      const limitError = checkUnpackLimits(tooManyEntries, unpackedOverLimit, maxEntries, maxBytes)
+      if (limitError) return limitError
 
       const entryNames = Object.keys(unzipped)
         .filter(shouldInclude)
@@ -584,11 +574,7 @@ export async function unpackZipEntries(
         if (!raw) continue
         totalUncompressedBytes += raw.byteLength
         if (totalUncompressedBytes > maxBytes) {
-          return {
-            ok: false,
-            reason: 'uncompressed-too-large',
-            message: `ZIP archive expands beyond the ${Math.round(maxBytes / (1024 * 1024))} MB in-browser unpacking limit.`,
-          }
+          return uncompressedTooLargeResult(maxBytes)
         }
         const entryBytes = toEntryBytes(raw)
         entries.push({

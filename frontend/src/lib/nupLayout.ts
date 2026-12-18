@@ -1,7 +1,7 @@
 /**
  * Pure client-side N-up layout geometry and option definitions.
  *
- * Mirrors `backend/app/tasks/pdf/nup.py` so the live sheet preview on `/nup`
+ * Mirrors `backend/app/tasks/pdf/nup/spec.py` so the live sheet preview on `/nup`
  * matches the server-generated PDF sheet dimensions, grid, and reading order.
  */
 
@@ -64,7 +64,7 @@ export interface NupCellRect {
   row: number
   /** Row-major cell index (row * cols + col) */
   index: number
-  /** Exact PDF point coordinates matching backend/app/tasks/pdf/nup.py */
+  /** Exact PDF point coordinates matching backend/app/tasks/pdf/nup/spec.py */
   x0: number
   y0: number
   width: number
@@ -199,7 +199,7 @@ function sheetSlotCoords(
 
 /**
  * Compute exact PDF point coordinates and normalized sheet percentages for every cell
- * in row-major order, matching `backend/app/tasks/pdf/nup.py` (`x0 = margin + col * (cell_w + spacing)`
+ * in row-major order, matching `backend/app/tasks/pdf/nup/spec.py` (`x0 = margin + col * (cell_w + spacing)`
  * and `y0 = margin + row * (cell_h + spacing)`).
  */
 export function computeNupCellRects(

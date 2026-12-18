@@ -22,7 +22,7 @@ import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { outputFileName } from '@/lib/filenames'
 import { formatPages, pluralize } from '@/lib/format'
-import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
+import { BATCH_CONCURRENCY } from '@/lib/limits'
 import {
   DEFAULT_NUP_SAMPLE_SIZE,
   NUP_BORDER_COLOR_OPTIONS,
@@ -338,7 +338,7 @@ export default function NupPage() {
             border_color: borderColor,
             pages: pagesTrimmed || 'all',
           }),
-        concurrency: LIGHT_BATCH_CONCURRENCY,
+        concurrency: BATCH_CONCURRENCY,
         operation: 'nup',
       }}
       onReset={handleReset}

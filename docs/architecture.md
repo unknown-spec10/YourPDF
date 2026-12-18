@@ -244,7 +244,7 @@ backend/app/
 │   ├── pdf/workflow_spec.py # allowlist, ordering and per-step options for custom workflows
 │   ├── pdf/workflow.py # parent: spawns the worker, names the result (no task imports)
 │   └── pdf/workflow_engine.py # child: the chain engine, the only module importing the other tasks
-└── workers/           # protocol.py (shared child contract) + six entrypoints + timeout/result runner
+└── workers/           # protocol.py (shared child contract) + seven entrypoints + timeout/result runner
 
 frontend/src/
 ├── app/               # 33 tool pages + tools index + how-it-works (all client components)

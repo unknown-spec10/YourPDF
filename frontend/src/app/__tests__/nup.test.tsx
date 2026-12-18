@@ -46,6 +46,7 @@ vi.mock('@/components/pdf/usePdfDocument', () => ({
     error: null,
     isEncrypted: false,
   }),
+  usePdfEncryptedFiles: () => new Set<File>(),
 }))
 
 vi.mock('@/components/pdf/PdfThumbnailCanvas', () => ({

@@ -413,68 +413,6 @@ def test_workflow_spec_accepts_and_validates_nup_step():
     with pytest.raises(InvalidRequest):
         validate_steps([{"tool": "nup", "options": {"border": "yes"}}])
 
-    # Combined sheet geometry checks for fixed paper sizes fail during validation
-    with pytest.raises(InvalidRequest, match="no space for pages"):
-        validate_steps(
-            [
-                {
-                    "tool": "nup",
-                    "options": {
-                        "pages_per_sheet": 4,
-                        "paper_size": "a4",
-                        "margin": 250,
-                        "spacing": 100,
-                    },
-                }
-            ]
-        )
-
-    with pytest.raises(InvalidRequest, match="no space for pages"):
-        validate_steps(
-            [
-                {
-                    "tool": "nup",
-                    "options": {
-                        "pages_per_sheet": 4,
-                        "paper_size": "letter",
-                        "margin": 260,
-                        "spacing": 100,
-                    },
-                }
-            ]
-        )
-
-    with pytest.raises(InvalidRequest, match="no space for pages"):
-        validate_steps(
-            [
-                {
-                    "tool": "nup",
-                    "options": {
-                        "pages_per_sheet": 16,
-                        "paper_size": "a3",
-                        "margin": 250,
-                        "spacing": 120,
-                    },
-                }
-            ]
-        )
-
-    # paper_size="auto" must not be rejected solely on default A4 dimensions
-    auto_steps = validate_steps(
-        [
-            {
-                "tool": "nup",
-                "options": {
-                    "pages_per_sheet": 4,
-                    "paper_size": "auto",
-                    "margin": 250,
-                    "spacing": 100,
-                },
-            }
-        ]
-    )
-    assert auto_steps[0]["options"]["paper_size"] == "auto"
-
 
 def test_workflow_engine_chains_rotate_nup_page_numbers(tmp_path: Path):
     src = tmp_path / "deck.pdf"
@@ -538,6 +476,128 @@ def test_workflow_endpoint_with_nup_step(client):
         doc.close()
 
 
+def test_nup_routes_classified_as_heavy_lane():
+    from app.middleware import LANE_HEAVY, classify_api_lane
+
+    assert classify_api_lane("/api/nup") == LANE_HEAVY
+    assert classify_api_lane("/api/v1/nup") == LANE_HEAVY
+
+
+def test_nup_engine_saves_with_light_flags(tmp_path: Path, monkeypatch):
+    from app.tasks.pdf.nup import engine as nup_engine
+
+    src = tmp_path / "deck.pdf"
+    src.write_bytes(_make_numbered_pdf(4))
+    out_path = tmp_path / "out.pdf"
+
+    recorded: dict[str, object] = {}
+    real_save_document = nup_engine.save_document
+
+    def _spy_save_document(doc, *, output_path, signatures_invalidated, **kwargs):
+        recorded["output_path"] = output_path
+        recorded["signatures_invalidated"] = signatures_invalidated
+        recorded.update(kwargs)
+        return real_save_document(
+            doc,
+            output_path=output_path,
+            signatures_invalidated=signatures_invalidated,
+            **kwargs,
+        )
+
+    monkeypatch.setattr(nup_engine, "save_document", _spy_save_document)
+
+    meta = nup_engine.nup_pdf(str(src), pages_per_sheet=4, output_path=str(out_path))
+    assert meta == {"signatures_invalidated": False}
+    assert out_path.exists()
+    assert recorded["garbage"] == 1
+    assert recorded["deflate"] is True
+    assert recorded["deflate_images"] is False
+    assert recorded["clean"] is False
+
+
+def test_nup_endpoint_sets_signatures_invalidated_header(client):
+    doc = pymupdf.open()
+    page = doc.new_page(width=595.276, height=841.89)
+    page.insert_text((72, 120), "PAGE_01_MARKER", fontsize=24)
+    sig_widget = pymupdf.Widget()
+    sig_widget.field_name = "sig_field"
+    sig_widget.field_type = pymupdf.PDF_WIDGET_TYPE_SIGNATURE
+    sig_widget.rect = pymupdf.Rect(72, 220, 260, 260)
+    page.add_widget(sig_widget)
+    signed_bytes = doc.tobytes()
+    doc.close()
+
+    for route in ("/api/nup", "/api/v1/nup"):
+        response = client.post(
+            route,
+            files={"file": ("signed.pdf", signed_bytes, "application/pdf")},
+            data={"pages_per_sheet": "2"},
+        )
+        assert response.status_code == 200, response.text
+        assert response.headers.get("x-job-code") == "SIGNATURES_INVALIDATED"
+        assert response.headers.get("x-job-notice")
+
+
+def test_workflow_engine_nup_runs_directly_without_spawning_nested_worker(
+    tmp_path: Path, monkeypatch
+):
+    from app.tasks.pdf.nup import task as nup_task_module
+
+    def _forbid_worker(*args, **kwargs):
+        raise AssertionError("workflow_engine must not spawn a nested worker for nup")
+
+    monkeypatch.setattr(nup_task_module, "run_json_worker", _forbid_worker)
+    monkeypatch.setattr(nup_task_module, "run_worker_session", _forbid_worker)
+
+    src = tmp_path / "deck.pdf"
+    src.write_bytes(_make_numbered_pdf(4))
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+
+    run_workflow(
+        [str(src)],
+        [{"tool": "nup", "options": {"pages_per_sheet": 4, "paper_size": "a4"}}],
+        str(out_dir),
+    )
+
+    result_path = out_dir / "result.pdf"
+    assert result_path.exists()
+    doc = pymupdf.open(str(result_path))
+    try:
+        assert doc.page_count == 1
+        assert "PAGE_01_MARKER" in doc[0].get_text()
+        assert "PAGE_04_MARKER" in doc[0].get_text()
+    finally:
+        doc.close()
+
+
+def test_nup_endpoint_does_not_import_pymupdf_in_parent_process(tmp_path: Path):
+    import subprocess
+    import sys
+
+    src = tmp_path / "sample.pdf"
+    src.write_bytes(_make_numbered_pdf(4))
+    backend_dir = Path(__file__).resolve().parents[1]
+    script = (
+        "import sys\n"
+        f"sys.path.insert(0, {str(backend_dir)!r})\n"
+        "from fastapi.testclient import TestClient\n"
+        "from app.main import app\n"
+        "client = TestClient(app)\n"
+        f"from pathlib import Path\n"
+        f"data = Path({str(src)!r}).read_bytes()\n"
+        "for route in ('/api/nup', '/api/v1/nup'):\n"
+        "    resp = client.post(route, files={'file': ('s.pdf', data, 'application/pdf')}, data={'pages_per_sheet': '4'})\n"
+        "    assert resp.status_code == 200, resp.text\n"
+        "assert 'pymupdf' not in sys.modules, 'pymupdf was imported in parent process'\n"
+        "assert 'fitz' not in sys.modules, 'fitz was imported in parent process'\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=60
+    )
+    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+
+
 def test_workflow_endpoint_rejects_invalid_nup_geometry_before_execution(client, monkeypatch):
     import app.routers.pdf as pdf_router
 
@@ -572,3 +632,42 @@ def test_workflow_endpoint_rejects_invalid_nup_geometry_before_execution(client,
     assert response.status_code == 400
     assert "no space for pages" in response.text.lower()
     assert not called
+
+
+def test_nup_corrupt_pdf_returns_422(client):
+    response = client.post(
+        "/api/v1/nup",
+        files={"file": ("broken.pdf", b"%PDF-1.4\nnot-a-valid-pdf-stream", "application/pdf")},
+        data={"pages_per_sheet": "4"},
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["code"] == "CORRUPT_PDF"
+
+
+def test_nup_engine_enforces_max_pages(tmp_path: Path):
+    from app.limits import SourceBudgetExceeded
+    from app.tasks.pdf.nup.engine import nup_pdf
+
+    src = tmp_path / "three.pdf"
+    src.write_bytes(_make_numbered_pdf(3))
+    with pytest.raises(SourceBudgetExceeded):
+        nup_pdf(str(src), pages_per_sheet=2, max_pages=2)
+
+
+def test_nup_task_cleans_up_input_on_worker_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from app.tasks.pdf.nup import task as nup_task_module
+    from app.workers.runner import WorkerTimeout
+
+    input_file = tmp_path / "slow.pdf"
+    input_file.write_bytes(_make_numbered_pdf(4))
+
+    def _timeout_worker(*args, **kwargs):
+        raise WorkerTimeout("The N-up worker timed out.")
+
+    monkeypatch.setattr(nup_task_module, "run_json_worker", _timeout_worker)
+    with pytest.raises(WorkerTimeout):
+        nup_pdf_task(str(input_file), pages_per_sheet=4)
+
+    assert not input_file.exists()

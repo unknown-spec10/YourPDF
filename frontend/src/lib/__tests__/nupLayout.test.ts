@@ -124,7 +124,7 @@ describe('nupLayout', () => {
     const pRects = computeNupCellRects(portrait, 180, 80)
     expect(pRects).toHaveLength(4)
 
-    // Exact match with backend/app/tasks/pdf/nup.py:
+    // Exact match with backend/app/tasks/pdf/nup/spec.py:
     // x0 = margin + col * (cellW + spacing), y0 = margin + row * (cellH + spacing)
     expect(pRects[0].x0).toBeCloseTo(180, 6)
     expect(pRects[0].y0).toBeCloseTo(180, 6)

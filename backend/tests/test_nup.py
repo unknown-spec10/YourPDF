@@ -474,3 +474,121 @@ def test_workflow_endpoint_with_nup_step(client):
         assert "Page 1 of 1" in text
     finally:
         doc.close()
+
+
+def test_nup_routes_classified_as_heavy_lane():
+    from app.middleware import LANE_HEAVY, classify_api_lane
+
+    assert classify_api_lane("/api/nup") == LANE_HEAVY
+    assert classify_api_lane("/api/v1/nup") == LANE_HEAVY
+
+
+def test_nup_engine_saves_with_light_flags(tmp_path: Path, monkeypatch):
+    from app.tasks.pdf.nup import engine as nup_engine
+
+    src = tmp_path / "deck.pdf"
+    src.write_bytes(_make_numbered_pdf(4))
+    out_path = tmp_path / "out.pdf"
+
+    recorded: dict[str, object] = {}
+    real_save_document = nup_engine.save_document
+
+    def _spy_save_document(doc, *, output_path, signatures_invalidated, **kwargs):
+        recorded["output_path"] = output_path
+        recorded["signatures_invalidated"] = signatures_invalidated
+        recorded.update(kwargs)
+        return real_save_document(
+            doc,
+            output_path=output_path,
+            signatures_invalidated=signatures_invalidated,
+            **kwargs,
+        )
+
+    monkeypatch.setattr(nup_engine, "save_document", _spy_save_document)
+
+    meta = nup_engine.nup_pdf(str(src), pages_per_sheet=4, output_path=str(out_path))
+    assert meta == {"signatures_invalidated": False}
+    assert out_path.exists()
+    assert recorded["garbage"] == 1
+    assert recorded["deflate"] is True
+    assert recorded["deflate_images"] is False
+    assert recorded["clean"] is False
+
+
+def test_nup_endpoint_sets_signatures_invalidated_header(client):
+    doc = pymupdf.open()
+    page = doc.new_page(width=595.276, height=841.89)
+    page.insert_text((72, 120), "PAGE_01_MARKER", fontsize=24)
+    sig_widget = pymupdf.Widget()
+    sig_widget.field_name = "sig_field"
+    sig_widget.field_type = pymupdf.PDF_WIDGET_TYPE_SIGNATURE
+    sig_widget.rect = pymupdf.Rect(72, 220, 260, 260)
+    page.add_widget(sig_widget)
+    signed_bytes = doc.tobytes()
+    doc.close()
+
+    for route in ("/api/nup", "/api/v1/nup"):
+        response = client.post(
+            route,
+            files={"file": ("signed.pdf", signed_bytes, "application/pdf")},
+            data={"pages_per_sheet": "2"},
+        )
+        assert response.status_code == 200, response.text
+        assert response.headers.get("x-job-code") == "SIGNATURES_INVALIDATED"
+        assert response.headers.get("x-job-notice")
+
+
+def test_workflow_engine_nup_runs_directly_without_spawning_nested_worker(
+    tmp_path: Path, monkeypatch
+):
+    from app.workers import runner as worker_runner
+
+    def _forbid_worker(*args, **kwargs):
+        raise AssertionError("workflow_engine must not spawn a nested worker for nup")
+
+    monkeypatch.setattr(worker_runner, "run_json_worker", _forbid_worker)
+
+    src = tmp_path / "deck.pdf"
+    src.write_bytes(_make_numbered_pdf(4))
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+
+    run_workflow(
+        [str(src)],
+        [{"tool": "nup", "options": {"pages_per_sheet": 4, "paper_size": "a4"}}],
+        str(out_dir),
+    )
+
+    result_path = out_dir / "result.pdf"
+    assert result_path.exists()
+    doc = pymupdf.open(str(result_path))
+    try:
+        assert doc.page_count == 1
+        assert "PAGE_01_MARKER" in doc[0].get_text()
+        assert "PAGE_04_MARKER" in doc[0].get_text()
+    finally:
+        doc.close()
+
+
+def test_nup_endpoint_does_not_import_pymupdf_in_parent_process(tmp_path: Path):
+    import subprocess
+    import sys
+
+    src = tmp_path / "sample.pdf"
+    src.write_bytes(_make_numbered_pdf(4))
+    backend_dir = Path(__file__).resolve().parents[1]
+    script = (
+        "import sys\n"
+        f"sys.path.insert(0, {str(backend_dir)!r})\n"
+        "from fastapi.testclient import TestClient\n"
+        "from app.main import app\n"
+        "client = TestClient(app)\n"
+        f"data = open({str(src)!r}, 'rb').read()\n"
+        "for route in ('/api/nup', '/api/v1/nup'):\n"
+        "    resp = client.post(route, files={'file': ('s.pdf', data, 'application/pdf')}, data={'pages_per_sheet': '4'})\n"
+        "    assert resp.status_code == 200, resp.text\n"
+        "assert 'pymupdf' not in sys.modules, 'pymupdf was imported in parent process'\n"
+        "assert 'fitz' not in sys.modules, 'fitz was imported in parent process'\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"

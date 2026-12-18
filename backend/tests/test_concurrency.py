@@ -681,6 +681,8 @@ def test_route_classification_supports_legacy_and_v1_prefixes_and_fails_safe_hea
     assert classify_api_lane("/api/office/merge-pptx") == LANE_HEAVY
     assert classify_api_lane("/api/v1/compare/visual") == LANE_HEAVY
     assert classify_api_lane("/api/v1/redact/apply") == LANE_HEAVY
+    assert classify_api_lane("/api/v1/nup") == LANE_HEAVY
+    assert classify_api_lane("/api/nup") == LANE_HEAVY
     assert classify_api_lane("/api/v1/workflow/run") == LANE_HEAVY
 
     assert classify_api_lane("/api/v1/pdf-info") == LANE_LIGHT

@@ -25,7 +25,7 @@ from app.tasks.pdf.enhance_scan.spec import EnhanceOptions
 from app.tasks.pdf.flatten.engine import flatten_pdf
 from app.tasks.pdf.merge_split import merge_pdfs_task, split_pdf_task
 from app.tasks.pdf.metadata.engine import apply_metadata
-from app.tasks.pdf.nup import nup_pdf_task
+from app.tasks.pdf.nup.engine import nup_pdf
 from app.tasks.pdf.ocr import ocr_pdf_task
 from app.tasks.pdf.repair.task import repair_pdf_task
 from app.tasks.pdf.transform import crop_pdf_task, organize_pdf_task, rotate_pdf_task
@@ -162,21 +162,21 @@ def _run_path_step(
             )
         )
     if tool == "nup":
-        return _unwrap_step_result(
-            nup_pdf_task(
-                input_path,
-                pages_per_sheet=int(options.get("pages_per_sheet", 4)),
-                paper_size=str(options.get("paper_size", "a4")),
-                orientation=str(options.get("orientation", "auto")),
-                order=str(options.get("order", "ltr")),
-                margin=float(options.get("margin", 18.0)),
-                spacing=float(options.get("spacing", 12.0)),
-                border=bool(options.get("border", False)),
-                border_color=str(options.get("border_color", "gray")),
-                pages=str(options.get("pages", "all")),
-                original_filename=None,
-            )
+        output = nup_pdf(
+            input_path,
+            pages_per_sheet=int(options.get("pages_per_sheet", 4)),
+            paper_size=str(options.get("paper_size", "a4")),
+            orientation=str(options.get("orientation", "auto")),
+            order=str(options.get("order", "ltr")),
+            margin=float(options.get("margin", 18.0)),
+            spacing=float(options.get("spacing", 12.0)),
+            border=bool(options.get("border", False)),
+            border_color=str(options.get("border_color", "gray")),
+            pages=str(options.get("pages", "all")),
+            max_pages=settings.max_source_pages,
         )
+        assert isinstance(output, bytes)
+        return output
     if tool == "watermark":
         asset_key = options.get("asset_key")
         if asset_key:

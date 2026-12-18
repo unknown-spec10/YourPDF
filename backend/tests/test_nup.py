@@ -474,3 +474,143 @@ def test_workflow_endpoint_with_nup_step(client):
         assert "Page 1 of 1" in text
     finally:
         doc.close()
+
+
+def test_nup_route_is_classified_as_heavy_lane():
+    from app.middleware import LANE_HEAVY, classify_api_lane
+
+    assert classify_api_lane("/api/nup") == LANE_HEAVY
+    assert classify_api_lane("/api/v1/nup") == LANE_HEAVY
+
+
+def test_nup_endpoint_does_not_import_pymupdf_in_parent_process(tmp_path: Path):
+    """POST /api/v1/nup must isolate PyMuPDF inside pdf_nup_worker, not the API server process."""
+    import os
+    import subprocess
+    import sys
+
+    src = tmp_path / "sample.pdf"
+    src.write_bytes(_make_numbered_pdf(4))
+
+    script = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from fastapi.testclient import TestClient\n"
+        "from app.main import app\n"
+        "pdf_bytes = Path(sys.argv[1]).read_bytes()\n"
+        "client = TestClient(app)\n"
+        "resp = client.post(\n"
+        "    '/api/v1/nup',\n"
+        "    files={'file': ('slides.pdf', pdf_bytes, 'application/pdf')},\n"
+        "    data={'pages_per_sheet': '4'},\n"
+        ")\n"
+        "assert resp.status_code == 200, resp.text\n"
+        "assert resp.content.startswith(b'%PDF-')\n"
+        "assert 'pymupdf' not in sys.modules, 'pymupdf was imported into parent process'\n"
+        "assert 'fitz' not in sys.modules, 'fitz was imported into parent process'\n"
+    )
+    backend_dir = Path(__file__).resolve().parents[1]
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(backend_dir)
+    proc = subprocess.run(
+        [sys.executable, "-c", script, str(src)],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=60,
+    )
+    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+
+
+def test_nup_corrupt_pdf_returns_422(client):
+    response = client.post(
+        "/api/v1/nup",
+        files={"file": ("broken.pdf", b"%PDF-1.4\nnot-a-valid-pdf-stream", "application/pdf")},
+        data={"pages_per_sheet": "4"},
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["code"] == "CORRUPT_PDF"
+
+
+def test_nup_signed_pdf_sets_signature_notice_header(client):
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_text((72, 120), "Signed content", fontsize=14)
+    sig_widget = pymupdf.Widget()
+    sig_widget.field_name = "sig_field"
+    sig_widget.field_type = pymupdf.PDF_WIDGET_TYPE_SIGNATURE
+    sig_widget.rect = pymupdf.Rect(72, 220, 260, 260)
+    page.add_widget(sig_widget)
+    signed_bytes = doc.tobytes()
+    doc.close()
+
+    response = client.post(
+        "/api/v1/nup",
+        files={"file": ("signed.pdf", signed_bytes, "application/pdf")},
+        data={"pages_per_sheet": "2"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers.get("X-Job-Code") == "SIGNATURES_INVALIDATED"
+    assert response.headers.get("X-Job-Notice")
+
+
+def test_nup_engine_enforces_max_pages(tmp_path: Path):
+    from app.limits import SourceBudgetExceeded
+    from app.tasks.pdf.nup.engine import nup_pdf
+
+    src = tmp_path / "three.pdf"
+    src.write_bytes(_make_numbered_pdf(3))
+    with pytest.raises(SourceBudgetExceeded):
+        nup_pdf(str(src), pages_per_sheet=2, max_pages=2)
+
+
+def test_nup_task_cleans_up_input_on_worker_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from app.tasks.pdf.nup import task as nup_task_module
+    from app.workers.runner import WorkerTimeout
+
+    input_file = tmp_path / "slow.pdf"
+    input_file.write_bytes(_make_numbered_pdf(4))
+
+    def _timeout_worker(*args, **kwargs):
+        raise WorkerTimeout("The N-up worker timed out.")
+
+    monkeypatch.setattr(nup_task_module, "run_json_worker", _timeout_worker)
+    with pytest.raises(WorkerTimeout):
+        nup_pdf_task(str(input_file), pages_per_sheet=4)
+
+    assert not input_file.exists()
+
+
+def test_workflow_engine_runs_nup_in_process_without_spawning_nup_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from app.workers import runner as worker_runner
+
+    def _fail_if_spawned(module: str, *args, **kwargs):
+        raise AssertionError(f"workflow_engine should not spawn nested worker {module!r}")
+
+    monkeypatch.setattr(worker_runner, "run_json_worker", _fail_if_spawned)
+
+    src = tmp_path / "deck.pdf"
+    src.write_bytes(_make_numbered_pdf(4))
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+
+    run_workflow(
+        [str(src)],
+        [{"tool": "nup", "options": {"pages_per_sheet": 4, "paper_size": "a4"}}],
+        str(out_dir),
+    )
+
+    result_path = out_dir / "result.pdf"
+    assert result_path.exists()
+    doc = pymupdf.open(str(result_path))
+    try:
+        assert doc.page_count == 1
+        text = doc[0].get_text()
+        assert "PAGE_01_MARKER" in text
+        assert "PAGE_04_MARKER" in text
+    finally:
+        doc.close()

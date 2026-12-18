@@ -1419,7 +1419,9 @@ export default function ToolShell({
             className={`${editorMode ? '' : 'animate-panel-enter '}flex flex-col gap-3 sm:gap-5 min-w-0 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
               (useMobilePreviewFirst || (useMobileFormFirst && Boolean(submitLabel))) &&
               !isLockedWorkspace
-                ? 'pb-28 lg:pb-0'
+                ? useMobilePreviewFirst && submitHint
+                  ? 'pb-32 lg:pb-0'
+                  : 'pb-28 lg:pb-0'
                 : ''
             }`}
           >
@@ -1670,30 +1672,37 @@ export default function ToolShell({
               role="region"
               aria-label="Mobile workspace actions"
               data-testid="mobile-bottom-bar"
-              className="fixed inset-x-0 bottom-0 z-30 flex items-center gap-3 border-t border-border bg-background/95 px-4 py-3 backdrop-blur-md lg:hidden"
+              className="fixed inset-x-0 bottom-0 z-30 flex flex-col gap-1.5 border-t border-border bg-background/95 px-4 py-3 backdrop-blur-md lg:hidden"
             >
-              {settings && (
-                <button
-                  ref={mobileSettingsTriggerRef}
-                  type="button"
-                  onClick={() => setMobileSettingsOpen(true)}
-                  aria-haspopup="dialog"
-                  aria-expanded={mobileSettingsOpen}
-                  className="inline-flex h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl border border-card-border bg-surface px-4 text-sm font-medium text-foreground transition-colors hover:bg-surface-2"
-                >
-                  <SlidersHorizontal className="h-4 w-4 text-muted" aria-hidden="true" />
-                  <span>{mobileSettingsLabel}</span>
-                </button>
+              {(settings || submitLabel) && (
+                <div className="flex items-center gap-3">
+                  {settings && (
+                    <button
+                      ref={mobileSettingsTriggerRef}
+                      type="button"
+                      onClick={() => setMobileSettingsOpen(true)}
+                      aria-haspopup="dialog"
+                      aria-expanded={mobileSettingsOpen}
+                      className="inline-flex h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl border border-card-border bg-surface px-4 text-sm font-medium text-foreground transition-colors hover:bg-surface-2"
+                    >
+                      <SlidersHorizontal className="h-4 w-4 text-muted" aria-hidden="true" />
+                      <span>{mobileSettingsLabel}</span>
+                    </button>
+                  )}
+                  {submitLabel && (
+                    <button
+                      type="button"
+                      onClick={onSubmit}
+                      disabled={isSubmitting || effectiveSubmitDisabled || overBudget}
+                      className="flex h-11 flex-1 cursor-pointer items-center justify-center rounded-xl bg-accent px-5 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {submitLabel}
+                    </button>
+                  )}
+                </div>
               )}
-              {submitLabel && (
-                <button
-                  type="button"
-                  onClick={onSubmit}
-                  disabled={isSubmitting || effectiveSubmitDisabled || overBudget}
-                  className="flex h-11 flex-1 cursor-pointer items-center justify-center rounded-xl bg-accent px-5 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {submitLabel}
-                </button>
+              {submitHint && (
+                <p className="text-center text-[11px] leading-tight text-muted">{submitHint}</p>
               )}
             </div>
 

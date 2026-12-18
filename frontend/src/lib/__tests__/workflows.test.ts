@@ -434,6 +434,40 @@ describe('workflow sharing and persistence', () => {
     expect(
       validateSteps([{ ...makeStep('nup'), options: { pages: '-2' } }]),
     ).toMatch(/Could not parse/i)
+    // Combined sheet geometry checks for fixed paper sizes
+    expect(
+      validateSteps([
+        {
+          ...makeStep('nup'),
+          options: { pages_per_sheet: 4, paper_size: 'a4', margin: 250, spacing: 100 },
+        },
+      ]),
+    ).toMatch(/no space for pages/i)
+    expect(
+      validateSteps([
+        {
+          ...makeStep('nup'),
+          options: { pages_per_sheet: 4, paper_size: 'letter', margin: 260, spacing: 100 },
+        },
+      ]),
+    ).toMatch(/no space for pages/i)
+    expect(
+      validateSteps([
+        {
+          ...makeStep('nup'),
+          options: { pages_per_sheet: 16, paper_size: 'a3', margin: 250, spacing: 120 },
+        },
+      ]),
+    ).toMatch(/no space for pages/i)
+    // paper_size: "auto" must not be rejected solely on default A4 dimensions
+    expect(
+      validateSteps([
+        {
+          ...makeStep('nup'),
+          options: { pages_per_sheet: 4, paper_size: 'auto', margin: 250, spacing: 100 },
+        },
+      ]),
+    ).toBeNull()
   })
 
   it('accepts legacy position-only page_numbers and password-only protect recipes', () => {

@@ -52,6 +52,30 @@ export const NUP_PAPER_DIMENSIONS_PT: Record<Exclude<NupPaperSize, 'auto'>, read
 export const NUP_MAX_MARGIN_PT = 300
 export const NUP_MAX_SPACING_PT = 300
 
+export const DEFAULT_NUP_SAMPLE_SIZE = {
+  width: 595.276,
+  height: 841.89,
+} as const
+
+export interface NupCellRect {
+  /** 0-based column index */
+  col: number
+  /** 0-based row index */
+  row: number
+  /** Row-major cell index (row * cols + col) */
+  index: number
+  /** Exact PDF point coordinates matching backend/app/tasks/pdf/nup.py */
+  x0: number
+  y0: number
+  width: number
+  height: number
+  /** Normalized sheet percentages (0..100) for exact CSS positioning */
+  leftPct: number
+  topPct: number
+  widthPct: number
+  heightPct: number
+}
+
 export function nupGridFor(
   pagesPerSheet: NupPagesPerSheet,
   landscape: boolean,
@@ -144,6 +168,53 @@ export function resolveNupSheetGeometry({
     isLandscape: chosen.isLandscape,
     valid: chosen.valid,
   }
+}
+
+/**
+ * Compute exact PDF point coordinates and normalized sheet percentages for every cell
+ * in row-major order, matching `backend/app/tasks/pdf/nup.py` (`x0 = margin + col * (cell_w + spacing)`
+ * and `y0 = margin + row * (cell_h + spacing)`).
+ */
+export function computeNupCellRects(
+  geometry: NupSheetGeometry,
+  margin: number,
+  spacing: number,
+): NupCellRect[] {
+  if (
+    !geometry.valid ||
+    !Number.isFinite(geometry.sheetWidth) ||
+    !Number.isFinite(geometry.sheetHeight) ||
+    geometry.sheetWidth <= 0 ||
+    geometry.sheetHeight <= 0
+  ) {
+    return []
+  }
+
+  const safeMargin = Number.isFinite(margin) ? margin : 0
+  const safeSpacing = Number.isFinite(spacing) ? spacing : 0
+  const rects: NupCellRect[] = []
+
+  for (let row = 0; row < geometry.rows; row += 1) {
+    for (let col = 0; col < geometry.cols; col += 1) {
+      const x0 = safeMargin + col * (geometry.cellWidth + safeSpacing)
+      const y0 = safeMargin + row * (geometry.cellHeight + safeSpacing)
+      rects.push({
+        col,
+        row,
+        index: row * geometry.cols + col,
+        x0,
+        y0,
+        width: geometry.cellWidth,
+        height: geometry.cellHeight,
+        leftPct: (x0 / geometry.sheetWidth) * 100,
+        topPct: (y0 / geometry.sheetHeight) * 100,
+        widthPct: (geometry.cellWidth / geometry.sheetWidth) * 100,
+        heightPct: (geometry.cellHeight / geometry.sheetHeight) * 100,
+      })
+    }
+  }
+
+  return rects
 }
 
 /**

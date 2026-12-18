@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   borderColorHex,
+  computeNupCellRects,
   nupGridFor,
   orderSheetCells,
   resolveNupSheetGeometry,
@@ -68,5 +69,57 @@ describe('nupLayout', () => {
     expect(borderColorHex('black')).toBe('#1f1f1f')
     expect(borderColorHex('blue')).toBe('#2673d9')
     expect(borderColorHex('red')).toBe('#cc3333')
+  })
+
+  it('computes exact point-proportional cell rects for portrait and landscape with large margins and spacing', () => {
+    const portrait = resolveNupSheetGeometry({
+      pagesPerSheet: 4,
+      paperSize: 'a4',
+      orientation: 'portrait',
+      margin: 180,
+      spacing: 80,
+    })
+    expect(portrait.valid).toBe(true)
+    const pRects = computeNupCellRects(portrait, 180, 80)
+    expect(pRects).toHaveLength(4)
+
+    // Exact match with backend/app/tasks/pdf/nup.py:
+    // x0 = margin + col * (cellW + spacing), y0 = margin + row * (cellH + spacing)
+    expect(pRects[0].x0).toBeCloseTo(180, 6)
+    expect(pRects[0].y0).toBeCloseTo(180, 6)
+    expect(pRects[0].leftPct).toBeCloseTo((180 / 595.276) * 100, 6)
+    expect(pRects[0].topPct).toBeCloseTo((180 / 841.89) * 100, 6)
+    expect(pRects[3].x0).toBeCloseTo(180 + portrait.cellWidth + 80, 6)
+    expect(pRects[3].y0).toBeCloseTo(180 + portrait.cellHeight + 80, 6)
+    expect(pRects[3].x0 + pRects[3].width).toBeCloseTo(portrait.sheetWidth - 180, 6)
+    expect(pRects[3].y0 + pRects[3].height).toBeCloseTo(portrait.sheetHeight - 180, 6)
+
+    const landscape = resolveNupSheetGeometry({
+      pagesPerSheet: 6,
+      paperSize: 'letter',
+      orientation: 'landscape',
+      margin: 180,
+      spacing: 80,
+    })
+    expect(landscape.valid).toBe(true)
+    const lRects = computeNupCellRects(landscape, 180, 80)
+    expect(lRects).toHaveLength(6)
+    const last = lRects[5]
+    expect(last.col).toBe(2)
+    expect(last.row).toBe(1)
+    expect(last.x0 + last.width).toBeCloseTo(landscape.sheetWidth - 180, 6)
+    expect(last.y0 + last.height).toBeCloseTo(landscape.sheetHeight - 180, 6)
+  })
+
+  it('returns an empty rect list when sheet geometry is invalid', () => {
+    const invalid = resolveNupSheetGeometry({
+      pagesPerSheet: 4,
+      paperSize: 'a4',
+      orientation: 'auto',
+      margin: 250,
+      spacing: 100,
+    })
+    expect(invalid.valid).toBe(false)
+    expect(computeNupCellRects(invalid, 250, 100)).toEqual([])
   })
 })

@@ -5,7 +5,6 @@ import type { PDFDocumentProxy } from 'pdfjs-dist'
 const mocks = vi.hoisted(() => ({
   getDocument: vi.fn(),
   push: vi.fn(),
-  takeFile: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
 }))
@@ -23,11 +22,7 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
   stashFiles: vi.fn().mockResolvedValue(undefined),
-  takeFile: mocks.takeFile,
-  takeFiles: async (path: string) => {
-    const file = await mocks.takeFile(path)
-    return file ? [file] : []
-  },
+  takeFiles: vi.fn().mockResolvedValue([]),
   clearHandoff: mocks.clearHandoff,
 }))
 
@@ -64,7 +59,6 @@ describe('Single-parse PDF page counting across migrated tool pages', () => {
     vi.clearAllMocks()
     urlSeq = 0
     window.localStorage.clear()
-    mocks.takeFile.mockResolvedValue(null)
     mocks.getDocument.mockImplementation(() => ({
       promise: Promise.resolve(makeFakeDoc(4)),
       destroy: vi.fn(),
@@ -132,7 +126,7 @@ describe('Single-parse PDF page counting across migrated tool pages', () => {
     unmount()
   })
 
-  it('calls getDocument N times (not 2N) for N uploaded files on /merge across usePdfPageCounts and PdfPagePreview', async () => {
+  it('calls getDocument N times (not 2N) for N uploaded files on /merge across usePdfPageCountsWithStatus and PdfPagePreview', async () => {
     const { unmount } = render(<MergePage />)
     dropFiles([
       new File(['%PDF-1.4'], 'one.pdf', { type: 'application/pdf' }),

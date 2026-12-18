@@ -24,6 +24,8 @@ export interface PendingNavigation {
   replace?: boolean
   /** Optional scroll behavior forwarded from AppLink. */
   scroll?: boolean
+  /** Whether this pending navigation originated from a browser popstate event. */
+  fromPopState?: boolean
 }
 
 function normalizeStoreRoute(path: string): string {

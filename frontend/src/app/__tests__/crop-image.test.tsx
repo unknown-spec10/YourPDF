@@ -1,11 +1,10 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Crop, PercentCrop, PixelCrop } from 'react-image-crop'
 
 const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
   push: vi.fn(),
-  takeFile: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
   latestOnChange: null as ((pixelCrop: PixelCrop, percentCrop?: PercentCrop) => void) | null,
@@ -21,11 +20,7 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
   stashFiles: vi.fn().mockResolvedValue(undefined),
-  takeFile: mocks.takeFile,
-  takeFiles: async (path: string) => {
-    const file = await mocks.takeFile(path)
-    return file ? [file] : []
-  },
+  takeFiles: vi.fn().mockResolvedValue([]),
   clearHandoff: mocks.clearHandoff,
 }))
 
@@ -130,7 +125,6 @@ describe('CropImagePage', () => {
     mocks.latestOnChange = null
     mocks.latestCrop = undefined
     mocks.latestAspect = undefined
-    mocks.takeFile.mockResolvedValue(null)
     mocks.submitJob.mockResolvedValue(imageResponse())
     URL.createObjectURL = vi.fn(() => 'blob:photo')
     URL.revokeObjectURL = vi.fn()
@@ -753,5 +747,102 @@ describe('CropImagePage single-pointer controls', () => {
     fireEvent.change(screen.getByLabelText('Width (px)'), { target: { value: '0' } })
     expect(screen.getByLabelText('Width (px)')).toHaveValue(1)
     expect(screen.getByLabelText('Height (px)')).toHaveValue(1)
+  })
+})
+
+describe('CropImagePage mobile quick bar', () => {
+  const originalMatchMedia = window.matchMedia
+
+  function stubMobileViewport(matches: boolean) {
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes('1023px') ? matches : false,
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    })
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    stubMobileViewport(true)
+    mocks.submitJob.mockResolvedValue(imageResponse())
+    URL.createObjectURL = vi.fn(() => 'blob:photo')
+    URL.revokeObjectURL = vi.fn()
+  })
+
+  afterEach(() => {
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      configurable: true,
+      value: originalMatchMedia,
+    })
+  })
+
+  it('renders Crop settings trigger and mobileQuickBar presets disabled until image dimensions load', async () => {
+    render(<CropImagePage />)
+    const file = new File(['png-bytes'], 'photo.png', { type: 'image/png' })
+    const input = document.querySelector('input[type="file"]') as HTMLElement
+    fireEvent.drop(input, { dataTransfer: { files: [file], types: ['Files'] } })
+
+    const quickBar = await screen.findByTestId('crop-image-mobile-quick-bar')
+    const bottomBar = screen.getByTestId('mobile-bottom-bar')
+    expect(within(bottomBar).getByRole('button', { name: 'Crop settings' })).toBeInTheDocument()
+
+    // Before dimensions load: all 5 preset pills are disabled and not pressed, dimensions show placeholder
+    for (const label of ['Full', 'Center 80%', '1:1', '16:9', '4:3']) {
+      const btn = within(quickBar).getByRole('button', { name: label })
+      expect(btn).toBeDisabled()
+      expect(btn).toHaveAttribute('aria-pressed', 'false')
+    }
+    expect(within(quickBar).getByTestId('crop-image-mobile-dimensions')).toHaveTextContent('—')
+
+    // Load 800x600 image -> pills enable, Center 80% is active, dimensions update
+    const img = (await screen.findByAltText('Source image to crop')) as HTMLImageElement
+    Object.defineProperty(img, 'naturalWidth', { configurable: true, value: 800 })
+    Object.defineProperty(img, 'naturalHeight', { configurable: true, value: 600 })
+    fireEvent.load(img)
+
+    await waitFor(() =>
+      expect(within(quickBar).getByRole('button', { name: 'Full' })).toBeEnabled(),
+    )
+    expect(within(quickBar).getByRole('button', { name: 'Center 80%' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    expect(within(quickBar).getByTestId('crop-image-mobile-dimensions')).toHaveTextContent(
+      '640 × 480 px',
+    )
+
+    // Tapping 1:1 updates aria-pressed and live pixel dimensions
+    fireEvent.click(within(quickBar).getByRole('button', { name: '1:1' }))
+    expect(within(quickBar).getByRole('button', { name: '1:1' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    expect(within(quickBar).getByRole('button', { name: 'Center 80%' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    )
+    expect(within(quickBar).getByTestId('crop-image-mobile-dimensions')).toHaveTextContent(
+      '600 × 600 px',
+    )
+
+    // Tapping 16:9 updates to 800 x 450 px
+    fireEvent.click(within(quickBar).getByRole('button', { name: '16:9' }))
+    expect(within(quickBar).getByRole('button', { name: '16:9' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    expect(within(quickBar).getByTestId('crop-image-mobile-dimensions')).toHaveTextContent(
+      '800 × 450 px',
+    )
   })
 })

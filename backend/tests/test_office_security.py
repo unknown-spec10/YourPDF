@@ -897,3 +897,287 @@ def test_dockerfile_xcu_matches_python_helper():
     repo_root = Path(__file__).resolve().parents[2]
     xcu_file = repo_root / "web" / "libreoffice-registrymodifications.xcu"
     assert xcu_file.read_text(encoding="utf-8") == lo_helper.HARDENED_REGISTRY_MODIFICATIONS_XCU
+
+
+# --- Bounded streaming XLSX print-settings preprocessing -------------------------------
+
+
+def _build_large_xlsx_bytes(rows: int = 50_000, cols: int = 10) -> bytes:
+    """Build a valid multi-hundred-thousand-cell XLSX quickly without openpyxl DOM overhead."""
+    col_letters = [chr(ord("A") + i) for i in range(cols)]
+    row_chunks: list[str] = [
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        f'<dimension ref="A1:{col_letters[-1]}{rows}"/>'
+        "<sheetData>"
+    ]
+    for r in range(1, rows + 1):
+        cells = "".join(f'<c r="{col}{r}"><v>{r}</v></c>' for col in col_letters)
+        row_chunks.append(f'<row r="{r}">{cells}</row>')
+    row_chunks.append("</sheetData></worksheet>")
+    sheet_xml = "".join(row_chunks).encode("utf-8")
+    return _patch_zip(_base_xlsx_bytes(), {"xl/worksheets/sheet1.xml": sheet_xml})
+
+
+def test_xlsx_to_pdf_500k_cell_workbook_streams_without_in_process_rss_spike(client, tmp_path):
+    import os
+    import time
+
+    from app.process import process_rss_mb
+
+    large_xlsx = _build_large_xlsx_bytes(rows=50_000, cols=10)
+    captured: dict[str, bytes] = {}
+
+    def _fake_convert(file_path: str, output_dir: str, **_kwargs) -> str:
+        with zipfile.ZipFile(file_path, "r") as zf:
+            with zf.open("xl/worksheets/sheet1.xml", "r") as fh:
+                head = fh.read(512)
+                tail = b""
+                while True:
+                    chunk = fh.read(65536)
+                    if not chunk:
+                        break
+                    tail = (tail + chunk)[-512:]
+                captured["head"] = head
+                captured["tail"] = tail
+        out_path = Path(output_dir) / f"{Path(file_path).stem}.pdf"
+        out_path.write_bytes(b"%PDF-1.4\n%%EOF\n")
+        return str(out_path)
+
+    # 1. Measure isolated _prepare_xlsx_with_layout directly: zero in-process DOM load.
+    src_path = tmp_path / "large_500k.xlsx"
+    src_path.write_bytes(large_xlsx)
+    rss_before_prep = process_rss_mb(os.getpid())
+    prep_started = time.monotonic()
+    with patch("openpyxl.load_workbook", side_effect=AssertionError("must not call openpyxl")):
+        prepared_path = office_tasks._prepare_xlsx_with_layout(
+            str(src_path),
+            str(tmp_path),
+            orientation="landscape",
+            fit_to_page="fit_columns",
+        )
+    prep_elapsed = time.monotonic() - prep_started
+    rss_after_prep = process_rss_mb(os.getpid())
+    Path(prepared_path).unlink(missing_ok=True)
+
+    assert prep_elapsed < 5.0, f"_prepare_xlsx_with_layout took {prep_elapsed:.2f}s"
+    if rss_before_prep is not None and rss_after_prep is not None:
+        assert (rss_after_prep - rss_before_prep) < 20.0, (
+            f"_prepare_xlsx_with_layout grew main-process RSS by "
+            f"{rss_after_prep - rss_before_prep:.1f} MiB"
+        )
+
+    # 2. End-to-end HTTP check: landscape+fit_columns must add negligible time over
+    #    the orientation=auto baseline and preserve patched print settings.
+    with (
+        patch("app.tasks.office_tasks.convert_office_to_pdf", side_effect=_fake_convert),
+        patch("openpyxl.load_workbook", side_effect=AssertionError("must not call openpyxl")),
+    ):
+        auto_started = time.monotonic()
+        auto_resp = client.post(
+            "/api/v1/office/xlsx-to-pdf",
+            files={"file": ("large_500k.xlsx", large_xlsx, XLSX_CT)},
+            data={"orientation": "auto", "fit_to_page": "none"},
+        )
+        auto_elapsed = time.monotonic() - auto_started
+
+        target_started = time.monotonic()
+        response = client.post(
+            "/api/v1/office/xlsx-to-pdf",
+            files={"file": ("large_500k.xlsx", large_xlsx, XLSX_CT)},
+            data={"orientation": "landscape", "fit_to_page": "fit_columns"},
+        )
+        target_elapsed = time.monotonic() - target_started
+
+    assert auto_resp.status_code == 200, auto_resp.text
+    assert response.status_code == 200, response.text
+    assert response.content.startswith(b"%PDF-")
+    assert b'fitToPage="1"' in captured["head"]
+    assert b'orientation="landscape"' in captured["tail"]
+    assert b'fitToWidth="1"' in captured["tail"]
+    assert b'fitToHeight="0"' in captured["tail"]
+    assert (target_elapsed - auto_elapsed) < 5.0, (
+        f"landscape added {target_elapsed - auto_elapsed:.2f}s over orientation=auto"
+    )
+
+
+def test_xlsx_layout_rejects_worksheets_exceeding_processing_ceilings(tmp_path):
+    from app.tasks.xlsx_layout import patch_xlsx_print_settings
+
+    src = tmp_path / "input.xlsx"
+    out = tmp_path / "output.xlsx"
+    src.write_bytes(_build_large_xlsx_bytes(rows=50, cols=10))  # 500 cells
+
+    with pytest.raises(InvalidRequest, match="cell limit"):
+        patch_xlsx_print_settings(
+            str(src),
+            str(out),
+            orientation="landscape",
+            fit_to_page="none",
+            max_cells=100,
+        )
+
+    huge_prefix = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        + b"<!--"
+        + b"x" * (2 * 1024 * 1024)
+        + b"-->"
+        + b"<sheetData/>"
+        + b"</worksheet>"
+    )
+    src_frag = tmp_path / "frag.xlsx"
+    src_frag.write_bytes(_patch_zip(_base_xlsx_bytes(), {"xl/worksheets/sheet1.xml": huge_prefix}))
+
+    with pytest.raises(InvalidRequest, match="processing limit"):
+        patch_xlsx_print_settings(
+            str(src_frag),
+            str(out),
+            orientation="landscape",
+            fit_to_page="none",
+            max_fragment_mb=1,
+        )
+
+    with pytest.raises(InvalidRequest, match="layout processing limit"):
+        patch_xlsx_print_settings(
+            str(src_frag),
+            str(out),
+            orientation="landscape",
+            fit_to_page="none",
+            max_worksheet_mb=1,
+        )
+
+
+def test_xlsx_layout_counts_cells_under_namespace_alias(tmp_path):
+    from app.tasks.xlsx_layout import patch_xlsx_print_settings
+
+    sheet_xml = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<s:worksheet xmlns:s="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        b"<s:sheetData>"
+        b'<s:row r="1"><s:c r="A1"><s:v>1</s:v></s:c><s:c r="B1"><s:v>2</s:v></s:c></s:row>'
+        b"</s:sheetData>"
+        b"</s:worksheet>"
+    )
+    src = tmp_path / "aliased.xlsx"
+    out = tmp_path / "out.xlsx"
+    src.write_bytes(_patch_zip(_base_xlsx_bytes(), {"xl/worksheets/sheet1.xml": sheet_xml}))
+
+    with pytest.raises(InvalidRequest, match="cell limit"):
+        patch_xlsx_print_settings(
+            str(src),
+            str(out),
+            orientation="landscape",
+            fit_to_page="none",
+            max_cells=1,
+        )
+
+
+def test_xlsx_layout_ignores_closing_tag_text_in_comments_and_pis(tmp_path):
+    from app.tasks.xlsx_layout import patch_xlsx_print_settings
+
+    sheet_xml = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        b"<sheetData>"
+        b'<row r="1"><c r="A1"><v>1</v></c></row>'
+        b"<!-- literal </sheetData> comment -->"
+        b"<?pi literal </sheetData> ?>"
+        b"</sheetData>"
+        b"</worksheet>"
+    )
+    src = tmp_path / "comment.xlsx"
+    out = tmp_path / "out.xlsx"
+    src.write_bytes(_patch_zip(_base_xlsx_bytes(), {"xl/worksheets/sheet1.xml": sheet_xml}))
+
+    patch_xlsx_print_settings(
+        str(src),
+        str(out),
+        orientation="landscape",
+        fit_to_page="none",
+    )
+    with zipfile.ZipFile(out, "r") as zf:
+        patched = zf.read("xl/worksheets/sheet1.xml")
+    assert b'orientation="landscape"' in patched
+
+
+def test_xlsx_layout_propagates_oserror_and_rejects_corrupt_archive(tmp_path):
+    from app.tasks.xlsx_layout import patch_xlsx_print_settings
+
+    src = tmp_path / "input.xlsx"
+    src.write_bytes(_base_xlsx_bytes())
+    missing_dir_out = tmp_path / "missing" / "out.xlsx"
+    with pytest.raises(OSError):
+        patch_xlsx_print_settings(
+            str(src),
+            str(missing_dir_out),
+            orientation="landscape",
+            fit_to_page="none",
+        )
+
+    corrupt = tmp_path / "corrupt.xlsx"
+    corrupt.write_bytes(b"not a zip archive")
+    with pytest.raises(InvalidRequest, match="could not be opened"):
+        patch_xlsx_print_settings(
+            str(corrupt),
+            str(tmp_path / "corrupt-out.xlsx"),
+            orientation="landscape",
+            fit_to_page="none",
+        )
+
+
+def test_xlsx_prepare_propagates_worker_runtime_and_move_oserror(tmp_path, monkeypatch):
+    src = tmp_path / "input.xlsx"
+    src.write_bytes(_base_xlsx_bytes())
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+
+    with patch(
+        "app.tasks.office_tasks.run_json_worker",
+        side_effect=RuntimeError("worker exploded"),
+    ):
+        with pytest.raises(RuntimeError, match="worker exploded"):
+            office_tasks._prepare_xlsx_with_layout(
+                str(src),
+                str(out_dir),
+                orientation="landscape",
+                fit_to_page="none",
+            )
+
+    class _Run:
+        file_paths = {"xlsx": str(tmp_path / "artifact.xlsx")}
+
+        def cleanup(self):
+            pass
+
+    with (
+        patch("app.tasks.office_tasks.run_json_worker", return_value=_Run()),
+        patch("app.tasks.office_tasks.shutil.move", side_effect=OSError("disk full")),
+    ):
+        with pytest.raises(OSError, match="disk full"):
+            office_tasks._prepare_xlsx_with_layout(
+                str(src),
+                str(out_dir),
+                orientation="landscape",
+                fit_to_page="none",
+            )
+
+
+def test_xlsx_to_pdf_propagates_layout_worker_timeout_as_504(client):
+    from app.workers.runner import WorkerTimeout
+
+    with patch(
+        "app.tasks.office_tasks.run_json_worker",
+        side_effect=WorkerTimeout(
+            "Processing timed out, the file may be too complex.",
+            code="PROCESSING_TIMEOUT",
+        ),
+    ):
+        response = client.post(
+            "/api/v1/office/xlsx-to-pdf",
+            files={"file": ("slow.xlsx", _base_xlsx_bytes(), XLSX_CT)},
+            data={"orientation": "landscape"},
+        )
+
+    assert response.status_code == 504
+    assert response.json().get("code") == "PROCESSING_TIMEOUT"

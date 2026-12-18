@@ -1,14 +1,15 @@
 'use client'
 
-import type { ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AlertTriangle } from 'lucide-react'
 
+import { usePdfEncryptedFiles } from '@/components/pdf/usePdfDocument'
 import AlertBanner from '@/components/tool/AlertBanner'
 import { BatchItemRow, BatchToolbar } from '@/components/tool/BatchParts'
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import type { BatchItem, BatchJob } from '@/hooks/useBatchJob'
 import type { RecoveryCode } from '@/hooks/useToolHandoffs'
-import type { Tool } from '@/lib/tools'
+import { normalizeToolRoute, type Tool } from '@/lib/tools'
 
 export interface BatchQueuePanelProps {
   batchJob: BatchJob
@@ -20,6 +21,10 @@ export interface BatchQueuePanelProps {
   onClear: () => void
   onRemove: (id: string) => void
   route?: string
+  /** Enable client-side encryption pre-scan and per-row inline unlock drawer. */
+  inlineUnlockEnabled?: boolean
+  /** Verb inserted into InlinePdfUnlockCard ("unlock and continue <verb> in place"). */
+  unlockActionVerb?: string
   /** Optional batch-wide chaining targets for `BatchToolbar`. */
   chainableTools?: Tool[]
   busyChainAllTarget?: string | null
@@ -71,6 +76,8 @@ export default function BatchQueuePanel({
   onClear,
   onRemove,
   route = '',
+  inlineUnlockEnabled = false,
+  unlockActionVerb,
   chainableTools,
   busyChainAllTarget = null,
   onChainAll,
@@ -98,6 +105,60 @@ export default function BatchQueuePanel({
   listClassName = 'flex max-h-[62vh] flex-col gap-2 overflow-y-auto p-3',
 }: BatchQueuePanelProps) {
   const noticeCount = batchJob.items.filter((item) => Boolean(item.notice)).length
+  const canInlineUnlock = inlineUnlockEnabled && normalizeToolRoute(route) !== '/unlock'
+  const queueFiles = useMemo(() => batchJob.items.map((item) => item.file), [batchJob.items])
+  const encryptedFiles = usePdfEncryptedFiles(queueFiles, canInlineUnlock)
+
+  const [unlockingIds, setUnlockingIds] = useState<Set<string>>(() => new Set())
+  const pendingUnlocksRef = useRef<
+    Array<{ itemId: string; file: File; shouldAutoRetry: boolean }>
+  >([])
+  const unlockInFlight = unlockingIds.size > 0
+
+  const handleUnlockBusyChange = useCallback((itemId: string, busy: boolean) => {
+    setUnlockingIds((prev) => {
+      if (busy ? prev.has(itemId) : !prev.has(itemId)) return prev
+      const next = new Set(prev)
+      if (busy) next.add(itemId)
+      else next.delete(itemId)
+      return next
+    })
+  }, [])
+
+  const applyUnlocked = useCallback(
+    (entry: { itemId: string; file: File; shouldAutoRetry: boolean }) => {
+      batchJob.replaceFile(entry.itemId, entry.file)
+      if (entry.shouldAutoRetry) {
+        void batchJob.retryItem(entry.itemId)
+      }
+    },
+    [batchJob],
+  )
+
+  const handleInlineUnlock = useCallback(
+    (item: BatchItem, unlockedFile: File) => {
+      const shouldAutoRetry =
+        item.status === 'error' && item.errorCode === 'ENCRYPTED_PDF' && canStart
+      if (batchJob.isRunning || item.status === 'processing') {
+        pendingUnlocksRef.current.push({
+          itemId: item.id,
+          file: unlockedFile,
+          shouldAutoRetry,
+        })
+        return
+      }
+      applyUnlocked({ itemId: item.id, file: unlockedFile, shouldAutoRetry })
+    },
+    [batchJob, canStart, applyUnlocked],
+  )
+
+  useEffect(() => {
+    if (batchJob.isRunning || pendingUnlocksRef.current.length === 0) return
+    const pending = pendingUnlocksRef.current.splice(0)
+    for (const entry of pending) {
+      applyUnlocked(entry)
+    }
+  }, [batchJob.isRunning, applyUnlocked])
 
   const queueCard = (
     <div
@@ -133,12 +194,16 @@ export default function BatchQueuePanel({
               ocrDisabled={batchJob.isRunning}
               undownloadedDoneCount={batchJob.undownloadedDoneCount}
               isDownloaded={batchJob.downloadedIds.has(item.id)}
+              isEncrypted={canInlineUnlock && encryptedFiles.has(item.file)}
+              unlockActionVerb={unlockActionVerb}
               onDownload={(id) => batchJob.markDownloaded([id])}
               onRetry={(id) => void batchJob.retryItem(id)}
               onRemove={onRemove}
               onChain={onChainItem}
               onRecover={onRecoverItem}
               onUnlock={onUnlockItem}
+              onInlineUnlock={canInlineUnlock ? handleInlineUnlock : undefined}
+              onInlineUnlockBusyChange={handleUnlockBusyChange}
               onOcr={onOcrItem}
             />
           )
@@ -155,8 +220,11 @@ export default function BatchQueuePanel({
         noticeCount={noticeCount}
         isRunning={batchJob.isRunning}
         isZipping={batchJob.isZipping}
-        canStart={canStart}
-        disabledReason={disabledReason}
+        canStart={canStart && !unlockInFlight}
+        disabledReason={
+          disabledReason ??
+          (unlockInFlight ? 'Wait for the unlocked file to finish before starting the batch.' : null)
+        }
         zipStem={zipStem}
         onZipStemChange={onZipStemChange}
         chainableTools={chainableTools}

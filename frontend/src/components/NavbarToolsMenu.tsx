@@ -7,31 +7,18 @@ import { ArrowRight, ChevronDown, LayoutGrid, Search, X } from 'lucide-react'
 import { useToolSearchNavigation } from '@/hooks/useToolSearchNavigation'
 import { navigateWithGuard } from '@/lib/navigationGuard'
 import {
-  IMAGE_TOOLS,
-  OFFICE_TOOLS,
-  PDF_TOOLS,
   TOOL_COUNT,
+  TOOL_SUITE_LAYOUTS,
   getToolSearchBadgeLabel,
-  groupToolsByTone,
   searchTools,
   type Tool,
+  type ToolSuite,
 } from '@/lib/tools'
 
-export type SuiteId = 'pdf' | 'image' | 'office'
+export type SuiteId = ToolSuite
 
-interface ToolSuite {
-  id: SuiteId
-  label: string
-  tools: Tool[]
-}
-
-const TOOL_SUITES: readonly [ToolSuite, ...ToolSuite[]] = [
-  { id: 'pdf', label: 'PDF', tools: PDF_TOOLS },
-  { id: 'image', label: 'Image', tools: IMAGE_TOOLS },
-  { id: 'office', label: 'Office', tools: OFFICE_TOOLS },
-]
-
-const PDF_TONE_SECTIONS = groupToolsByTone(PDF_TOOLS)
+const GROUPED_SUITE_LAYOUTS = TOOL_SUITE_LAYOUTS.filter((suite) => suite.displayMode === 'grouped')
+const FLAT_SUITE_LAYOUTS = TOOL_SUITE_LAYOUTS.filter((suite) => suite.displayMode === 'flat')
 
 interface DesktopToolLinkItemProps {
   tool: Tool
@@ -109,7 +96,6 @@ export function DesktopToolsMenu({ normalizedPathname, onSelect }: DesktopToolsM
     () => (isSearching ? searchTools(trimmedQuery) : []),
     [isSearching, trimmedQuery],
   )
-  const [, ...secondarySuites] = TOOL_SUITES
 
   const handleSelectTool = useCallback(
     (tool: Tool) => {
@@ -249,9 +235,9 @@ export function DesktopToolsMenu({ normalizedPathname, onSelect }: DesktopToolsM
             </div>
           ) : (
             <div className="grid grid-cols-3 gap-5">
-              {/* PDF Suite grouped by task (2 columns) */}
+              {/* Grouped suites by task tone (2 columns) */}
               <div className="col-span-2 space-y-4">
-                {PDF_TONE_SECTIONS.map((section) => (
+                {GROUPED_SUITE_LAYOUTS.flatMap((suite) => suite.sections).map((section) => (
                   <div key={section.tone}>
                     <p className="mb-1.5 px-2 text-[11px] font-semibold tracking-wider text-muted uppercase">
                       {section.label}
@@ -270,9 +256,9 @@ export function DesktopToolsMenu({ normalizedPathname, onSelect }: DesktopToolsM
                 ))}
               </div>
 
-              {/* Image & Office Suites (1 column) */}
+              {/* Flat suites (1 column) */}
               <div className="col-span-1 flex flex-col gap-4 border-l border-border/70 pl-4">
-                {secondarySuites.map((suite) => (
+                {FLAT_SUITE_LAYOUTS.map((suite) => (
                   <div key={suite.id}>
                     <p className="mb-1.5 px-2 text-[11px] font-semibold tracking-wider text-muted uppercase">
                       {suite.label}
@@ -449,7 +435,7 @@ export function MobileToolSuites({
           )}
         </div>
       ) : (
-        TOOL_SUITES.map((suite) => {
+        TOOL_SUITE_LAYOUTS.map((suite) => {
           const isExpanded = expandedSuite === suite.id
           return (
             <div key={suite.id} className="flex flex-col">
@@ -458,7 +444,9 @@ export function MobileToolSuites({
                 onClick={() => onToggleSuite(suite.id)}
                 aria-expanded={isExpanded}
                 aria-controls={isExpanded ? `mobile-suite-${suite.id}` : undefined}
-                className="flex items-center justify-between rounded-lg px-3 py-2.5 text-left text-muted transition-colors duration-150 hover:bg-surface-2 hover:text-foreground cursor-pointer"
+                className={`flex items-center justify-between rounded-lg px-3 py-2.5 text-left transition-colors duration-150 hover:bg-surface-2 hover:text-foreground cursor-pointer ${
+                  isExpanded ? 'bg-surface-2/60 text-foreground' : 'text-muted'
+                }`}
               >
                 <span>{suite.label} tools</span>
                 <ChevronDown
@@ -468,34 +456,81 @@ export function MobileToolSuites({
                   aria-hidden="true"
                 />
               </button>
-              {isExpanded && (
-                <ul
-                  id={`mobile-suite-${suite.id}`}
-                  className="mt-1 mb-2 ml-3 flex flex-col gap-0.5 border-l border-border pl-3"
-                >
-                  {suite.tools.map((tool) => {
-                    const Icon = tool.icon
-                    const isCurrent = normalizedPathname === tool.href
-                    return (
-                      <li key={tool.href}>
-                        <AppLink
-                          href={tool.href}
-                          onClick={onSelect}
-                          aria-current={isCurrent ? 'page' : undefined}
-                          className={`flex items-center gap-2 rounded-lg px-2.5 py-2 text-[14px] transition-colors duration-150 ${
-                            isCurrent
-                              ? 'bg-surface-2 font-semibold text-foreground'
-                              : 'text-muted hover:bg-surface-2 hover:text-foreground'
-                          }`}
-                        >
-                          <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                          <span className="truncate">{tool.name}</span>
-                        </AppLink>
-                      </li>
-                    )
-                  })}
-                </ul>
-              )}
+              {isExpanded &&
+                (suite.displayMode === 'grouped' ? (
+                  <div
+                    id={`mobile-suite-${suite.id}`}
+                    className="mt-1.5 mb-2 ml-3 flex flex-col gap-3.5 border-l border-border pl-3"
+                  >
+                    {suite.sections.map((section) => (
+                      <div key={section.tone} className="flex flex-col gap-0.5">
+                        <div className="flex items-center justify-between px-2 py-1">
+                          <span className="text-[11px] font-semibold tracking-wider text-muted uppercase">
+                            {section.label}
+                          </span>
+                          <span className="text-[11px] font-medium text-muted/80">
+                            {section.tools.length}
+                          </span>
+                        </div>
+                        <ul className="flex flex-col gap-0.5">
+                          {section.tools.map((tool) => {
+                            const Icon = tool.icon
+                            const isCurrent = normalizedPathname === tool.href
+                            return (
+                              <li key={tool.href}>
+                                <AppLink
+                                  href={tool.href}
+                                  onClick={onSelect}
+                                  aria-current={isCurrent ? 'page' : undefined}
+                                  className={`flex items-center gap-2.5 rounded-lg px-2 py-2 text-[14px] transition-colors duration-150 ${
+                                    isCurrent
+                                      ? 'bg-surface-2 font-semibold text-foreground'
+                                      : 'text-muted hover:bg-surface-2 hover:text-foreground'
+                                  }`}
+                                >
+                                  <span
+                                    className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border tone-${tool.tone}`}
+                                    aria-hidden="true"
+                                  >
+                                    <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                                  </span>
+                                  <span className="truncate">{tool.name}</span>
+                                </AppLink>
+                              </li>
+                            )
+                          })}
+                        </ul>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <ul
+                    id={`mobile-suite-${suite.id}`}
+                    className="mt-1 mb-2 ml-3 flex flex-col gap-0.5 border-l border-border pl-3"
+                  >
+                    {suite.tools.map((tool) => {
+                      const Icon = tool.icon
+                      const isCurrent = normalizedPathname === tool.href
+                      return (
+                        <li key={tool.href}>
+                          <AppLink
+                            href={tool.href}
+                            onClick={onSelect}
+                            aria-current={isCurrent ? 'page' : undefined}
+                            className={`flex items-center gap-2 rounded-lg px-2.5 py-2 text-[14px] transition-colors duration-150 ${
+                              isCurrent
+                                ? 'bg-surface-2 font-semibold text-foreground'
+                                : 'text-muted hover:bg-surface-2 hover:text-foreground'
+                            }`}
+                          >
+                            <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                            <span className="truncate">{tool.name}</span>
+                          </AppLink>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                ))}
             </div>
           )
         })

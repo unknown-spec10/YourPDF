@@ -1,5 +1,6 @@
 'use client'
 
+import dynamic from 'next/dynamic'
 import { type DragEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Layers, Plus, ZoomIn, FileText, ArrowLeftRight, ListOrdered, ArrowUpDown, GripVertical } from 'lucide-react'
 import ZoomDialog from '@/components/tool/ZoomDialog'
@@ -17,7 +18,6 @@ import { outputFileName } from '@/lib/filenames'
 import { parsePageSpec } from '@/lib/pageRanges'
 import { formatBytes, formatPages } from '@/lib/format'
 import { MAX_MERGE_PLAN_BLOCKS, MAX_MERGE_PLAN_PAGES } from '@/lib/limits'
-import InlinePdfUnlockCard from '@/components/pdf/InlinePdfUnlockCard'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
 import { usePdfPageCountsWithStatus } from '@/components/pdf/usePdfDocument'
 import { PREVIEW_TILE_LIMIT, PreviewOverflowTile } from '@/components/tool/PreviewPane'
@@ -25,6 +25,15 @@ import {
   PREVIEW_ZOOM_OVERLAY_CLASS,
   PreviewTriggerButton,
 } from '@/components/tool/PreviewTriggerButton'
+
+const InlinePdfUnlockCard = dynamic(() => import('@/components/pdf/InlinePdfUnlockCard'), {
+  ssr: false,
+  loading: () => (
+    <div className="w-full rounded-xl border border-card-border bg-surface p-4 text-center text-xs text-muted">
+      Loading unlock form…
+    </div>
+  ),
+})
 
 type MergeArgs = { files: File[]; plan?: string; addBookmarks?: boolean }
 

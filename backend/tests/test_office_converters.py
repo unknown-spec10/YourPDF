@@ -328,16 +328,159 @@ def test_xlsx_to_pdf_applies_openpyxl_page_setup_and_cleans_up_temp_copy(
             assert not sheet["fit_to_page"]
 
 
-def test_xlsx_to_pdf_maps_openpyxl_load_error_to_http_400(client):
-    with patch("openpyxl.load_workbook", side_effect=ValueError("corrupt sheet xml")):
+def test_xlsx_to_pdf_maps_corrupt_layout_to_http_400(client):
+    # A worksheet missing the required <sheetData> element is rejected as 400.
+    missing_sheet_data = _patch_zip(
+        _make_xlsx_bytes(),
+        {
+            "xl/worksheets/sheet1.xml": (
+                b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                b'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                b'<dimension ref="A1"/>'
+                b"</worksheet>"
+            )
+        },
+    )
+    response_corrupt = client.post(
+        "/api/v1/office/xlsx-to-pdf",
+        files={"file": ("missing-data.xlsx", missing_sheet_data, XLSX_CT)},
+        data={"orientation": "landscape"},
+    )
+    assert response_corrupt.status_code == 400
+    assert "could not be opened" in response_corrupt.json()["detail"].lower()
+
+
+def test_xlsx_layout_preserves_charts_images_cdata_and_ecma376_order(client):
+    from lxml import etree
+
+    sample_pdf = _make_text_pdf_bytes(1)
+    chart_bytes = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"/>'
+    )
+    drawing_bytes = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"/>'
+    )
+    png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+    sheet_xml = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        b'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        b'<dimension ref="A1:A1"/>'
+        b'<sheetViews><sheetView workbookViewId="0"/></sheetViews>'
+        b"<sheetData>"
+        b'<row r="1"><c r="A1" t="inlineStr"><is><t><![CDATA[literal </sheetData> text]]></t></is></c></row>'
+        b"</sheetData>"
+        b'<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>'
+        b"<headerFooter><oddHeader>Header</oddHeader></headerFooter>"
+        b'<drawing r:id="rId1"/>'
+        b"<extLst/>"
+        b"</worksheet>"
+    )
+    enriched_xlsx = _patch_zip(
+        _make_xlsx_bytes(),
+        {
+            "xl/worksheets/sheet1.xml": sheet_xml,
+            "xl/charts/chart1.xml": chart_bytes,
+            "xl/drawings/drawing1.xml": drawing_bytes,
+            "xl/media/image1.png": png_bytes,
+        },
+    )
+
+    captured: dict[str, bytes] = {}
+
+    def _fake_convert(file_path: str, output_dir: str, **_kwargs) -> str:
+        with zipfile.ZipFile(file_path, "r") as zf:
+            captured["sheet1"] = zf.read("xl/worksheets/sheet1.xml")
+            captured["chart1"] = zf.read("xl/charts/chart1.xml")
+            captured["drawing1"] = zf.read("xl/drawings/drawing1.xml")
+            captured["image1"] = zf.read("xl/media/image1.png")
+        out_path = Path(output_dir) / f"{Path(file_path).stem}.pdf"
+        out_path.write_bytes(sample_pdf)
+        return str(out_path)
+
+    with (
+        patch("app.tasks.office_tasks.convert_office_to_pdf", side_effect=_fake_convert),
+        patch("openpyxl.load_workbook", side_effect=AssertionError("must not call openpyxl")),
+    ):
         response = client.post(
             "/api/v1/office/xlsx-to-pdf",
-            files={"file": ("broken.xlsx", _make_xlsx_bytes(), XLSX_CT)},
-            data={"orientation": "landscape"},
+            files={"file": ("charts.xlsx", enriched_xlsx, XLSX_CT)},
+            data={"orientation": "landscape", "fit_to_page": "fit_columns"},
         )
 
-    assert response.status_code == 400
-    assert "could not be opened" in response.json()["detail"].lower()
+    assert response.status_code == 200, response.text
+    assert captured["chart1"] == chart_bytes
+    assert captured["drawing1"] == drawing_bytes
+    assert captured["image1"] == png_bytes
+
+    root = etree.fromstring(captured["sheet1"])
+    children = [etree.QName(child).localname for child in root]
+    assert children.index("sheetPr") == 0
+    assert children.index("sheetPr") < children.index("dimension") < children.index("sheetData")
+    assert children.index("pageMargins") < children.index("pageSetup")
+    assert children.index("pageSetup") < children.index("headerFooter")
+    assert children.index("pageSetup") < children.index("drawing")
+    assert children.index("pageSetup") < children.index("extLst")
+
+    ns = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+    page_setup_pr = root.find("s:sheetPr/s:pageSetUpPr", ns)
+    assert page_setup_pr is not None
+    assert page_setup_pr.get("fitToPage") == "1"
+
+    page_setup = root.find("s:pageSetup", ns)
+    assert page_setup is not None
+    assert page_setup.get("orientation") == "landscape"
+    assert page_setup.get("fitToWidth") == "1"
+    assert page_setup.get("fitToHeight") == "0"
+
+    cell_text = root.find("s:sheetData/s:row/s:c/s:is/s:t", ns)
+    assert cell_text is not None
+    assert cell_text.text == "literal </sheetData> text"
+
+
+def test_xlsx_layout_patcher_handles_prefixed_ns_and_self_closing_sheet_data(tmp_path):
+    from lxml import etree
+
+    from app.tasks.xlsx_layout import patch_xlsx_print_settings
+
+    prefixed_sheet = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<x:worksheet xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        b'<x:sheetPr><x:tabColor rgb="FF00FF00"/></x:sheetPr>'
+        b"<x:sheetData/>"
+        b'<x:pageSetup paperSize="9" orientation="portrait"/>'
+        b"</x:worksheet>"
+    )
+    src_path = tmp_path / "prefixed.xlsx"
+    out_path = tmp_path / "patched.xlsx"
+    src_path.write_bytes(
+        _patch_zip(_make_xlsx_bytes(), {"xl/worksheets/sheet1.xml": prefixed_sheet})
+    )
+
+    patch_xlsx_print_settings(
+        str(src_path),
+        str(out_path),
+        orientation="landscape",
+        fit_to_page="fit_sheet",
+    )
+
+    with zipfile.ZipFile(out_path, "r") as zf:
+        root = etree.fromstring(zf.read("xl/worksheets/sheet1.xml"))
+
+    ns = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+    sheet_pr = root.find("s:sheetPr", ns)
+    assert sheet_pr is not None
+    assert [etree.QName(c).localname for c in sheet_pr] == ["tabColor", "pageSetUpPr"]
+    assert sheet_pr.find("s:pageSetUpPr", ns).get("fitToPage") == "1"
+
+    page_setup = root.find("s:pageSetup", ns)
+    assert page_setup is not None
+    assert page_setup.get("paperSize") == "9"
+    assert page_setup.get("orientation") == "landscape"
+    assert page_setup.get("fitToWidth") == "1"
+    assert page_setup.get("fitToHeight") == "1"
 
 
 @pytest.mark.skipif(not find_soffice(), reason="LibreOffice not installed")

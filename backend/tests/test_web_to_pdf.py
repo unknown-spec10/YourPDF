@@ -10,9 +10,9 @@ from app.workers.runner import WorkerTimeout
 
 try:
     from app.tasks.pdf.web_to_pdf.render import (
+        _render_html_parts,
+        _render_markdown_parts,
         _sanitize_fragment,
-        render_html,
-        render_markdown,
         render_to_pdf,
     )
 
@@ -36,7 +36,7 @@ def _post(client, path, data, files=None):
 
 
 def test_html_sanitizer_strips_scripts_iframes_and_event_handlers():
-    html = render_html(
+    html, _ = _render_html_parts(
         "<h1>Title</h1>"
         '<script>alert("x")</script>'
         '<iframe src="https://example.com"></iframe>'
@@ -60,7 +60,7 @@ def test_html_sanitizer_strips_scripts_iframes_and_event_handlers():
 
 
 def test_markdown_renders_gfm_and_tasklists():
-    html = render_markdown(
+    html, _ = _render_markdown_parts(
         "# Heading\n\n- [x] done\n- [ ] todo\n\n| a | b |\n| - | - |\n| 1 | 2 |",
         page_size="A4",
         orientation="portrait",
@@ -75,7 +75,7 @@ def test_markdown_renders_gfm_and_tasklists():
 
 
 def test_markdown_raw_html_is_sanitized():
-    html = render_markdown(
+    html, _ = _render_markdown_parts(
         '<script>alert("x")</script>\n\n# Safe',
         page_size="A4",
         orientation="portrait",
@@ -92,7 +92,7 @@ def test_render_markdown_emits_preset_css_after_base_css(preset_name: str):
     from app.tasks.pdf.web_to_pdf import presets
 
     user_rule = "body { color: #224466; }"
-    html = render_markdown(
+    html, _ = _render_markdown_parts(
         f"<style>{user_rule}</style>\n\n# Heading\n\nParagraph text.",
         page_size="A4",
         orientation="portrait",
@@ -109,7 +109,7 @@ def test_render_markdown_emits_preset_css_after_base_css(preset_name: str):
 
 
 def test_page_geometry_is_injected():
-    html = render_html(
+    html, _ = _render_html_parts(
         "<h1>Geometry</h1>",
         page_size="Letter",
         orientation="landscape",
@@ -120,7 +120,7 @@ def test_page_geometry_is_injected():
 
 
 def test_user_page_rule_comes_after_the_default():
-    html = render_html(
+    html, _ = _render_html_parts(
         "<style>@page { size: A5; margin: 5mm; }</style><h1>Own page</h1>",
         page_size="A4",
         orientation="portrait",
@@ -501,7 +501,7 @@ def test_render_html_supports_single_page_layout(tmp_path):
 def test_header_footer_and_page_numbers_css_escaping_and_rendering(tmp_path):
     from app.tasks.pdf.web_to_pdf import presets
 
-    html = render_html(
+    html, _ = _render_html_parts(
         "<h1>Report</h1><p>Body text</p>",
         page_size="A4",
         orientation="portrait",
@@ -769,7 +769,7 @@ def test_concurrent_stylesheet_fetching_preserves_dom_order_and_skips_failures(m
     import logging
     import socket
 
-    from app.tasks.pdf.web_to_pdf.render import _fetch_url_document
+    from app.tasks.pdf.web_to_pdf.render import _prepare_url_document
     from app.tasks.pdf.web_to_pdf.ssrf import SafeUrlFetcher, SsrfError
 
     def resolve(host, port, **kwargs):
@@ -800,8 +800,12 @@ def test_concurrent_stylesheet_fetching_preserves_dom_order_and_skips_failures(m
     monkeypatch.setattr(fetcher, "_fetch_http", fake_fetch_http)
 
     with caplog.at_level(logging.WARNING):
-        _rewritten_html, combined_css, _final_url = _fetch_url_document(
-            "https://example.com/page", fetcher
+        _html_doc, combined_css = _prepare_url_document(
+            "https://example.com/page",
+            fetcher,
+            page_size="A4",
+            orientation="portrait",
+            margins="normal",
         )
 
     idx1 = combined_css.index("/* /s1.css */")
@@ -882,7 +886,7 @@ def test_benchmark_concurrent_prefetch_with_keepalive_and_gzip_vs_serial(tmp_pat
     import socket
     import threading
 
-    from app.tasks.pdf.web_to_pdf.render import _extract_remote_image_urls, _fetch_url_document
+    from app.tasks.pdf.web_to_pdf.render import _extract_remote_image_urls, _prepare_url_document
     from app.tasks.pdf.web_to_pdf.ssrf import (
         MAX_REMOTE_ASSETS,
         MAX_STYLESHEETS,
@@ -1009,12 +1013,15 @@ def test_benchmark_concurrent_prefetch_with_keepalive_and_gzip_vs_serial(tmp_pat
 
         t1 = time.perf_counter()
         with fetcher:
-            rewritten_html, combined_css, _final_url = _fetch_url_document(
-                "http://bench.example/doc", fetcher
+            html_doc, combined_css = _prepare_url_document(
+                "http://bench.example/doc",
+                fetcher,
+                page_size="A4",
+                orientation="portrait",
+                margins="normal",
             )
-            image_urls = _extract_remote_image_urls(rewritten_html)
+            image_urls = _extract_remote_image_urls(html_doc)
             assert len(image_urls) == MAX_REMOTE_ASSETS
-            fetcher.prefetch_images(image_urls, max_workers=4)
             # Serving prefetched images incurs no extra network latency.
             for img_url in image_urls:
                 assert fetcher(img_url)["string"] == png_bytes
@@ -1028,7 +1035,7 @@ def test_benchmark_concurrent_prefetch_with_keepalive_and_gzip_vs_serial(tmp_pat
         assert dns_calls == 1
         assert len(stats["sockets"]) <= 4
         assert stats["wire_bytes"] < stats["uncompressed_bytes"]
-        assert "Repeated documentation paragraph" in rewritten_html
+        assert "Repeated documentation paragraph" in html_doc
         assert "line-height: 1.5" in combined_css
     finally:
         server.shutdown()
@@ -1389,8 +1396,9 @@ def test_benchmark_overlapped_url_fetch_reduces_latency_vs_barrier(tmp_path, mon
 
     from app.tasks.pdf.web_to_pdf.render import (
         _extract_remote_image_urls,
-        _fetch_url_document,
+        _fetch_one_stylesheet,
         _prepare_url_document,
+        _scan_and_rewrite_raw_html,
     )
     from app.tasks.pdf.web_to_pdf.ssrf import SafeUrlFetcher, _PinnedHTTPConnection
 
@@ -1458,12 +1466,13 @@ def test_benchmark_overlapped_url_fetch_reduces_latency_vs_barrier(tmp_path, mon
             )
             return fetcher
 
-        # Baseline: barrier between _fetch_url_document and prefetch_images.
+        # Baseline: barrier between stylesheet fetching and prefetch_images.
         t0 = time.perf_counter()
         with make_fetcher() as barrier_fetcher:
-            rewritten_html, _css, _final = _fetch_url_document(
-                "http://overlap.example/doc", barrier_fetcher
-            )
+            doc_html, final_url = barrier_fetcher.fetch_html_document("http://overlap.example/doc")
+            rewritten_html, stylesheet_urls = _scan_and_rewrite_raw_html(doc_html, final_url)
+            for stylesheet_url in stylesheet_urls:
+                _fetch_one_stylesheet(barrier_fetcher, stylesheet_url)
             urls = _extract_remote_image_urls(rewritten_html)
             barrier_fetcher.prefetch_images(urls, max_workers=4)
         barrier_elapsed = time.perf_counter() - t0

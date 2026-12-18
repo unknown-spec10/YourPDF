@@ -1237,4 +1237,138 @@ describe('useBatchJob', () => {
     ])
     expect(result.current.addMessage).toMatch(/3.*not|not.*3|skipped|rejected/i)
   })
+
+  it('replaceFile swaps the File in place, revokes prior object URL, clears errors, preserves order and other results, and allows single-item retryItem', async () => {
+    const seenNames: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const file = (init?.body as FormData).get('file') as File
+        seenNames.push(file.name)
+        if (file.name === 'locked.pdf' && file.size < 10) {
+          return errorResponse(422, 'Unlock this PDF before compressing it.')
+        }
+        return fileResponse(`compressed_${file.name}`)
+      }),
+    )
+
+    const { result } = renderHook(() => useBatchJob(config()))
+    const fileA = new File(['%PDF-1.4 a'], 'first.pdf', { type: 'application/pdf' })
+    const lockedFile = new File(['%PDF'], 'locked.pdf', { type: 'application/pdf' })
+    const fileC = new File(['%PDF-1.4 c'], 'third.pdf', { type: 'application/pdf' })
+
+    act(() => {
+      result.current.addFiles([fileA, lockedFile, fileC])
+    })
+
+    await act(async () => {
+      await result.current.start()
+    })
+
+    expect(result.current.summary).toMatchObject({ total: 3, done: 2, failed: 1 })
+    const firstItem = result.current.items[0]
+    const lockedItem = result.current.items[1]
+    const thirdItem = result.current.items[2]
+    expect(lockedItem.status).toBe('error')
+    expect(lockedItem.errorCode).toBe('ENCRYPTED_PDF')
+
+    // Mark first item as downloaded and replace the done item's url check separately
+    const firstUrlBefore = firstItem.downloadUrl
+    const thirdUrlBefore = thirdItem.downloadUrl
+    expect(firstUrlBefore).toBeTruthy()
+    expect(thirdUrlBefore).toBeTruthy()
+
+    const unlockedFile = new File(['%PDF-1.4 unlocked content'], 'locked.pdf', {
+      type: 'application/pdf',
+    })
+
+    act(() => {
+      result.current.replaceFile(lockedItem.id, unlockedFile)
+    })
+
+    // Queue order and other completed results are preserved; replaced item resets to queued.
+    expect(result.current.items.map((item) => item.id)).toEqual([
+      firstItem.id,
+      lockedItem.id,
+      thirdItem.id,
+    ])
+    expect(result.current.items[0].status).toBe('done')
+    expect(result.current.items[0].downloadUrl).toBe(firstUrlBefore)
+    expect(result.current.items[2].status).toBe('done')
+    expect(result.current.items[2].downloadUrl).toBe(thirdUrlBefore)
+
+    const replaced = result.current.items[1]
+    expect(replaced.file).toBe(unlockedFile)
+    expect(replaced.status).toBe('queued')
+    expect(replaced.error).toBeUndefined()
+    expect(replaced.errorCode).toBeUndefined()
+
+    // Single-item retryItem runs only the newly unlocked queued row.
+    await act(async () => {
+      await result.current.retryItem(lockedItem.id)
+    })
+
+    expect(result.current.summary).toMatchObject({ total: 3, done: 3, failed: 0 })
+    expect(result.current.items[1].status).toBe('done')
+    expect(seenNames.filter((name) => name === 'first.pdf')).toHaveLength(1)
+    expect(seenNames.filter((name) => name === 'third.pdf')).toHaveLength(1)
+    expect(seenNames.filter((name) => name === 'locked.pdf')).toHaveLength(2)
+
+    // Replacing a done item revokes its prior object URL and removes it from downloadedIds.
+    const replacedUrl = result.current.items[1].downloadUrl!
+    act(() => {
+      result.current.markDownloaded([lockedItem.id])
+    })
+    expect(result.current.downloadedIds.has(lockedItem.id)).toBe(true)
+
+    const newerFile = new File(['%PDF-1.4 v2'], 'locked-v2.pdf', { type: 'application/pdf' })
+    act(() => {
+      result.current.replaceFile(lockedItem.id, newerFile)
+    })
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith(replacedUrl)
+    expect(result.current.downloadedIds.has(lockedItem.id)).toBe(false)
+    expect(result.current.items[1].file).toBe(newerFile)
+    expect(result.current.items[1].status).toBe('queued')
+  })
+
+  it('replaceFile is a no-op while a batch run is in progress', async () => {
+    let resolveFetch!: (value: unknown) => void
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveFetch = resolve
+          }),
+      ),
+    )
+
+    const { result } = renderHook(() => useBatchJob(config({ concurrency: 1 })))
+    const originalA = new File(['%PDF-1.4 a'], 'a.pdf', { type: 'application/pdf' })
+    const originalB = new File(['%PDF-1.4 b'], 'b.pdf', { type: 'application/pdf' })
+
+    act(() => {
+      result.current.addFiles([originalA, originalB])
+    })
+
+    let running!: Promise<void>
+    act(() => {
+      running = result.current.start()
+    })
+    await waitFor(() => expect(result.current.isRunning).toBe(true))
+
+    const replacement = new File(['%PDF-1.4 unlocked'], 'b.pdf', { type: 'application/pdf' })
+    act(() => {
+      result.current.replaceFile(result.current.items[1].id, replacement)
+    })
+    expect(result.current.items[1].file).toBe(originalB)
+
+    act(() => {
+      result.current.cancel()
+    })
+    resolveFetch(fileResponse('compressed_a.pdf'))
+    await act(async () => {
+      await running
+    })
+  })
 })

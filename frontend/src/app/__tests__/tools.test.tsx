@@ -100,22 +100,22 @@ describe('ToolsPage', () => {
     expect(within(resizeCard).getByText('Image')).toBeInTheDocument()
   })
 
-  it('renders grouped sections for Image and grouped sections plus Related PDF exports for Office', () => {
+  it('renders flat grids for Image and Office, keeping Related PDF exports below Office', () => {
     const { rerender } = render(<ToolsPage />)
 
     fireEvent.click(screen.getByRole('tab', { name: /^Image\b/i }))
     rerender(<ToolsPage />)
     expect(screen.getAllByRole('link')).toHaveLength(IMAGE_TOOLS.length)
-    expect(screen.getByRole('heading', { name: 'Organize', level: 2 })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Optimize', level: 2 })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Convert', level: 2 })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Security', level: 2 })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Organize', level: 2 })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Optimize', level: 2 })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Convert', level: 2 })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Security', level: 2 })).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: /Image Metadata/i })).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('tab', { name: /^Office\b/i }))
     rerender(<ToolsPage />)
-    expect(screen.getByRole('heading', { name: 'Organize', level: 2 })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Convert', level: 2 })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Organize', level: 2 })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Convert', level: 2 })).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: /Excel to PDF/i })).toBeInTheDocument()
     const relatedSection = screen
       .getByRole('heading', { name: 'Related PDF exports', level: 2 })

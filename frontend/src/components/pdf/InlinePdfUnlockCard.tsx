@@ -14,6 +14,8 @@ export interface InlinePdfUnlockCardProps {
   route: string
   /** Called with the newly decrypted `File` so the editor can swap it in place. */
   onUnlocked: (unlockedFile: File) => void
+  /** Optional notification while an unlock request is in flight. */
+  onUnlockBusyChange?: (busy: boolean) => void
   /** Optional handler for choosing another file or removing this locked file. */
   onChooseAnotherFile?: () => void
   /** Label for the secondary file-reset button (default: "Choose another file"). */
@@ -24,6 +26,14 @@ export interface InlinePdfUnlockCardProps {
   fileLabel?: string
   /** Optional compact styling for tighter containers (e.g. Compare or Organize). */
   compact?: boolean
+  /** Disable all unlock inputs and actions (e.g. while a batch run is active). */
+  disabled?: boolean
+  /** Optional override for the secondary "Open Unlock PDF" fallback button. */
+  onOpenUnlockFallback?: () => void
+  /** Busy state when `onOpenUnlockFallback` is controlled by the parent. */
+  fallbackBusy?: boolean
+  /** Hide the secondary "Open Unlock PDF" button (e.g. while an inline confirmation strip is visible). */
+  hideFallbackButton?: boolean
   className?: string
 }
 
@@ -31,11 +41,16 @@ export default function InlinePdfUnlockCard({
   file,
   route,
   onUnlocked,
+  onUnlockBusyChange,
   onChooseAnotherFile,
   chooseAnotherLabel = 'Choose another file',
   actionVerb = 'editing',
   fileLabel,
   compact = false,
+  disabled = false,
+  onOpenUnlockFallback,
+  fallbackBusy = false,
+  hideFallbackButton = false,
   className = '',
 }: InlinePdfUnlockCardProps) {
   const inputId = useId()
@@ -48,10 +63,16 @@ export default function InlinePdfUnlockCard({
   })
   const { unlockBusy, unlockError, handoffToUnlock } = useToolHandoffs(route)
   const fallbackHref = buildUnlockHandoffHref(route)
+  const controlsDisabled = isUnlocking || disabled
+  const effectiveFallbackBusy = onOpenUnlockFallback ? fallbackBusy : Boolean(unlockBusy)
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    void unlock()
+    if (disabled) return
+    onUnlockBusyChange?.(true)
+    void unlock().finally(() => {
+      onUnlockBusyChange?.(false)
+    })
   }
 
   return (
@@ -94,7 +115,7 @@ export default function InlinePdfUnlockCard({
                 onChange={(event) => setPassword(event.target.value)}
                 placeholder="Enter PDF password"
                 autoComplete="off"
-                disabled={isUnlocking}
+                disabled={controlsDisabled}
                 aria-invalid={Boolean(error)}
                 aria-describedby={error ? errorId : undefined}
                 className="h-10 w-full rounded-lg border border-input-border bg-background pl-3 pr-10 text-sm text-foreground placeholder:text-muted/70 transition-colors focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
@@ -102,7 +123,7 @@ export default function InlinePdfUnlockCard({
               <button
                 type="button"
                 onClick={() => setShowPassword((prev) => !prev)}
-                disabled={isUnlocking}
+                disabled={controlsDisabled}
                 aria-label={showPassword ? 'Hide password' : 'Show password'}
                 aria-pressed={showPassword}
                 title={showPassword ? 'Hide password' : 'Show password'}
@@ -129,7 +150,7 @@ export default function InlinePdfUnlockCard({
 
           <button
             type="submit"
-            disabled={isUnlocking}
+            disabled={controlsDisabled}
             className="inline-flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:cursor-not-allowed disabled:opacity-60"
           >
             {isUnlocking ? (
@@ -151,7 +172,7 @@ export default function InlinePdfUnlockCard({
             <button
               type="button"
               onClick={onChooseAnotherFile}
-              disabled={isUnlocking}
+              disabled={controlsDisabled}
               className="inline-flex h-8 cursor-pointer items-center justify-center rounded-lg border border-border bg-surface-2 px-3 text-xs font-medium text-foreground transition-colors hover:bg-border/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
             >
               {chooseAnotherLabel}
@@ -160,14 +181,22 @@ export default function InlinePdfUnlockCard({
             <span />
           )}
 
-          <button
-            type="button"
-            onClick={() => void handoffToUnlock(file)}
-            disabled={isUnlocking || Boolean(unlockBusy)}
-            className="cursor-pointer text-xs font-medium text-muted underline underline-offset-4 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {unlockBusy ? 'Opening Unlock PDF...' : 'Open Unlock PDF'}
-          </button>
+          {!hideFallbackButton ? (
+            <button
+              type="button"
+              onClick={() => {
+                if (onOpenUnlockFallback) {
+                  onOpenUnlockFallback()
+                } else {
+                  void handoffToUnlock(file)
+                }
+              }}
+              disabled={controlsDisabled || effectiveFallbackBusy}
+              className="cursor-pointer text-xs font-medium text-muted underline underline-offset-4 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {effectiveFallbackBusy ? 'Opening Unlock PDF...' : 'Open Unlock PDF'}
+            </button>
+          ) : null}
         </div>
 
         {unlockError && (

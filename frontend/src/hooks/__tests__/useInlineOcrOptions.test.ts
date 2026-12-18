@@ -2,6 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useInlineOcrOptions } from '@/hooks/useInlineOcrOptions'
+import { resetOcrLanguagesCache } from '@/lib/ocr'
 
 const SERVER_LANGUAGES = [
   { code: 'eng', label: 'English' },
@@ -11,6 +12,7 @@ const SERVER_LANGUAGES = [
 
 describe('useInlineOcrOptions', () => {
   beforeEach(() => {
+    resetOcrLanguagesCache()
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValue({
@@ -137,5 +139,22 @@ describe('useInlineOcrOptions', () => {
       ocrMode: 'auto',
       preprocess: true,
     })
+  })
+
+  it('defers fetching OCR languages while enabled is false and fetches when enabled', async () => {
+    const fetchMock = vi.mocked(globalThis.fetch)
+    const { result, rerender } = renderHook(
+      ({ enabled }: { enabled: boolean }) => useInlineOcrOptions({ enabled }),
+      { initialProps: { enabled: false } },
+    )
+
+    expect(result.current.loadedFromServer).toBe(false)
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    rerender({ enabled: true })
+
+    await waitFor(() => expect(result.current.loadedFromServer).toBe(true))
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(result.current.availableLanguages).toEqual(SERVER_LANGUAGES)
   })
 })

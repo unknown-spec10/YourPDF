@@ -134,13 +134,7 @@ export default function ProtectPage() {
     })
   }
 
-  const handleFileAccepted = (nextFile: File) => {
-    setFile(nextFile)
-    setVisibilityResetKey((k) => k + 1)
-  }
-
-  const handleReset = () => {
-    setFile(null)
+  const resetEdits = () => {
     setPassword('')
     setConfirmPassword('')
     setShowAdvanced(false)
@@ -149,10 +143,28 @@ export default function ProtectPage() {
     setPermissions({ ...DEFAULT_PROTECT_PERMISSIONS })
     setShowPreviewPassword(false)
     setVisibilityResetKey((k) => k + 1)
+  }
+
+  const handleFileAccepted = (nextFile: File) => {
+    setFile(nextFile)
+    resetEdits()
+  }
+
+  const handleReset = () => {
+    setFile(null)
+    resetEdits()
     job.reset()
   }
 
   const hasPermissionsProtection = hasOwnerPassword || hasRestrictions
+  const hasUnsavedChanges =
+    Boolean(file) &&
+    !job.isDone &&
+    (password.length > 0 ||
+      confirmPassword.length > 0 ||
+      ownerPassword.length > 0 ||
+      confirmOwnerPassword.length > 0 ||
+      hasRestrictions)
 
   const fileMeta = isInputEncrypted
     ? 'Already password-protected'
@@ -215,6 +227,7 @@ export default function ProtectPage() {
         }}
         onReset={handleReset}
         onRetry={job.reset}
+        hasUnsavedChanges={hasUnsavedChanges}
         fileMeta={fileMeta}
         job={job}
         onSubmit={handleSubmit}

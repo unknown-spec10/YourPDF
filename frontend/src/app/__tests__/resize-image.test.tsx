@@ -26,6 +26,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
 })
 
 import ResizeImagePage from '../resize-image/page'
+import { useAppStore } from '@/lib/store'
 
 function imageResponse() {
   return {
@@ -64,11 +65,13 @@ describe('ResizeImagePage', () => {
     vi.clearAllMocks()
     mocks.stashFile.mockResolvedValue(undefined)
     mocks.clearHandoff.mockResolvedValue(undefined)
+    useAppStore.getState().clearDirtyWorkspace()
     URL.createObjectURL = vi.fn(() => 'blob:resize-preview')
     URL.revokeObjectURL = vi.fn()
   })
 
   afterEach(() => {
+    useAppStore.getState().clearDirtyWorkspace()
     URL.createObjectURL = originalCreate
     URL.revokeObjectURL = originalRevoke
     vi.unstubAllGlobals()
@@ -196,4 +199,75 @@ describe('ResizeImagePage', () => {
     expect(screen.getByRole('button', { name: 'Resize image' })).toBeDisabled()
     expect(mocks.submitJob).not.toHaveBeenCalled()
   })
+
+  it('registers dirty state on modified resize inputs, guards reset, and clears on reset or completion', async () => {
+    mocks.submitJob.mockResolvedValue(imageResponse())
+    render(<ResizeImagePage />)
+    await uploadAndLoadImage(1200, 800)
+
+    // Clean default settings -> not dirty
+    expect(useAppStore.getState().dirtyWorkspace).toBeNull()
+
+    // Modifying doNotEnlarge marks workspace dirty; restoring clears it
+    const noEnlargeCheckbox = screen.getByLabelText('Do not enlarge if smaller')
+    fireEvent.click(noEnlargeCheckbox)
+    expect(useAppStore.getState().dirtyWorkspace).toMatchObject({
+      route: '/resize-image',
+      toolTitle: 'Resize Image',
+      reason: 'edits',
+      fileName: 'product-hero.jpg',
+    })
+    fireEvent.click(noEnlargeCheckbox)
+    expect(useAppStore.getState().dirtyWorkspace).toBeNull()
+
+    // Switching to percentage mode marks workspace dirty and guards Remove file
+    fireEvent.click(screen.getByRole('button', { name: /By percentage/i }))
+    expect(useAppStore.getState().dirtyWorkspace?.route).toBe('/resize-image')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+    expect(useAppStore.getState().dirtyWorkspace?.route).toBe('/resize-image')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and remove' }))
+    expect(await screen.findByRole('button', { name: /drop/i })).toBeInTheDocument()
+    expect(useAppStore.getState().dirtyWorkspace).toBeNull()
+
+    // Re-upload starts clean (mode reset to pixels), editing width marks dirty, completing clears it
+    await uploadAndLoadImage(1200, 800)
+    expect(useAppStore.getState().dirtyWorkspace).toBeNull()
+
+    fireEvent.change(screen.getByLabelText('Width (px)'), { target: { value: '600' } })
+    expect(useAppStore.getState().dirtyWorkspace?.route).toBe('/resize-image')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Resize image' }))
+    expect(await screen.findByText('Resizing complete')).toBeInTheDocument()
+    expect(useAppStore.getState().dirtyWorkspace).toBeNull()
+  })
+
+  it('resets edited dimensions and clears dirty state when replacing a file', async () => {
+    render(<ResizeImagePage />)
+    await uploadAndLoadImage(1200, 800)
+
+    fireEvent.change(screen.getByLabelText('Width (px)'), { target: { value: '600' } })
+    fireEvent.click(screen.getByRole('button', { name: /By percentage/i }))
+    expect(useAppStore.getState().dirtyWorkspace?.route).toBe('/resize-image')
+
+    const replaceInput = screen.getByRole('button', { name: 'Replace' })
+      .nextElementSibling as HTMLInputElement
+    fireEvent.change(replaceInput, {
+      target: { files: [new File(['next'], 'next.jpg', { type: 'image/jpeg' })] },
+    })
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard and replace' }))
+
+    expect(await screen.findByLabelText('Width (px)')).toHaveValue(null)
+    expect(screen.getByLabelText('Height (px)')).toHaveValue(null)
+    expect(screen.getByRole('button', { name: /By pixels/i })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    expect(useAppStore.getState().dirtyWorkspace).toBeNull()
+  })
+
 })

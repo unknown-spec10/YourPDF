@@ -377,12 +377,17 @@ describe('Excel to PDF, PDF to Excel, and PDF to PPTX pages', () => {
     fireEvent.click(imagesBtn)
     expect(imagesBtn).toHaveAttribute('aria-pressed', 'true')
 
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Convert to PowerPoint' })).not.toBeDisabled(),
+    )
     fireEvent.click(screen.getByRole('button', { name: 'Convert to PowerPoint' }))
 
     await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
     const [endpoint, formData] = mocks.submitJob.mock.calls[0] as [string, FormData]
     expect(endpoint).toBe('/api/v1/pdf-to-pptx')
     expect(formData.get('mode')).toBe('images')
+    expect(formData.get('pages')).toBe('all')
+    expect(formData.get('ocr_mode')).toBeNull()
   })
 
   it('restores the default mode when reset is triggered on /pdf-to-pptx', async () => {
@@ -470,10 +475,19 @@ describe('Excel to PDF, PDF to Excel, and PDF to PPTX pages', () => {
       fireEvent.click(await screen.findByRole('button', { name: /Slide images/i }))
       fireEvent.click(screen.getByRole('button', { name: /Process 2 files/i }))
 
-      await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(2))
-      for (const [url, init] of fetchSpy.mock.calls) {
+      await waitFor(() => {
+        const pptxCalls = fetchSpy.mock.calls.filter(([url]) =>
+          String(url).endsWith('/api/v1/pdf-to-pptx'),
+        )
+        expect(pptxCalls).toHaveLength(2)
+      })
+      const pptxCalls = fetchSpy.mock.calls.filter(([url]) =>
+        String(url).endsWith('/api/v1/pdf-to-pptx'),
+      )
+      for (const [url, init] of pptxCalls) {
         expect(String(url)).toMatch(/\/api\/v1\/pdf-to-pptx$/)
         expect((init?.body as FormData).get('mode')).toBe('images')
+        expect((init?.body as FormData).get('pages')).toBe('all')
       }
 
       unmount()
@@ -506,5 +520,57 @@ describe('Excel to PDF, PDF to Excel, and PDF to PPTX pages', () => {
     } finally {
       fetchSpy.mockRestore()
     }
+  })
+
+  it('submits page range and OCR options in editable mode and disables OCR controls in images mode on /pdf-to-pptx', async () => {
+    mocks.pathname = '/pdf-to-pptx'
+    mocks.submitJob.mockResolvedValue(
+      fileResponse(
+        'converted_deck.pptx',
+        'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      ),
+    )
+    render(<PdfToPptxPage />)
+
+    const pdfFile = new File(['%PDF-1.4'], 'board-deck.pdf', { type: 'application/pdf' })
+    dropFiles([pdfFile])
+
+    const pagesInput = await screen.findByLabelText(/Page range/i)
+    expect(pagesInput).toHaveValue('all')
+    expect(await screen.findByText('12 pages')).toBeInTheDocument()
+
+    // Custom page range updates fileMeta and preview caption.
+    fireEvent.change(pagesInput, { target: { value: '1-5' } })
+    expect(
+      screen.getByText(/Pages 1-5 · Editable text boxes · Auto OCR · English · Clean scans/),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText('Slides from pages 1-5 will be written into your downloadable PowerPoint file.'),
+    ).toBeInTheDocument()
+
+    // Switch to Always OCR disables scan cleanup checkbox.
+    fireEvent.click(screen.getByRole('button', { name: 'Always OCR' }))
+    expect(screen.getByLabelText('Clean up scans before OCR')).toBeDisabled()
+    expect(screen.getByLabelText('Clean up scans before OCR')).not.toBeChecked()
+
+    // Submit in editable mode sends pages + OCR fields.
+    fireEvent.click(screen.getByRole('button', { name: 'Convert to PowerPoint' }))
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
+    const [endpoint, formData] = mocks.submitJob.mock.calls[0] as [string, FormData]
+    expect(endpoint).toBe('/api/v1/pdf-to-pptx')
+    expect(formData.get('pages')).toBe('1-5')
+    expect(formData.get('mode')).toBe('editable')
+    expect(formData.get('ocr_mode')).toBe('always')
+    expect(formData.get('language')).toBe('eng')
+    expect(formData.get('preprocess')).toBe('false')
+
+    // Go back to adjust settings and switch to Slide images mode: all OCR controls disabled.
+    fireEvent.click(await screen.findByRole('button', { name: /Adjust settings/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Slide images/i }))
+    expect(screen.getByRole('button', { name: 'Auto' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Always OCR' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'No OCR' })).toBeDisabled()
+    expect(screen.getByLabelText('Document language')).toBeDisabled()
+    expect(screen.getByLabelText('Clean up scans before OCR')).toBeDisabled()
   })
 })

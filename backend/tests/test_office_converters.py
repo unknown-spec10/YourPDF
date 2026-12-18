@@ -1954,3 +1954,298 @@ def test_pdf_to_pptx_whitespace_only_text_counts_as_fallback_for_render_budget(
     monkeypatch.setattr(settings, "max_render_pages", 2)
     with pytest.raises(RenderBudgetExceeded):
         pdf_to_pptx_task(str(src), original_filename="whitespace.pdf", mode="editable")
+
+
+# --- PDF to PPTX page range slicing and inline OCR -------------------------------------
+
+
+@pytest.mark.parametrize("mode", ["editable", "images"])
+def test_pdf_to_pptx_pages_slicing_in_both_modes(client, mode):
+    pdf_bytes = _make_text_pdf_bytes(pages=4)
+    response = client.post(
+        "/api/v1/pdf-to-pptx",
+        files={"file": ("deck.pdf", pdf_bytes, PDF_CT)},
+        data={"mode": mode, "pages": "4, 2, 2"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["x-ocr-applied"] == "0"
+
+    prs = Presentation(io.BytesIO(response.content))
+    assert len(prs.slides) == 2
+    if mode == "editable":
+        slide_texts = [
+            " ".join(shape.text for shape in slide.shapes if shape.has_text_frame)
+            for slide in prs.slides
+        ]
+        assert "Slide 2 Title" in slide_texts[0]
+        assert "Slide 4 Title" in slide_texts[1]
+        assert "Slide 1 Title" not in " ".join(slide_texts)
+        assert "Slide 3 Title" not in " ".join(slide_texts)
+
+
+@pytest.mark.parametrize("bad_pages", ["1--3", "-2", "99", "abc"])
+def test_pdf_to_pptx_rejects_invalid_page_range(client, bad_pages):
+    response = client.post(
+        "/api/v1/pdf-to-pptx",
+        files={"file": ("deck.pdf", _make_text_pdf_bytes(pages=3), PDF_CT)},
+        data={"mode": "editable", "pages": bad_pages},
+    )
+    assert response.status_code == 400, response.text
+
+
+def test_pdf_to_pptx_images_mode_bypasses_ocr(client, monkeypatch):
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    def _fail_if_called(*args, **kwargs):
+        raise AssertionError("OCR must not run when mode is images")
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fail_if_called)
+
+    response = client.post(
+        "/api/v1/pdf-to-pptx",
+        files={"file": ("scan.pdf", _make_scanned_pdf_bytes(), PDF_CT)},
+        data={"mode": "images"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["x-ocr-applied"] == "0"
+    prs = Presentation(io.BytesIO(response.content))
+    assert len(prs.slides) == 1
+
+
+def test_pdf_to_pptx_images_mode_validates_ocr_options(client):
+    bad_language = client.post(
+        "/api/v1/pdf-to-pptx",
+        files={"file": ("scan.pdf", _make_scanned_pdf_bytes(), PDF_CT)},
+        data={"mode": "images", "language": "not-a-valid-lang"},
+    )
+    assert bad_language.status_code == 400, bad_language.text
+
+    bad_preprocess = client.post(
+        "/api/v1/pdf-to-pptx",
+        files={"file": ("scan.pdf", _make_scanned_pdf_bytes(), PDF_CT)},
+        data={"mode": "images", "ocr_mode": "always", "preprocess": "true"},
+    )
+    assert bad_preprocess.status_code == 400, bad_preprocess.text
+
+
+def test_pdf_to_pptx_editable_rejects_preprocess_with_always_ocr(client):
+    response = client.post(
+        "/api/v1/pdf-to-pptx",
+        files={"file": ("deck.pdf", _make_text_pdf_bytes(1), PDF_CT)},
+        data={"mode": "editable", "ocr_mode": "always", "preprocess": "true"},
+    )
+    assert response.status_code == 400, response.text
+    assert "clean" in response.json()["detail"].lower()
+
+
+def _make_ocred_scan_pdf_bytes(text: str = "Recognized OCR Slide Heading") -> bytes:
+    """Create a 1-page PDF with both a full-page scan image and an OCR text layer."""
+    import pymupdf
+    from PIL import Image
+
+    img_buf = io.BytesIO()
+    Image.new("RGB", (400, 300), (245, 245, 245)).save(img_buf, format="PNG")
+
+    doc = pymupdf.open()
+    try:
+        page = doc.new_page(width=612, height=792)
+        page.insert_image(page.rect, stream=img_buf.getvalue())
+        page.insert_text((72, 120), text, fontsize=22, render_mode=3)
+        return doc.tobytes()
+    finally:
+        doc.close()
+
+
+def test_pdf_to_pptx_editable_ocr_extracts_text_without_duplicating_scan_image(client, monkeypatch):
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    from app.tasks.pdf import ocr as ocr_tasks
+    from app.tasks.pdf.enhance_scan import task as enhance_task_mod
+    from app.tasks.pdf.enhance_scan.task import EnhanceScanResult
+
+    seen: dict[str, object] = {}
+    ocr_output_bytes = _make_ocred_scan_pdf_bytes("Q3 Board Review OCR Text")
+
+    def _fake_enhance(file_path, *, options, keep_input=False):
+        seen["enhance_called"] = True
+        return EnhanceScanResult(
+            data=Path(file_path).read_bytes(),
+            mode="ocr_clean",
+            pages_processed=1,
+            pages_skipped_digital=0,
+            max_deskew_deg=0.75,
+            signatures_invalidated=False,
+        )
+
+    def _fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
+        seen["ocr_mode"] = ocr_mode
+        seen["language"] = language
+        seen["lossless"] = lossless
+        Path(output_path).write_bytes(ocr_output_bytes)
+
+    monkeypatch.setattr(enhance_task_mod, "enhance_scan_task", _fake_enhance)
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fake_ocr)
+
+    response = client.post(
+        "/api/v1/pdf-to-pptx",
+        files={"file": ("scanned_deck.pdf", _make_scanned_pdf_bytes(), PDF_CT)},
+        data={"mode": "editable"},
+    )
+    assert response.status_code == 200, response.text
+    assert seen["enhance_called"] is True
+    assert seen["ocr_mode"] == "skip"
+    assert seen["language"] == "eng"
+    assert seen["lossless"] is True
+
+    assert response.headers["x-ocr-applied"] == "1"
+    assert response.headers["x-enhance-mode"] == "ocr_clean"
+    assert response.headers["x-pages-processed"] == "1"
+    assert response.headers["x-max-deskew-deg"] == "0.75"
+    assert response.headers[notices.CODE_HEADER.lower()] == notices.OCR_APPLIED
+    assert "OCR" in response.headers[notices.NOTICE_HEADER.lower()]
+
+    prs = Presentation(io.BytesIO(response.content))
+    assert len(prs.slides) == 1
+    slide = prs.slides[0]
+    pictures = [s for s in slide.shapes if s.shape_type == MSO_SHAPE_TYPE.PICTURE]
+    assert pictures == []
+    slide_text = " ".join(s.text for s in slide.shapes if s.has_text_frame)
+    assert "Q3 Board Review OCR Text" in slide_text
+
+
+def test_pdf_to_pptx_mixed_pdf_preserves_digital_images_and_ocrs_scanned_pages(client, monkeypatch):
+    import pymupdf
+    from PIL import Image
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    img_buf = io.BytesIO()
+    Image.new("RGB", (120, 80), (40, 120, 200)).save(img_buf, format="PNG")
+    img_bytes = img_buf.getvalue()
+
+    # Build a 2-page mixed PDF: page 1 digital (text + logo image), page 2 scanned (image only).
+    mixed = pymupdf.open()
+    p1 = mixed.new_page(width=612, height=792)
+    p1.insert_image(pymupdf.Rect(72, 72, 220, 150), stream=img_bytes)
+    p1.insert_text((72, 220), "Digital Slide 1", fontsize=18)
+    p2 = mixed.new_page(width=612, height=792)
+    p2.insert_image(p2.rect, stream=img_bytes)
+    mixed_bytes = mixed.tobytes()
+    mixed.close()
+
+    # Simulated OCR output keeps page 1 intact and adds invisible OCR text to page 2.
+    ocred = pymupdf.open(stream=mixed_bytes, filetype="pdf")
+    ocred[1].insert_text((72, 200), "Scanned Slide 2 OCR", fontsize=18, render_mode=3)
+    ocred_bytes = ocred.tobytes()
+    ocred.close()
+
+    def _fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
+        Path(output_path).write_bytes(ocred_bytes)
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fake_ocr)
+
+    response = client.post(
+        "/api/v1/pdf-to-pptx",
+        files={"file": ("mixed_deck.pdf", mixed_bytes, PDF_CT)},
+        data={"mode": "editable", "preprocess": "false"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["x-ocr-applied"] == "1"
+
+    prs = Presentation(io.BytesIO(response.content))
+    assert len(prs.slides) == 2
+
+    # Slide 1 (digital) keeps its embedded logo image + text.
+    s1_pics = [s for s in prs.slides[0].shapes if s.shape_type == MSO_SHAPE_TYPE.PICTURE]
+    assert len(s1_pics) == 1
+    assert "Digital Slide 1" in " ".join(s.text for s in prs.slides[0].shapes if s.has_text_frame)
+
+    # Slide 2 (scanned + OCR'd) has editable OCR text without duplicating the full-page scan image.
+    s2_pics = [s for s in prs.slides[1].shapes if s.shape_type == MSO_SHAPE_TYPE.PICTURE]
+    assert s2_pics == []
+    assert "Scanned Slide 2 OCR" in " ".join(
+        s.text for s in prs.slides[1].shapes if s.has_text_frame
+    )
+
+
+def test_pdf_to_pptx_editable_always_ocr_preserves_logo_on_scanned_page(client, monkeypatch):
+    import pymupdf
+    from PIL import Image
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    scan_buf = io.BytesIO()
+    Image.new("RGB", (400, 500), (245, 245, 245)).save(scan_buf, format="PNG")
+    logo_buf = io.BytesIO()
+    Image.new("RGB", (60, 30), (200, 30, 30)).save(logo_buf, format="PNG")
+
+    doc = pymupdf.open()
+    try:
+        page = doc.new_page(width=612, height=792)
+        page.insert_image(page.rect, stream=scan_buf.getvalue())
+        page.insert_image(pymupdf.Rect(500, 40, 560, 70), stream=logo_buf.getvalue())
+        scanned_bytes = doc.tobytes()
+    finally:
+        doc.close()
+
+    ocred = pymupdf.open(stream=scanned_bytes, filetype="pdf")
+    try:
+        ocred[0].insert_text((72, 200), "Forced OCR Slide Heading", fontsize=18, render_mode=3)
+        ocred_bytes = ocred.tobytes()
+    finally:
+        ocred.close()
+
+    seen: dict[str, object] = {}
+
+    def _fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
+        seen["ocr_mode"] = ocr_mode
+        Path(output_path).write_bytes(ocred_bytes)
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fake_ocr)
+
+    response = client.post(
+        "/api/v1/pdf-to-pptx",
+        files={"file": ("always_scan.pdf", scanned_bytes, PDF_CT)},
+        data={
+            "mode": "editable",
+            "ocr_mode": "always",
+            "preprocess": "false",
+            "language": "eng",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert seen["ocr_mode"] == "force"
+    assert response.headers["x-ocr-applied"] == "1"
+    prs = Presentation(io.BytesIO(response.content))
+    slide = prs.slides[0]
+    pictures = [s for s in slide.shapes if s.shape_type == MSO_SHAPE_TYPE.PICTURE]
+    # The full-page scan image is skipped, but the small logo remains.
+    assert len(pictures) == 1
+    assert "Forced OCR Slide Heading" in " ".join(
+        s.text for s in slide.shapes if s.has_text_frame
+    )
+
+
+def test_pdf_to_pptx_subset_selection_passes_render_budget(client, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "max_render_pages", 2)
+    pdf_bytes = _make_text_pdf_bytes(pages=4)
+
+    resp_all = client.post(
+        "/api/v1/pdf-to-pptx",
+        files={"file": ("deck.pdf", pdf_bytes, PDF_CT)},
+        data={"mode": "images", "pages": "all"},
+    )
+    assert resp_all.status_code == 400, resp_all.text
+
+    resp_subset = client.post(
+        "/api/v1/pdf-to-pptx",
+        files={"file": ("deck.pdf", pdf_bytes, PDF_CT)},
+        data={"mode": "images", "pages": "1-2"},
+    )
+    assert resp_subset.status_code == 200, resp_subset.text
+    prs = Presentation(io.BytesIO(resp_subset.content))
+    assert len(prs.slides) == 2

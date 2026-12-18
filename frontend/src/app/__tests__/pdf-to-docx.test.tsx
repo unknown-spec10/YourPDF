@@ -6,6 +6,12 @@ const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
+  getDocument: vi.fn(),
+}))
+
+vi.mock('pdfjs-dist', () => ({
+  GlobalWorkerOptions: { workerSrc: '' },
+  getDocument: (...args: unknown[]) => mocks.getDocument(...args),
 }))
 
 vi.mock('next/navigation', () => ({
@@ -90,6 +96,10 @@ describe('PDF to Word OCR controls', () => {
     resetOcrLanguagesCache()
     fetchMock = mockFetch()
     mocks.submitJob.mockResolvedValue(docxResponse())
+    mocks.getDocument.mockImplementation(() => ({
+      promise: Promise.resolve({ numPages: 12, getPage: vi.fn() }),
+      destroy: vi.fn(),
+    }))
     URL.createObjectURL = vi.fn(() => 'blob:scan')
     URL.revokeObjectURL = vi.fn()
   })
@@ -114,11 +124,15 @@ describe('PDF to Word OCR controls', () => {
     const cleanupCheckbox = screen.getByLabelText('Clean up scans before OCR')
     expect(cleanupCheckbox).toBeChecked()
 
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Convert to Word' })).not.toBeDisabled(),
+    )
     fireEvent.click(screen.getByRole('button', { name: 'Convert to Word' }))
 
     await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
     const [endpoint, form] = mocks.submitJob.mock.calls[0]
     expect(endpoint).toBe('/api/v1/pdf-to-docx')
+    expect((form as FormData).get('pages')).toBe('all')
     expect((form as FormData).get('language')).toBe('eng')
     expect((form as FormData).get('ocr_mode')).toBe('auto')
     expect((form as FormData).get('preprocess')).toBe('true')
@@ -139,10 +153,14 @@ describe('PDF to Word OCR controls', () => {
     expect(screen.getByLabelText('Clean up scans before OCR')).toBeDisabled()
     expect(screen.getByLabelText('Clean up scans before OCR')).not.toBeChecked()
 
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Convert to Word' })).not.toBeDisabled(),
+    )
     fireEvent.click(screen.getByRole('button', { name: 'Convert to Word' }))
 
     await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
     const [, form] = mocks.submitJob.mock.calls[0]
+    expect((form as FormData).get('pages')).toBe('all')
     expect((form as FormData).get('language')).toBe('eng+deu')
     expect((form as FormData).get('ocr_mode')).toBe('always')
     expect((form as FormData).get('preprocess')).toBe('false')
@@ -153,6 +171,7 @@ describe('PDF to Word OCR controls', () => {
     selectFiles(['scan.pdf'])
 
     await screen.findByText('scan.pdf')
+    expect(await screen.findByText('12 pages')).toBeInTheDocument()
     await screen.findByText('3 languages installed on server')
     // Clear English first so we verify No OCR still allows submitting with zero languages
     fireEvent.click(screen.getByRole('button', { name: 'Remove English' }))
@@ -169,12 +188,13 @@ describe('PDF to Word OCR controls', () => {
 
     await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
     const [, form] = mocks.submitJob.mock.calls[0]
+    expect((form as FormData).get('pages')).toBe('all')
     expect((form as FormData).get('ocr_mode')).toBe('off')
     expect((form as FormData).get('preprocess')).toBe('false')
     expect((form as FormData).get('language')).toBe('eng')
   })
 
-  it('forwards language, ocr_mode, and preprocess in batch mode', async () => {
+  it('forwards pages, language, ocr_mode, and preprocess in batch mode', async () => {
     render(<PdfToDocxPage />)
     selectFiles(['one.pdf', 'two.pdf'])
     // Batch mode activates the deferred server-language fetch too.
@@ -182,6 +202,9 @@ describe('PDF to Word OCR controls', () => {
     expect(
       fetchMock.mock.calls.filter(([url]) => String(url).includes('/api/v1/ocr/languages')),
     ).toHaveLength(1)
+
+    const pagesInput = await screen.findByLabelText(/Page range/i)
+    fireEvent.change(pagesInput, { target: { value: '1-3' } })
 
     const search = await screen.findByLabelText('Document language')
     fireEvent.focus(search)
@@ -205,10 +228,48 @@ describe('PDF to Word OCR controls', () => {
     )
     for (const [, init] of batchCalls) {
       const form = (init as RequestInit).body as FormData
+      expect(form.get('pages')).toBe('1-3')
       expect(form.get('language')).toBe('eng+deu')
       expect(form.get('ocr_mode')).toBe('always')
       expect(form.get('preprocess')).toBe('false')
     }
+  })
+
+  it('validates page range inline and submits selected pages on /pdf-to-docx', async () => {
+    render(<PdfToDocxPage />)
+    selectFiles(['scan.pdf'])
+
+    const pagesInput = await screen.findByLabelText(/Page range/i)
+    expect(pagesInput).toHaveValue('all')
+    expect(await screen.findByText('12 pages')).toBeInTheDocument()
+
+    const submitBtn = screen.getByRole('button', { name: 'Convert to Word' })
+
+    fireEvent.change(pagesInput, { target: { value: '99' } })
+    expect(pagesInput).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByText(/out of range/i)).toHaveAttribute('role', 'alert')
+    expect(submitBtn).toBeDisabled()
+
+    fireEvent.change(pagesInput, { target: { value: '2-4, 7' } })
+    expect(pagesInput).not.toHaveAttribute('aria-invalid')
+    expect(submitBtn).not.toBeDisabled()
+    expect(
+      screen.getByText(/Pages 2-4, 7 · Auto OCR · English · Clean scans/),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'Pages 2-4, 7 will be converted. Text preview appears after conversion alongside your Word download.',
+      ),
+    ).toBeInTheDocument()
+
+    fireEvent.click(submitBtn)
+
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
+    const [, form] = mocks.submitJob.mock.calls[0]
+    expect((form as FormData).get('pages')).toBe('2-4, 7')
+    expect((form as FormData).get('language')).toBe('eng')
+    expect((form as FormData).get('ocr_mode')).toBe('auto')
+    expect((form as FormData).get('preprocess')).toBe('true')
   })
 
   it('defers fetching /api/v1/ocr/languages until a file is selected', async () => {

@@ -76,6 +76,46 @@ def _validate_pdf_embedded_images(doc: pymupdf.Document) -> None:
                 seen_smasks.add(smask_hint)
 
 
+def _dominant_full_page_image_xref(
+    page: pymupdf.Page,
+    page_images: list,
+    page_w: float,
+    page_h: float,
+) -> int | None:
+    """Return the xref of a dominant full-page scan image, if present."""
+    best_xref: int | None = None
+    best_area = 0.0
+    best_width_cover = 0.0
+    best_height_cover = 0.0
+    for img_info in page_images:
+        xref = int(img_info[0])
+        rects = page.get_image_rects(xref)
+        area = 0.0
+        width_cover = 0.0
+        height_cover = 0.0
+        for rect in rects:
+            width = max(0.0, min(float(rect.x1), page_w) - max(float(rect.x0), 0.0))
+            height = max(0.0, min(float(rect.y1), page_h) - max(float(rect.y0), 0.0))
+            area += width * height
+            width_cover = max(width_cover, width / page_w if page_w > 0 else 0.0)
+            height_cover = max(height_cover, height / page_h if page_h > 0 else 0.0)
+        if area > best_area:
+            best_area = area
+            best_xref = xref
+            best_width_cover = width_cover
+            best_height_cover = height_cover
+    if best_xref is None:
+        return None
+    page_area = page_w * page_h
+    if (
+        best_area >= 0.45 * page_area
+        or (best_width_cover >= 0.9 and best_height_cover >= 0.25)
+        or (best_height_cover >= 0.9 and best_width_cover >= 0.25)
+    ):
+        return best_xref
+    return None
+
+
 def _extract_image_stream(
     doc: pymupdf.Document,
     xref: int,
@@ -129,6 +169,11 @@ def convert(request: dict, output_path: Path) -> dict:
         raise InvalidRequest("Invalid conversion mode. Choose editable or images.")
 
     input_path = Path(str(request["input_path"]))
+    ocr_applied = bool(request.get("ocr_applied", False))
+    raw_ocr_pages = request.get("ocr_pages")
+    ocr_pages: set[int] | None = (
+        {int(i) for i in raw_ocr_pages} if isinstance(raw_ocr_pages, list) else None
+    )
     raw_max_source = request.get("max_source_pages")
     max_source_pages = settings.max_source_pages if raw_max_source is None else int(raw_max_source)
     raw_max_render = request.get("max_render_pages")
@@ -161,7 +206,7 @@ def convert(request: dict, output_path: Path) -> dict:
         # Pre-check all embedded image XObjects and /SMask dictionaries before any decompression.
         _validate_pdf_embedded_images(doc)
 
-        editable_pages: list[tuple[list, list[dict]]] = []
+        editable_pages: list[tuple[list, list[dict], bool]] = []
         if resolved_mode == "editable":
             # Pages with neither text nor images fall back to full-page rasterization
             # below — count them against the render budget up front so a long scanned
@@ -183,7 +228,7 @@ def convert(request: dict, output_path: Path) -> dict:
                 )
                 if not has_text and not page_images:
                     fallback_pages += 1
-                editable_pages.append((page_images, text_blocks))
+                editable_pages.append((page_images, text_blocks, has_text))
             validate_render_budget(fallback_pages, unit="slides", limit=max_render_pages)
 
         prs = Presentation()
@@ -206,7 +251,7 @@ def convert(request: dict, output_path: Path) -> dict:
                 _add_page_as_image(page, slide, prs.slide_width, prs.slide_height)
                 continue
 
-            page_images, text_blocks = editable_pages[page_idx]
+            page_images, text_blocks, has_text = editable_pages[page_idx]
             page_w = max(1.0, float(page.rect.width))
             page_h = max(1.0, float(page.rect.height))
             scale_x = slide_w_pt / page_w
@@ -214,14 +259,25 @@ def convert(request: dict, output_path: Path) -> dict:
             font_scale = min(scale_x, scale_y)
             placed_anything = False
             skipped_for_image_budget = False
+            skip_scan_images = (
+                ocr_applied and has_text and (ocr_pages is None or page_idx in ocr_pages)
+            )
+            skip_scan_xref = (
+                _dominant_full_page_image_xref(page, page_images, page_w, page_h)
+                if skip_scan_images
+                else None
+            )
 
-            # 1. Place embedded images at their page rects.
+            # 1. Place embedded images at their page rects. On OCR'd scan pages, skip only the
+            # dominant full-page scan image so logos/graphics on the same page are preserved.
             seen_xrefs: set[int] = set()
             images_placed = 0
             for img_info in page_images:
                 if images_placed >= _MAX_IMAGES_PER_SLIDE:
                     break
                 xref = int(img_info[0])
+                if skip_scan_xref is not None and xref == skip_scan_xref:
+                    continue
                 smask_hint = int(img_info[1] or 0) if len(img_info) > 1 else 0
                 if xref in seen_xrefs:
                     continue

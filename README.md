@@ -47,7 +47,7 @@ downloads the result as a blob.
 - **Compare PDF** — page-aligned word diff (text mode) or a 150 DPI pixel diff (visual mode) between two versions, with changed regions highlighted and a per-pair change count.
 - **Markdown to PDF** — GFM Markdown with task lists, tables and three CSS presets, rendered by WeasyPrint.
 - **HTML to PDF** — sanitized HTML/CSS with print page geometry; remote images are blocked unless explicitly enabled and are still SSRF-filtered.
-- **PDF to Word** — via `pdf2docx`; scanned PDFs are deskewed/shadow-cleaned automatically before OCR (an existing OCR layer is reused).
+- **PDF to Word / PDF to PowerPoint** � via `pdf2docx` (Word); both support page-range selection and inline OCR (`auto`/`always`/`off`). Scanned PDFs are deskewed/shadow-cleaned automatically before OCR in Auto mode, and editable PowerPoint keeps embedded graphics while OCR-adds text.
 - **Word to PDF**, **PPT to PDF** — via LibreOffice.
 - **Protect / Unlock** — password encrypt/decrypt, in memory.
 - **Rotate** — any angle, `-360…360` excluding `0`; multiples of 90 use the fast `/Rotate` path.

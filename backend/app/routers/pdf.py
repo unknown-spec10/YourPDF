@@ -1083,6 +1083,7 @@ def _doc_ocr_headers(
 @router.post("/pdf-to-docx")
 def pdf_to_docx(
     file: UploadFile = File(...),
+    pages: str = Form("all"),
     preprocess: str | None = Form(None),
     language: str = Form("eng"),
     ocr_mode: str | None = Form(None),
@@ -1096,6 +1097,7 @@ def pdf_to_docx(
     result = pdf_to_docx_task(
         relative_path,
         original_filename=file.filename,
+        pages=pages,
         preprocess=preprocess_scans,
         language=resolved_language,
         ocr_mode=resolved_ocr_mode,
@@ -1146,7 +1148,11 @@ def pdf_to_xlsx(
 @router.post("/pdf-to-pptx")
 def pdf_to_pptx(
     file: UploadFile = File(...),
+    pages: str = Form("all"),
     mode: str = Form("editable"),
+    preprocess: str | None = Form(None),
+    language: str = Form("eng"),
+    ocr_mode: str | None = Form(None),
 ):
     validate_pdf_upload(file)
     resolved_mode = mode.strip().lower()
@@ -1155,16 +1161,34 @@ def pdf_to_pptx(
         {"editable", "images"},
         "Invalid conversion mode. Choose editable or images.",
     )
+    parsed_preprocess, parsed_ocr_mode, parsed_language = _parse_doc_ocr_params(
+        preprocess, ocr_mode, language
+    )
+    if resolved_mode == "editable":
+        preprocess_scans, resolved_ocr_mode, resolved_language = (
+            parsed_preprocess,
+            parsed_ocr_mode,
+            parsed_language,
+        )
+    else:
+        preprocess_scans, resolved_ocr_mode, resolved_language = False, "off", "eng"
 
     relative_path = save_upload_file(file, ".pdf")
-    artifact = pdf_to_pptx_task(
+    result = pdf_to_pptx_task(
         relative_path,
         original_filename=file.filename,
+        pages=pages,
         mode=resolved_mode,
+        preprocess=preprocess_scans,
+        language=resolved_language,
+        ocr_mode=resolved_ocr_mode,
     )
-    metadata = getattr(artifact, "metadata", None)
-    notice_code = metadata.get("notice_code") if isinstance(metadata, dict) else None
-    return file_response(artifact, headers=notices.headers(notice_code))
+    headers = _doc_ocr_headers(
+        result,
+        notice=result.notice_message if result.notice_code == notices.OCR_APPLIED else None,
+        notice_code=result.notice_code,
+    )
+    return file_response(result.output, result.download_name, headers=headers)
 
 
 @router.post("/docx-to-pdf")

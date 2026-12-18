@@ -6,6 +6,6 @@ process never loads PyMuPDF or python-pptx.
 
 from __future__ import annotations
 
-from app.tasks.pdf.presentation.task import pdf_to_pptx_task
+from app.tasks.pdf.presentation.task import PdfToPptxResult, pdf_to_pptx_task
 
-__all__ = ["pdf_to_pptx_task"]
+__all__ = ["PdfToPptxResult", "pdf_to_pptx_task"]

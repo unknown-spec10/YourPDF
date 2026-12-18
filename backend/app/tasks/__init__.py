@@ -13,7 +13,6 @@ from importlib import import_module
 # every PDF task — including pdf2docx and OpenCV (~1 s and ~100 MB per worker start).
 _LAZY = {
     "add_page_numbers_task": "app.tasks.pdf",
-    "batch_bates_task": "app.tasks.pdf",
     "apply_metadata_task": "app.tasks.pdf",
     "apply_pdf_edits_task": "app.tasks.pdf",
     "apply_redaction_task": "app.tasks.pdf",
@@ -56,6 +55,7 @@ _LAZY = {
     "preview_image_task": "app.tasks.image_tasks",
     "repair_pdf_task": "app.tasks.pdf",
     "resize_image_task": "app.tasks.image_tasks",
+    "resize_pdf_task": "app.tasks.pdf",
     "resolve_background_color": "app.tasks.image_tasks",
     "resolve_image_watermark_color": "app.tasks.image_tasks",
     "resolve_watermark_color": "app.tasks.pdf",
@@ -69,6 +69,7 @@ _LAZY = {
     "validate_rotate_options": "app.tasks.image_tasks",
     "validate_nup_options": "app.tasks.pdf",
     "validate_page_number_options": "app.tasks.pdf",
+    "validate_resize_options": "app.tasks.pdf",
     "validate_sign_placements": "app.tasks.pdf.annotate",
     "validate_watermark_font": "app.tasks.pdf",
     "watermark_image_task": "app.tasks.image_tasks",
@@ -79,7 +80,6 @@ _LAZY = {
 
 __all__ = [
     "add_page_numbers_task",
-    "batch_bates_task",
     "apply_metadata_task",
     "apply_pdf_edits_task",
     "apply_redaction_task",
@@ -122,6 +122,7 @@ __all__ = [
     "preview_image_task",
     "repair_pdf_task",
     "resize_image_task",
+    "resize_pdf_task",
     "resolve_background_color",
     "resolve_image_watermark_color",
     "resolve_watermark_color",
@@ -135,6 +136,7 @@ __all__ = [
     "validate_page_number_options",
     "validate_rotate_options",
     "validate_nup_options",
+    "validate_resize_options",
     "validate_sign_placements",
     "validate_watermark_font",
     "watermark_image_task",

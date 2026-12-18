@@ -472,6 +472,13 @@ def build_cases(pdf: bytes) -> list[Case]:
         ),
         Case("pdf/rotate", "/api/v1/rotate", pdf_file, {"rotation": "90"}, expect_type=PDF),
         Case(
+            "pdf/resize-pdf",
+            "/api/v1/resize-pdf",
+            pdf_file,
+            {"paper_size": "a4", "scale_mode": "fit", "margin": "0"},
+            expect_type=PDF,
+        ),
+        Case(
             "pdf/organize", "/api/v1/organize", pdf_file, {"page_order": "3,1,2"}, expect_type=PDF
         ),
         Case(
@@ -510,6 +517,20 @@ def build_cases(pdf: bytes) -> list[Case]:
             "/api/v1/add-page-numbers",
             pdf_file,
             {"position": "bottom-center"},
+            expect_type=PDF,
+        ),
+        Case(
+            "pdf/add-page-numbers (header/footer Bates)",
+            "/api/v1/add-page-numbers",
+            pdf_file,
+            {
+                "slots": json.dumps(
+                    {"top-left": "{filename}", "bottom-right": "{bates} · Page {n} of {total}"}
+                ),
+                "bates_prefix": "EXH-",
+                "bates_digits": "6",
+                "date_format": "YYYY-MM-DD",
+            },
             expect_type=PDF,
         ),
         Case(

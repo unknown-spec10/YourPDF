@@ -10,7 +10,6 @@ from app import notices, rate_limit
 from app.errors import DomainError, InvalidRequest
 from app.http_io import file_response
 from app.limits import (
-    MAX_BATCH_FILES,
     TARGET_KB_MAX,
     TARGET_KB_MIN,
     WEB_CONTENT_MAX_LINE_CHARS,
@@ -32,7 +31,6 @@ from app.tasks import (
     apply_metadata_task,
     apply_pdf_edits_task,
     apply_redaction_task,
-    batch_bates_task,
     compare_text_task,
     compare_visual_task,
     compress_pdf_task,
@@ -58,6 +56,7 @@ from app.tasks import (
     pdf_to_xlsx_task,
     preprocess_ocr_task,
     repair_pdf_task,
+    resize_pdf_task,
     resolve_watermark_color,
     rotate_pdf_task,
     sign_pdf_task,
@@ -65,6 +64,7 @@ from app.tasks import (
     validate_crop_bounds,
     validate_nup_options,
     validate_page_number_options,
+    validate_resize_options,
     validate_sign_placements,
     validate_watermark_font,
     watermark_pdf_task,
@@ -176,6 +176,46 @@ def nup_pdf(
         spacing=opts.spacing,
         border=opts.border,
         border_color=opts.border_color,
+        pages=opts.pages,
+        original_filename=file.filename,
+    )
+    return file_response(artifact, headers=_artifact_sig_headers(artifact))
+
+
+@router.post("/resize-pdf")
+def resize_pdf(
+    file: UploadFile = File(...),
+    paper_size: str = Form("a4"),
+    width: float | None = Form(None),
+    height: float | None = Form(None),
+    unit: str = Form("mm"),
+    orientation: str = Form("auto"),
+    scale_mode: str = Form("fit"),
+    margin: float = Form(0.0),
+    pages: str = Form("all"),
+):
+    validate_pdf_upload(file)
+    opts = validate_resize_options(
+        paper_size=paper_size,
+        width=width,
+        height=height,
+        unit=unit,
+        orientation=orientation,
+        scale_mode=scale_mode,
+        margin=margin,
+        pages=pages,
+    )
+
+    relative_path = save_upload_file(file, ".pdf")
+    artifact = resize_pdf_task(
+        relative_path,
+        paper_size=opts.paper_size,
+        width=opts.width,
+        height=opts.height,
+        unit=opts.unit,
+        orientation=opts.orientation,
+        scale_mode=opts.scale_mode,
+        margin=opts.margin,
         pages=opts.pages,
         original_filename=file.filename,
     )
@@ -847,12 +887,35 @@ def pdf_to_images(
     return file_response(artifact)
 
 
+def _parse_image_rotations(rotations: str | None, expected_count: int) -> list[int]:
+    if rotations is None:
+        return [0] * expected_count
+    try:
+        parsed = json.loads(rotations)
+    except json.JSONDecodeError as exc:
+        raise InvalidRequest(
+            "Invalid rotations. Provide a JSON array of clockwise degrees (0, 90, 180, or 270)."
+        ) from exc
+    if not isinstance(parsed, list):
+        raise InvalidRequest(
+            "Invalid rotations. Provide a JSON array of clockwise degrees (0, 90, 180, or 270)."
+        )
+    if len(parsed) != expected_count:
+        raise InvalidRequest(
+            f"Rotations length ({len(parsed)}) must match the number of uploaded files ({expected_count})."
+        )
+    from app.tasks.pdf.rasterise import validate_image_rotation
+
+    return [validate_image_rotation(angle) for angle in parsed]
+
+
 @router.post("/images-to-pdf")
 def images_to_pdf(
     files: list[UploadFile] = File(...),
     page_size: str = Form("fit"),
     orientation: str = Form("auto"),
     margin: str = Form("none"),
+    rotations: str | None = Form(None),
 ):
     page_size_norm = page_size.strip().lower()
     validate_choice(
@@ -872,6 +935,7 @@ def images_to_pdf(
         {"none", "small", "large"},
         "Invalid margin. Choose none, small, or large.",
     )
+    parsed_rotations = _parse_image_rotations(rotations, len(files))
 
     for file in files:
         validate_file_size(file)
@@ -910,6 +974,7 @@ def images_to_pdf(
         page_size=page_size_norm,
         orientation=orientation_norm,
         margin=margin_norm,
+        rotations=parsed_rotations,
     )
     return file_response(artifact)
 
@@ -1018,6 +1083,7 @@ def _doc_ocr_headers(
 @router.post("/pdf-to-docx")
 def pdf_to_docx(
     file: UploadFile = File(...),
+    pages: str = Form("all"),
     preprocess: str | None = Form(None),
     language: str = Form("eng"),
     ocr_mode: str | None = Form(None),
@@ -1031,6 +1097,7 @@ def pdf_to_docx(
     result = pdf_to_docx_task(
         relative_path,
         original_filename=file.filename,
+        pages=pages,
         preprocess=preprocess_scans,
         language=resolved_language,
         ocr_mode=resolved_ocr_mode,
@@ -1081,7 +1148,11 @@ def pdf_to_xlsx(
 @router.post("/pdf-to-pptx")
 def pdf_to_pptx(
     file: UploadFile = File(...),
+    pages: str = Form("all"),
     mode: str = Form("editable"),
+    preprocess: str | None = Form(None),
+    language: str = Form("eng"),
+    ocr_mode: str | None = Form(None),
 ):
     validate_pdf_upload(file)
     resolved_mode = mode.strip().lower()
@@ -1090,16 +1161,34 @@ def pdf_to_pptx(
         {"editable", "images"},
         "Invalid conversion mode. Choose editable or images.",
     )
+    parsed_preprocess, parsed_ocr_mode, parsed_language = _parse_doc_ocr_params(
+        preprocess, ocr_mode, language
+    )
+    if resolved_mode == "editable":
+        preprocess_scans, resolved_ocr_mode, resolved_language = (
+            parsed_preprocess,
+            parsed_ocr_mode,
+            parsed_language,
+        )
+    else:
+        preprocess_scans, resolved_ocr_mode, resolved_language = False, "off", "eng"
 
     relative_path = save_upload_file(file, ".pdf")
-    artifact = pdf_to_pptx_task(
+    result = pdf_to_pptx_task(
         relative_path,
         original_filename=file.filename,
+        pages=pages,
         mode=resolved_mode,
+        preprocess=preprocess_scans,
+        language=resolved_language,
+        ocr_mode=resolved_ocr_mode,
     )
-    metadata = getattr(artifact, "metadata", None)
-    notice_code = metadata.get("notice_code") if isinstance(metadata, dict) else None
-    return file_response(artifact, headers=notices.headers(notice_code))
+    headers = _doc_ocr_headers(
+        result,
+        notice=result.notice_message if result.notice_code == notices.OCR_APPLIED else None,
+        notice_code=result.notice_code,
+    )
+    return file_response(result.output, result.download_name, headers=headers)
 
 
 @router.post("/docx-to-pdf")
@@ -1412,6 +1501,7 @@ def add_page_numbers(
     bates_digits: int = Form(6),
     date_format: str = Form("%Y-%m-%d"),
     file_n: int = Form(1),
+    total_number: int | None = Form(None),
     font_name: str = Form("Helvetica"),
     font_size: int = Form(10),
     color: str = Form("gray"),
@@ -1435,6 +1525,7 @@ def add_page_numbers(
         bates_digits=bates_digits,
         date_format=date_format,
         file_start_number=file_n,
+        total_number=total_number,
     )
 
     relative_path = save_upload_file(file, ".pdf")
@@ -1458,81 +1549,7 @@ def add_page_numbers(
         bates_digits=bates_digits,
         date_format=date_format,
         file_n=file_n,
-    )
-    return file_response(artifact, headers=_artifact_sig_headers(artifact))
-
-
-@router.post("/add-page-numbers/batch-bates")
-def add_page_numbers_batch_bates(
-    files: list[UploadFile] = File(...),
-    position: str = Form("bottom-center"),
-    pages: str = Form("all"),
-    skip_first: int = Form(0),
-    start_number: int = Form(1),
-    file_start_number: int = Form(1),
-    format_template: str = Form("Page {n} of {total}"),
-    slots: str | None = Form(None),
-    bates_prefix: str = Form(""),
-    bates_suffix: str = Form(""),
-    bates_digits: int = Form(6),
-    date_format: str = Form("%Y-%m-%d"),
-    font_name: str = Form("Helvetica"),
-    font_size: int = Form(10),
-    color: str = Form("gray"),
-    margin: float = Form(36.0),
-    page_mode: str = Form("single"),
-):
-    if not files:
-        raise InvalidRequest("At least 1 PDF file is required.")
-    if len(files) > MAX_BATCH_FILES:
-        raise InvalidRequest(f"At most {MAX_BATCH_FILES} PDF files can be stamped per batch.")
-
-    color_key, template = validate_page_number_options(
-        position=position,
-        skip_first=skip_first,
-        start_number=start_number,
-        format_template=format_template,
-        font_name=font_name,
-        font_size=font_size,
-        color=color,
-        margin=margin,
-        page_mode=page_mode,
-        slots=slots,
-        bates_prefix=bates_prefix,
-        bates_suffix=bates_suffix,
-        bates_digits=bates_digits,
-        date_format=date_format,
-        file_start_number=file_start_number,
-    )
-
-    for file in files:
-        validate_file_size(file)
-    validate_total_size(files)
-    for file in files:
-        validate_pdf_upload(file, detail=f"File {file.filename} is not a valid PDF document.")
-
-    saved_paths = save_multi_upload(files, ".pdf")
-    source_filenames = [file.filename for file in files]
-
-    artifact = batch_bates_task(
-        saved_paths,
-        original_filenames=source_filenames,
-        position=position,
-        pages=pages,
-        skip_first=skip_first,
-        start_number=start_number,
-        file_start_number=file_start_number,
-        format_template=template,
-        slots=slots,
-        bates_prefix=bates_prefix,
-        bates_suffix=bates_suffix,
-        bates_digits=bates_digits,
-        date_format=date_format,
-        font_name=font_name,
-        font_size=font_size,
-        color=color_key,
-        margin=margin,
-        page_mode=page_mode,
+        total_number=total_number,
     )
     return file_response(artifact, headers=_artifact_sig_headers(artifact))
 
@@ -1667,7 +1684,10 @@ def sign_pdf(
 
 @router.get("/ocr/languages")
 def get_ocr_languages():
-    return list_ocr_languages_payload()
+    return JSONResponse(
+        content=list_ocr_languages_payload(),
+        headers={"Cache-Control": "private, max-age=3600"},
+    )
 
 
 @router.post("/ocr")

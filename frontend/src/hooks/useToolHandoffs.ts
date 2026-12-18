@@ -12,8 +12,8 @@ import {
   buildRepairHandoffHref,
   buildUnlockHandoffHref,
   resolveReturnTool,
-  type Tool,
-} from '@/lib/tools'
+  type ToolRouteSummary,
+} from '@/lib/toolRoutes'
 
 export type RecoveryCode = 'ENCRYPTED_PDF' | 'CORRUPT_PDF'
 
@@ -375,7 +375,7 @@ export interface UseReturnToolHandoffOptions {
 }
 
 export interface UseReturnToolHandoffResult {
-  returnTool: Tool | null
+  returnTool: ToolRouteSummary | null
   isReturning: boolean
   returnError: string | null
   clearReturnError: () => void
@@ -395,7 +395,7 @@ export function useReturnToolHandoff({
   enabled = true,
 }: UseReturnToolHandoffOptions): UseReturnToolHandoffResult {
   const router = useRouter()
-  const [returnTool, setReturnTool] = useState<Tool | null>(null)
+  const [returnTool, setReturnTool] = useState<ToolRouteSummary | null>(null)
   const [isReturning, setIsReturning] = useState(false)
   const [returnError, setReturnError] = useState<string | null>(null)
 

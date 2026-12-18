@@ -7,6 +7,15 @@
 
 import { TARGET_KB_MAX, TARGET_KB_MIN } from '@/lib/limits'
 import {
+  INVALID_PDF_NAME_RE,
+  MAX_CUSTOM_METADATA_ENTRIES,
+  MAX_CUSTOM_METADATA_KEY_LENGTH,
+  MAX_CUSTOM_METADATA_VALUE_LENGTH,
+  METADATA_MODE_OPTIONS,
+  METADATA_RESERVED_INFO_KEYS,
+  METADATA_STANDARD_FIELDS,
+} from '@/lib/metadata'
+import {
   NUP_BORDER_COLOR_OPTIONS,
   NUP_MAX_MARGIN_PT,
   NUP_MAX_SPACING_PT,
@@ -14,8 +23,60 @@ import {
   NUP_ORIENTATION_OPTIONS,
   NUP_PAGES_PER_SHEET_OPTIONS,
   NUP_PAPER_SIZE_OPTIONS,
+  resolveNupSheetGeometry,
+  type NupOrientation,
+  type NupPagesPerSheet,
+  type NupPaperSize,
 } from '@/lib/nupLayout'
+import {
+  PAGE_NUMBER_BATES_AFFIX_MAX_LENGTH,
+  PAGE_NUMBER_BATES_DIGITS_MAX,
+  PAGE_NUMBER_BATES_DIGITS_MIN,
+  PAGE_NUMBER_COLOR_OPTIONS,
+  PAGE_NUMBER_DATE_FORMAT_OPTIONS,
+  PAGE_NUMBER_FONT_OPTIONS,
+  PAGE_NUMBER_FONT_SIZE_MAX,
+  PAGE_NUMBER_FONT_SIZE_MIN,
+  PAGE_NUMBER_FORMAT_MAX_LENGTH,
+  PAGE_NUMBER_MARGIN_MAX,
+  PAGE_NUMBER_MARGIN_MIN,
+  PAGE_NUMBER_MODE_OPTIONS,
+  PAGE_NUMBER_POSITION_OPTIONS,
+  PAGE_NUMBER_SKIP_FIRST_MAX,
+  PAGE_NUMBER_SLOT_TEMPLATE_MAX_LENGTH,
+  PAGE_NUMBER_START_MAX,
+  PAGE_NUMBER_START_MIN,
+} from '@/lib/pageNumbers'
 import { parsePageSpec } from '@/lib/pageRanges'
+import {
+  isValidProtectPermissionsFlag,
+  protectPermissionsFlagRestricts,
+} from '@/lib/protect'
+import {
+  RESIZE_MAX_CUSTOM_PT,
+  RESIZE_MAX_MARGIN_PT,
+  RESIZE_MIN_CUSTOM_PT,
+  RESIZE_ORIENTATION_OPTIONS,
+  RESIZE_PAPER_DIMENSIONS_PT,
+  RESIZE_PAPER_PRESETS,
+  RESIZE_SCALE_MODE_OPTIONS,
+  RESIZE_UNIT_OPTIONS,
+  toPoints,
+  type ResizePresetPaperSize,
+  type ResizeUnit,
+} from '@/lib/resizeLayout'
+import {
+  PDF_WATERMARK_COLOR_OPTIONS,
+  POSITION_OPTIONS,
+  WATERMARK_FONT_OPTIONS,
+  WATERMARK_FONT_SIZE_MAX,
+  WATERMARK_FONT_SIZE_MIN,
+  WATERMARK_IMAGE_SCALE_MAX,
+  WATERMARK_IMAGE_SCALE_MIN,
+  WATERMARK_LAYER_OPTIONS,
+  WATERMARK_ROTATION_MAX,
+  WATERMARK_ROTATION_MIN,
+} from '@/lib/watermark'
 import { normalizeHexColor } from '@/lib/watermarkTypography'
 
 export type WorkflowTool =
@@ -26,6 +87,7 @@ export type WorkflowTool =
   | 'rotate'
   | 'crop'
   | 'nup'
+  | 'resize'
   | 'watermark'
   | 'page_numbers'
   | 'ocr'
@@ -65,6 +127,7 @@ export const TOOL_LABELS: Record<WorkflowTool, string> = {
   rotate: 'Rotate',
   crop: 'Crop',
   nup: 'Multiple Pages per Sheet',
+  resize: 'Resize Pages',
   watermark: 'Watermark',
   page_numbers: 'Page Numbers',
   ocr: 'OCR',
@@ -80,176 +143,27 @@ export const REPAIR_MODE_OPTIONS = [
   { value: 'deep', label: 'Deep rebuild' },
 ] as const
 
-export const METADATA_MODE_OPTIONS = [
-  { value: 'edit', label: 'Edit fields' },
-  { value: 'scrub', label: 'Scrub all' },
-] as const
-
-export const METADATA_STANDARD_FIELDS = [
-  { key: 'title', label: 'Title' },
-  { key: 'author', label: 'Author' },
-  { key: 'subject', label: 'Subject' },
-  { key: 'keywords', label: 'Keywords' },
-  { key: 'creator', label: 'Creator' },
-  { key: 'producer', label: 'Producer' },
-  { key: 'creation_date', label: 'Creation date' },
-  { key: 'mod_date', label: 'Modified date' },
-] as const
-
-export const WATERMARK_FONT_OPTIONS = [
-  { value: 'Helvetica', label: 'Helvetica' },
-  { value: 'Helvetica-Bold', label: 'Helvetica Bold' },
-  { value: 'Helvetica-Oblique', label: 'Helvetica Italic' },
-  { value: 'Helvetica-BoldOblique', label: 'Helvetica Bold Italic' },
-  { value: 'Times-Roman', label: 'Times Roman' },
-  { value: 'Times-Bold', label: 'Times Bold' },
-  { value: 'Times-Italic', label: 'Times Italic' },
-  { value: 'Times-BoldItalic', label: 'Times Bold Italic' },
-  { value: 'Courier', label: 'Courier' },
-  { value: 'Courier-Bold', label: 'Courier Bold' },
-  { value: 'Courier-Oblique', label: 'Courier Italic' },
-  { value: 'Courier-BoldOblique', label: 'Courier Bold Italic' },
-] as const
-
-export const WATERMARK_COLOR_PRESET_HEX: Record<string, string> = {
-  gray: '#808080',
-  red: '#DC2626',
-  green: '#16A34A',
-  blue: '#2563EB',
-  black: '#111111',
-}
-
-export const WATERMARK_IMAGE_SCALE_MIN = 0.05
-export const WATERMARK_IMAGE_SCALE_MAX = 1.0
-export const WATERMARK_IMAGE_MAX_BYTES = 5 * 1024 * 1024
-export const WATERMARK_IMAGE_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp'] as const
-
-export const WATERMARK_COLOR_OPTIONS = [
-  { value: 'gray', label: 'Gray' },
-  { value: 'red', label: 'Red' },
-  { value: 'green', label: 'Green' },
-  { value: 'blue', label: 'Blue' },
-  { value: 'black', label: 'Black' },
-] as const
-
-export const WATERMARK_POSITION_OPTIONS = [
-  { value: 'top-left', label: 'Top Left' },
-  { value: 'top-center', label: 'Top Center' },
-  { value: 'top-right', label: 'Top Right' },
-  { value: 'middle-left', label: 'Middle Left' },
-  { value: 'center', label: 'Center' },
-  { value: 'middle-right', label: 'Middle Right' },
-  { value: 'bottom-left', label: 'Bottom Left' },
-  { value: 'bottom-center', label: 'Bottom Center' },
-  { value: 'bottom-right', label: 'Bottom Right' },
-] as const
-
-export const WATERMARK_LAYER_OPTIONS = [
-  { value: 'over', label: 'Over content' },
-  { value: 'below', label: 'Behind content' },
-] as const
-
-export const WATERMARK_ROTATION_MIN = 0
-export const WATERMARK_ROTATION_MAX = 359
-export const WATERMARK_FONT_SIZE_MIN = 12
-export const WATERMARK_FONT_SIZE_MAX = 200
-
-export const PAGE_NUMBER_POSITION_OPTIONS = [
-  { value: 'bottom-left', label: 'Footer left' },
-  { value: 'bottom-center', label: 'Footer center' },
-  { value: 'bottom-right', label: 'Footer right' },
-  { value: 'top-left', label: 'Header left' },
-  { value: 'top-center', label: 'Header center' },
-  { value: 'top-right', label: 'Header right' },
-] as const
-
-export const PAGE_NUMBER_MODE_OPTIONS = [
-  { value: 'single', label: 'Single page' },
-  { value: 'facing', label: 'Facing pages' },
-] as const
-
-export const PAGE_NUMBER_FORMAT_PRESETS = [
-  { value: 'Page {n} of {total}', label: 'Page {n} of {total}' },
-  { value: '{n} / {total}', label: '{n} / {total}' },
-  { value: '{n}', label: '{n}' },
-  { value: 'Page {n}', label: 'Page {n}' },
-] as const
-
-export const PAGE_NUMBER_FONT_OPTIONS = [
-  { value: 'Helvetica', label: 'Helvetica' },
-  { value: 'Helvetica-Bold', label: 'Helvetica Bold' },
-  { value: 'Times-Roman', label: 'Times Roman' },
-  { value: 'Times-Bold', label: 'Times Bold' },
-  { value: 'Courier', label: 'Courier' },
-  { value: 'Courier-Bold', label: 'Courier Bold' },
-] as const
-
-export const PAGE_NUMBER_COLOR_OPTIONS = [
-  { value: 'gray', label: 'Gray' },
-  { value: 'black', label: 'Black' },
-  { value: 'dark-blue', label: 'Dark Blue' },
-  { value: 'blue', label: 'Blue' },
-  { value: 'red', label: 'Red' },
-] as const
-
-export const PAGE_NUMBER_FONT_SIZE_MIN = 6
-export const PAGE_NUMBER_FONT_SIZE_MAX = 72
-export const PAGE_NUMBER_MARGIN_MIN = 6
-export const PAGE_NUMBER_MARGIN_MAX = 144
-export const PAGE_NUMBER_START_MIN = 1
-export const PAGE_NUMBER_START_MAX = 1_000_000
-const PAGE_NUMBER_SKIP_FIRST_MAX = 1_000_000
-export const PAGE_NUMBER_FORMAT_MAX_LENGTH = 80
-
-export const PROTECT_PERMISSION_OPTIONS = [
-  { key: 'print', label: 'Allow printing', bits: 4 },
-  { key: 'highResPrint', label: 'High-res printing', bits: 2048 },
-  { key: 'copy', label: 'Copy text & images', bits: 16 | 512 },
-  { key: 'modify', label: 'Edit document', bits: 8 },
-  { key: 'comments', label: 'Add comments', bits: 32 },
-  { key: 'fillForms', label: 'Fill forms', bits: 256 },
-  { key: 'assemble', label: 'Assemble pages', bits: 1024 },
-] as const
-
-export const ALL_PROTECT_PERMISSIONS_FLAG = PROTECT_PERMISSION_OPTIONS.reduce(
-  (mask, option) => mask | option.bits,
-  0,
-)
-
-function isValidPermissionsFlag(flag: number): boolean {
-  if (!Number.isInteger(flag) || flag < 0) return false
-  return (flag & ~ALL_PROTECT_PERMISSIONS_FLAG) === 0 || flag === 0xffffffff
-}
-
-function permissionsFlagRestricts(flag: number): boolean {
-  return (flag & ALL_PROTECT_PERMISSIONS_FLAG) !== ALL_PROTECT_PERMISSIONS_FLAG
-}
-
-const WATERMARK_COLORS = new Set<string>(WATERMARK_COLOR_OPTIONS.map((o) => o.value))
+const WATERMARK_COLORS = new Set<string>(PDF_WATERMARK_COLOR_OPTIONS.map((o) => o.value))
 const WATERMARK_FONTS = new Set<string>(WATERMARK_FONT_OPTIONS.map((o) => o.value))
-const WATERMARK_POSITIONS = new Set<string>(WATERMARK_POSITION_OPTIONS.map((o) => o.value))
+const WATERMARK_POSITIONS = new Set<string>(POSITION_OPTIONS.map((o) => o.value))
 const WATERMARK_LAYERS = new Set<string>(WATERMARK_LAYER_OPTIONS.map((o) => o.value))
 const REPAIR_MODES = new Set<string>(REPAIR_MODE_OPTIONS.map((o) => o.value))
 const METADATA_MODES = new Set<string>(METADATA_MODE_OPTIONS.map((o) => o.value))
 const METADATA_STANDARD_FIELD_SET = new Set<string>(METADATA_STANDARD_FIELDS.map((f) => f.key))
-const METADATA_RESERVED_INFO_KEYS = new Set([
-  'title',
-  'author',
-  'subject',
-  'keywords',
-  'creator',
-  'producer',
-  'creationdate',
-  'moddate',
-  'trapped',
-])
-const INVALID_PDF_NAME_RE = /[\x00-\x20\x7f-\xff()<>[\]{}/%#]/
 const ASCII_DIGITS_RE = /^[0-9]+$/
 const ROTATE_SCALAR_ANGLES = new Set([90, 180, 270])
 const PAGE_NUMBER_POSITIONS = new Set<string>(PAGE_NUMBER_POSITION_OPTIONS.map((o) => o.value))
 const PAGE_NUMBER_MODES = new Set<string>(PAGE_NUMBER_MODE_OPTIONS.map((o) => o.value))
 const PAGE_NUMBER_FONTS = new Set<string>(PAGE_NUMBER_FONT_OPTIONS.map((o) => o.value))
 const PAGE_NUMBER_COLORS = new Set<string>(PAGE_NUMBER_COLOR_OPTIONS.map((o) => o.value))
+const PAGE_NUMBER_DATE_FORMATS = new Set<string>([
+  ...PAGE_NUMBER_DATE_FORMAT_OPTIONS.map((o) => o.value),
+  '%Y-%m-%d',
+  '%m/%d/%Y',
+  '%d/%m/%Y',
+  '%b %d, %Y',
+  '%B %d, %Y',
+])
 const OCR_MODES = new Set(['skip', 'force', 'redo'])
 const OCR_CLEANUP_MODES = new Set(['ocr_clean', 'bw_print', 'color_clean'])
 const OCR_ENHANCE_DPI_MIN = 150
@@ -259,6 +173,10 @@ const NUP_PAPERS = new Set<string>(NUP_PAPER_SIZE_OPTIONS.map((o) => o.value))
 const NUP_ORIENTATIONS = new Set<string>(NUP_ORIENTATION_OPTIONS.map((o) => o.value))
 const NUP_ORDERS = new Set<string>(NUP_ORDER_OPTIONS.map((o) => o.value))
 const NUP_BORDER_COLORS = new Set<string>(NUP_BORDER_COLOR_OPTIONS.map((o) => o.value))
+const RESIZE_PAPERS = new Set<string>(RESIZE_PAPER_PRESETS.map((o) => o.value))
+const RESIZE_UNITS = new Set<string>(RESIZE_UNIT_OPTIONS.map((o) => o.value))
+const RESIZE_ORIENTATIONS = new Set<string>(RESIZE_ORIENTATION_OPTIONS.map((o) => o.value))
+const RESIZE_SCALE_MODES = new Set<string>(RESIZE_SCALE_MODE_OPTIONS.map((o) => o.value))
 
 const TOOLS = new Set<WorkflowTool>(Object.keys(TOOL_LABELS) as WorkflowTool[])
 
@@ -293,6 +211,15 @@ function defaultOptions(tool: WorkflowTool): WorkflowStep['options'] {
         spacing: 12,
         border: false,
         border_color: 'gray',
+        pages: 'all',
+      }
+    case 'resize':
+      return {
+        paper_size: 'a4',
+        unit: 'mm',
+        orientation: 'auto',
+        scale_mode: 'fit',
+        margin: 0,
         pages: 'all',
       }
     case 'watermark':
@@ -547,6 +474,71 @@ function validateStepFields(
         errors.format_template = `Page Numbers format template must be 1 to ${PAGE_NUMBER_FORMAT_MAX_LENGTH} characters.`
       }
     }
+    if (step.options.slots !== undefined && step.options.slots !== null) {
+      const slots = step.options.slots
+      if (typeof slots !== 'object' || Array.isArray(slots)) {
+        errors.slots = 'Page Numbers header/footer zones must be an object mapping positions to templates.'
+      } else {
+        let hasText = false
+        let invalidMessage: string | null = null
+        for (const [key, value] of Object.entries(slots as Record<string, unknown>)) {
+          if (!PAGE_NUMBER_POSITIONS.has(key)) {
+            invalidMessage = `Page Numbers zone "${key}" is invalid.`
+            break
+          }
+          if (value !== null && typeof value !== 'string') {
+            invalidMessage = `Page Numbers zone "${key}" template must be a string.`
+            break
+          }
+          if (typeof value === 'string') {
+            if (value.length > PAGE_NUMBER_SLOT_TEMPLATE_MAX_LENGTH) {
+              invalidMessage = `Page Numbers zone "${key}" template must be ${PAGE_NUMBER_SLOT_TEMPLATE_MAX_LENGTH} characters or fewer.`
+              break
+            }
+            if (value.trim()) hasText = true
+          }
+        }
+        if (invalidMessage) {
+          errors.slots = invalidMessage
+        } else if (!hasText) {
+          errors.slots = 'At least one header or footer zone must contain text.'
+        }
+      }
+    }
+    if (step.options.bates_prefix !== undefined) {
+      if (
+        typeof step.options.bates_prefix !== 'string' ||
+        step.options.bates_prefix.length > PAGE_NUMBER_BATES_AFFIX_MAX_LENGTH
+      ) {
+        errors.bates_prefix = `Page Numbers Bates prefix must be ${PAGE_NUMBER_BATES_AFFIX_MAX_LENGTH} characters or fewer.`
+      }
+    }
+    if (step.options.bates_suffix !== undefined) {
+      if (
+        typeof step.options.bates_suffix !== 'string' ||
+        step.options.bates_suffix.length > PAGE_NUMBER_BATES_AFFIX_MAX_LENGTH
+      ) {
+        errors.bates_suffix = `Page Numbers Bates suffix must be ${PAGE_NUMBER_BATES_AFFIX_MAX_LENGTH} characters or fewer.`
+      }
+    }
+    if (step.options.bates_digits !== undefined) {
+      const raw = String(step.options.bates_digits).trim()
+      const digits = Number(step.options.bates_digits)
+      if (
+        !raw ||
+        !Number.isInteger(digits) ||
+        digits < PAGE_NUMBER_BATES_DIGITS_MIN ||
+        digits > PAGE_NUMBER_BATES_DIGITS_MAX
+      ) {
+        errors.bates_digits = `Page Numbers Bates digits must be a whole number between ${PAGE_NUMBER_BATES_DIGITS_MIN} and ${PAGE_NUMBER_BATES_DIGITS_MAX}.`
+      }
+    }
+    if (step.options.date_format !== undefined) {
+      const dateFormat = String(step.options.date_format).trim()
+      if (!dateFormat || dateFormat.length > 30 || !PAGE_NUMBER_DATE_FORMATS.has(dateFormat)) {
+        errors.date_format = 'Page Numbers date format is invalid.'
+      }
+    }
     if (step.options.font_name !== undefined) {
       const fontName = String(step.options.font_name).trim()
       if (!PAGE_NUMBER_FONTS.has(fontName)) {
@@ -644,7 +636,7 @@ function validateStepFields(
   if (step.tool === 'protect') {
     if (step.options.permissions_flag !== undefined) {
       const flag = Number(step.options.permissions_flag)
-      if (typeof step.options.permissions_flag === 'boolean' || !isValidPermissionsFlag(flag)) {
+      if (typeof step.options.permissions_flag === 'boolean' || !isValidProtectPermissionsFlag(flag)) {
         errors.permissions_flag = 'Protect permissions flag is invalid.'
       }
     }
@@ -656,7 +648,7 @@ function validateStepFields(
       const hasRestrictions =
         step.options.permissions_flag !== undefined &&
         !errors.permissions_flag &&
-        permissionsFlagRestricts(Number(step.options.permissions_flag))
+        protectPermissionsFlagRestricts(Number(step.options.permissions_flag))
 
       if (!hasOpen && !hasOwner) {
         errors.password = 'Protect needs a password.'
@@ -809,8 +801,8 @@ function validateStepFields(
           errors.custom_fields = 'Metadata custom fields must be an object.'
         } else {
           const entries = Object.entries(step.options.custom_fields)
-          if (entries.length > 50) {
-            errors.custom_fields = 'At most 50 custom metadata fields are allowed.'
+          if (entries.length > MAX_CUSTOM_METADATA_ENTRIES) {
+            errors.custom_fields = `At most ${MAX_CUSTOM_METADATA_ENTRIES} custom metadata fields are allowed.`
           } else {
             for (const [rawKey, rawVal] of entries) {
               const k = rawKey.trim()
@@ -818,8 +810,8 @@ function validateStepFields(
                 errors.custom_fields = 'Custom metadata keys cannot be empty.'
                 break
               }
-              if (k.length > 128) {
-                errors.custom_fields = `Custom key "${k}" must be 128 characters or fewer.`
+              if (k.length > MAX_CUSTOM_METADATA_KEY_LENGTH) {
+                errors.custom_fields = `Custom key "${k}" must be ${MAX_CUSTOM_METADATA_KEY_LENGTH} characters or fewer.`
                 break
               }
               if (INVALID_PDF_NAME_RE.test(k)) {
@@ -830,8 +822,8 @@ function validateStepFields(
                 errors.custom_fields = `Custom key "${k}" conflicts with a standard document property.`
                 break
               }
-              if (typeof rawVal !== 'string' || rawVal.length > 1000) {
-                errors.custom_fields = `Custom value for "${k}" must be 1000 characters or fewer.`
+              if (typeof rawVal !== 'string' || rawVal.length > MAX_CUSTOM_METADATA_VALUE_LENGTH) {
+                errors.custom_fields = `Custom value for "${k}" must be ${MAX_CUSTOM_METADATA_VALUE_LENGTH} characters or fewer.`
                 break
               }
             }
@@ -907,6 +899,125 @@ function validateStepFields(
       const color = String(step.options.border_color).trim().toLowerCase()
       if (!NUP_BORDER_COLORS.has(color)) {
         errors.border_color = 'Border color must be Gray, Black, Blue, or Red.'
+      }
+    }
+    if (step.options.pages !== undefined) {
+      const pages = String(step.options.pages).trim()
+      if (!pages || pages.length > 200) {
+        errors.pages = 'Pages must be a valid page range like 1-4, 7, or all.'
+      } else {
+        const parsed = parsePageSpec(pages, null, { allowOpenStart: false })
+        if (!parsed.valid && parsed.error) {
+          errors.pages = parsed.error
+        }
+      }
+    }
+    if (
+      !errors.pages_per_sheet &&
+      !errors.paper_size &&
+      !errors.orientation &&
+      !errors.margin &&
+      !errors.spacing
+    ) {
+      const paperSize = (
+        step.options.paper_size !== undefined
+          ? String(step.options.paper_size).trim().toLowerCase()
+          : 'a4'
+      ) as NupPaperSize
+      if (paperSize !== 'auto') {
+        const pagesPerSheet = (
+          step.options.pages_per_sheet !== undefined ? Number(step.options.pages_per_sheet) : 4
+        ) as NupPagesPerSheet
+        const orientation = (
+          step.options.orientation !== undefined
+            ? String(step.options.orientation).trim().toLowerCase()
+            : 'auto'
+        ) as NupOrientation
+        const margin = step.options.margin !== undefined ? Number(step.options.margin) : 18
+        const spacing = step.options.spacing !== undefined ? Number(step.options.spacing) : 12
+        const geometry = resolveNupSheetGeometry({
+          pagesPerSheet,
+          paperSize,
+          orientation,
+          margin,
+          spacing,
+        })
+        if (!geometry.valid) {
+          errors.margin =
+            'Margins and spacing leave no space for pages on the sheet. Reduce margins or spacing, or choose a larger paper size.'
+        }
+      }
+    }
+  }
+
+  if (step.tool === 'resize') {
+    const paper = String(step.options.paper_size ?? 'a4').trim().toLowerCase()
+    if (!RESIZE_PAPERS.has(paper)) {
+      errors.paper_size = 'Paper size must be A4, Letter, Legal, A3, A5, or Custom.'
+    }
+    const unit = String(step.options.unit ?? 'mm').trim().toLowerCase()
+    if (!RESIZE_UNITS.has(unit)) {
+      errors.unit = 'Unit must be mm, in, or pt.'
+    }
+    if (step.options.orientation !== undefined) {
+      const orient = String(step.options.orientation).trim().toLowerCase()
+      if (!RESIZE_ORIENTATIONS.has(orient)) {
+        errors.orientation = 'Orientation must be Auto, Portrait, or Landscape.'
+      }
+    }
+    if (step.options.scale_mode !== undefined) {
+      const mode = String(step.options.scale_mode).trim().toLowerCase()
+      if (!RESIZE_SCALE_MODES.has(mode)) {
+        errors.scale_mode = 'Scaling mode must be fit, fill, or center.'
+      }
+    }
+    let marginNum = 0
+    if (step.options.margin !== undefined) {
+      const raw = String(step.options.margin).trim()
+      const margin = Number(step.options.margin)
+      if (
+        !raw ||
+        typeof step.options.margin === 'boolean' ||
+        !Number.isFinite(margin) ||
+        margin < 0 ||
+        margin > RESIZE_MAX_MARGIN_PT
+      ) {
+        errors.margin = `Margin must be between 0 and ${RESIZE_MAX_MARGIN_PT} pt.`
+      } else {
+        marginNum = margin
+      }
+    }
+    if (paper === 'custom') {
+      const validUnit = RESIZE_UNITS.has(unit) ? (unit as ResizeUnit) : 'mm'
+      let wPt: number | null = null
+      let hPt: number | null = null
+      const rawW = step.options.width === undefined ? '' : String(step.options.width).trim()
+      const numW = Number(step.options.width)
+      if (!rawW || typeof step.options.width === 'boolean' || !Number.isFinite(numW) || numW <= 0) {
+        errors.width = 'Width must be a positive number.'
+      } else {
+        wPt = toPoints(numW, validUnit)
+        if (wPt < RESIZE_MIN_CUSTOM_PT || wPt > RESIZE_MAX_CUSTOM_PT) {
+          errors.width = 'Width must be between 36 and 14400 pt.'
+        }
+      }
+      const rawH = step.options.height === undefined ? '' : String(step.options.height).trim()
+      const numH = Number(step.options.height)
+      if (!rawH || typeof step.options.height === 'boolean' || !Number.isFinite(numH) || numH <= 0) {
+        errors.height = 'Height must be a positive number.'
+      } else {
+        hPt = toPoints(numH, validUnit)
+        if (hPt < RESIZE_MIN_CUSTOM_PT || hPt > RESIZE_MAX_CUSTOM_PT) {
+          errors.height = 'Height must be between 36 and 14400 pt.'
+        }
+      }
+      if (!errors.margin && wPt !== null && hPt !== null && (wPt - 2 * marginNum <= 0 || hPt - 2 * marginNum <= 0)) {
+        errors.margin = 'Margins leave no drawable area on the target page.'
+      }
+    } else if (!errors.margin && RESIZE_PAPERS.has(paper)) {
+      const [shortPt, longPt] = RESIZE_PAPER_DIMENSIONS_PT[paper as ResizePresetPaperSize]
+      if (shortPt - 2 * marginNum <= 0 || longPt - 2 * marginNum <= 0) {
+        errors.margin = 'Margins leave no drawable area on the target page.'
       }
     }
     if (step.options.pages !== undefined) {
@@ -1079,7 +1190,7 @@ const NUMERIC_OPTION_KEYS: Partial<Record<WorkflowTool, readonly string[]>> = {
   crop: ['x0', 'y0', 'x1', 'y1'],
   nup: ['pages_per_sheet', 'margin', 'spacing'],
   watermark: ['opacity', 'rotation', 'font_size', 'image_scale'],
-  page_numbers: ['skip_first', 'start_number', 'font_size', 'margin'],
+  page_numbers: ['skip_first', 'start_number', 'bates_digits', 'font_size', 'margin'],
   ocr: ['dpi'],
   protect: ['permissions_flag'],
 }
@@ -1268,10 +1379,6 @@ export function decodeWorkflowHashResult(
   } catch {
     return { recipe: null, error: 'Invalid shared workflow link.' }
   }
-}
-
-export function decodeWorkflowHash(value: string): WorkflowRecipe | null {
-  return decodeWorkflowHashResult(value).recipe
 }
 
 export function workflowShareUrl(recipe: WorkflowRecipe, origin?: string): string {

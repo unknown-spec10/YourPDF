@@ -1,16 +1,14 @@
-"""Tests for unified Headers, Footers, and Bates Numbering (single-pass & batch)."""
+"""Tests for unified headers, footers, page numbers, and Bates numbering."""
 
 from __future__ import annotations
 
 import io
 import json
-import zipfile
 from datetime import datetime
 
 from pypdf import PdfReader, PdfWriter
 
-from app.limits import MAX_BATCH_FILES
-from app.tasks.pdf.annotate import _format_page_number
+from app.tasks.pdf.annotate import _fit_page_number_runs, _format_page_number
 from app.tasks.pdf.workflow_spec import validate_steps
 
 
@@ -182,62 +180,82 @@ def test_add_page_numbers_slots_validation_errors(client):
         )
 
 
-def test_batch_bates_continuous_across_three_ordered_pdfs(client):
+def test_add_page_numbers_embeds_unicode_font_across_scripts(client):
     slots = {
-        "bottom-left": "{filename} (#{file_n})",
-        "bottom-right": "{bates} of {total}",
+        "top-left": "Café — Привет",
+        "bottom-right": "पृष्ठ {n} / {total}",
     }
-    files = [
-        ("files", ("exhibit_a.pdf", _make_pdf(pages=2), "application/pdf")),
-        ("files", ("exhibit_b.pdf", _make_pdf(pages=3), "application/pdf")),
-        ("files", ("exhibit_c.pdf", _make_pdf(pages=1), "application/pdf")),
-    ]
     resp = client.post(
-        "/api/v1/add-page-numbers/batch-bates",
-        files=files,
+        "/api/v1/add-page-numbers",
+        files={"file": ("unicode.pdf", _make_pdf(pages=1), "application/pdf")},
+        data={"slots": json.dumps(slots)},
+    )
+    assert resp.status_code == 200, resp.text
+    reader = PdfReader(io.BytesIO(resp.content))
+    text = reader.pages[0].extract_text() or ""
+    assert "Café" in text
+    assert "Привет" in text
+    assert "पृष्ठ" in text
+
+
+def test_page_number_overflow_clamps_with_shrink_and_ellipsis():
+    long_text = "WORD " * 24
+    runs, size, width = _fit_page_number_runs(long_text, "Helvetica", 72.0, 120.0)
+    assert runs
+    assert width <= 120.0
+    assert size < 72.0
+    joined = "".join(chunk for _font, chunk in runs)
+    if size <= 4.0:
+        assert joined.endswith("...")
+
+
+def test_add_page_numbers_clamps_long_text_on_narrow_page(client):
+    long_header = "A" * 120
+    resp = client.post(
+        "/api/v1/add-page-numbers",
+        files={
+            "file": ("narrow.pdf", _make_pdf(pages=1, width=160, height=200), "application/pdf")
+        },
         data={
-            "slots": json.dumps(slots),
-            "start_number": "1",
-            "file_start_number": "1",
-            "bates_prefix": "EXH-",
-            "bates_digits": "6",
+            "slots": json.dumps({"top-left": long_header}),
+            "font_size": "72",
+            "margin": "6",
         },
     )
     assert resp.status_code == 200, resp.text
-    assert resp.headers["content-type"] == "application/zip"
-    assert "content-length" not in resp.headers
-
-    with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
-        names = zf.namelist()
-        assert names == [
-            "numbered_exhibit_a.pdf",
-            "numbered_exhibit_b.pdf",
-            "numbered_exhibit_c.pdf",
-        ]
-
-        a_reader = PdfReader(io.BytesIO(zf.read("numbered_exhibit_a.pdf")))
-        assert "EXH-000001 of 6" in (a_reader.pages[0].extract_text() or "")
-        assert "exhibit_a (#1)" in (a_reader.pages[0].extract_text() or "")
-        assert "EXH-000002 of 6" in (a_reader.pages[1].extract_text() or "")
-
-        b_reader = PdfReader(io.BytesIO(zf.read("numbered_exhibit_b.pdf")))
-        assert "EXH-000003 of 6" in (b_reader.pages[0].extract_text() or "")
-        assert "exhibit_b (#2)" in (b_reader.pages[0].extract_text() or "")
-        assert "EXH-000004 of 6" in (b_reader.pages[1].extract_text() or "")
-        assert "EXH-000005 of 6" in (b_reader.pages[2].extract_text() or "")
-
-        c_reader = PdfReader(io.BytesIO(zf.read("numbered_exhibit_c.pdf")))
-        assert "EXH-000006 of 6" in (c_reader.pages[0].extract_text() or "")
-        assert "exhibit_c (#3)" in (c_reader.pages[0].extract_text() or "")
+    extraction = PdfReader(io.BytesIO(resp.content)).pages[0].extract_text() or ""
+    assert "..." in extraction
+    assert long_header not in extraction
 
 
-def test_batch_bates_enforces_max_batch_files(client):
-    pdf = _make_pdf(pages=1)
-    files = [
-        ("files", (f"doc_{i}.pdf", pdf, "application/pdf")) for i in range(MAX_BATCH_FILES + 1)
-    ]
-    resp = client.post("/api/v1/add-page-numbers/batch-bates", files=files)
-    assert resp.status_code == 400
+def test_add_page_numbers_total_number_override_and_validation(client):
+    resp = client.post(
+        "/api/v1/add-page-numbers",
+        files={"file": ("section.pdf", _make_pdf(pages=2), "application/pdf")},
+        data={
+            "start_number": "5",
+            "total_number": "99",
+            "format_template": "{n} of {total}",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    reader = PdfReader(io.BytesIO(resp.content))
+    assert "5 of 99" in (reader.pages[0].extract_text() or "")
+    assert "6 of 99" in (reader.pages[1].extract_text() or "")
+
+    invalid = client.post(
+        "/api/v1/add-page-numbers",
+        files={"file": ("section.pdf", _make_pdf(pages=1), "application/pdf")},
+        data={"start_number": "10", "total_number": "5"},
+    )
+    assert invalid.status_code == 400
+
+    too_small = client.post(
+        "/api/v1/add-page-numbers",
+        files={"file": ("section.pdf", _make_pdf(pages=2), "application/pdf")},
+        data={"start_number": "1", "total_number": "1"},
+    )
+    assert too_small.status_code == 400
 
 
 def test_workflow_spec_and_run_support_slots_and_bates(client):

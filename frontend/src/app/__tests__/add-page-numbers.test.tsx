@@ -4,7 +4,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
   getDocument: vi.fn(),
-  takeFile: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
   push: vi.fn(),
@@ -23,11 +22,7 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
   stashFiles: vi.fn().mockResolvedValue(undefined),
-  takeFile: mocks.takeFile,
-  takeFiles: async (path: string) => {
-    const file = await mocks.takeFile(path)
-    return file ? [file] : []
-  },
+  takeFiles: vi.fn().mockResolvedValue([]),
   clearHandoff: mocks.clearHandoff,
 }))
 
@@ -92,6 +87,28 @@ function dropPdf(name = 'report.pdf') {
   fireEvent.drop(dropzone, { dataTransfer: { files: [file], types: ['Files'] } })
 }
 
+function dropPdfs(names: string[]) {
+  const files = names.map((name) => new File(['%PDF-1.4'], name, { type: 'application/pdf' }))
+  const dropzone = screen.getByRole('button', { name: /drop/i })
+  fireEvent.drop(dropzone, { dataTransfer: { files, types: ['Files'] } })
+}
+
+function makeBatchFetchMock() {
+  return vi.fn(async (_url: string, init?: RequestInit) => {
+    const form = init?.body as FormData
+    const file = form.get('file') as File
+    return {
+      ok: true,
+      status: 200,
+      headers: new Headers({
+        'content-type': 'application/pdf',
+        'content-disposition': `attachment; filename="numbered_${file.name}"`,
+      }),
+      blob: async () => new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+    }
+  })
+}
+
 describe('/add-page-numbers workspace', () => {
   let urlSeq = 0
 
@@ -99,7 +116,6 @@ describe('/add-page-numbers workspace', () => {
     vi.clearAllMocks()
     urlSeq = 0
     window.localStorage.clear()
-    mocks.takeFile.mockResolvedValue(null)
     mocks.getDocument.mockImplementation(() => ({
       promise: Promise.resolve({ numPages: 4, getPage: vi.fn() }),
       destroy: vi.fn(),
@@ -268,56 +284,78 @@ describe('/add-page-numbers workspace', () => {
     expect(formData.get('margin')).toBe('72')
   })
 
-  it('submits ordered multi-file packets to /api/v1/add-page-numbers/batch-bates when continuous Bates is enabled', async () => {
-    mocks.submitJob.mockResolvedValueOnce({
-      ok: true,
-      status: 200,
-      blob: async () => new Blob(['PK\x03\x04'], { type: 'application/zip' }),
-      headers: new Headers({
-        'content-type': 'application/zip',
-        'content-disposition': 'attachment; filename="bates_exhibit_a.zip"',
-      }),
-    })
+  it('stamps ordered multi-file packets through per-file requests with continuous numbering', async () => {
+    const fetchMock = makeBatchFetchMock()
+    vi.stubGlobal('fetch', fetchMock)
 
     render(<AddPageNumbersPage />)
-    const files = [
-      new File(['%PDF-1.4'], 'exhibit_a.pdf', { type: 'application/pdf' }),
-      new File(['%PDF-1.4'], 'exhibit_b.pdf', { type: 'application/pdf' }),
-      new File(['%PDF-1.4'], 'exhibit_c.pdf', { type: 'application/pdf' }),
-    ]
-    const dropzone = screen.getByRole('button', { name: /drop/i })
-    fireEvent.drop(dropzone, { dataTransfer: { files, types: ['Files'] } })
+    dropPdfs(['exhibit_a.pdf', 'exhibit_b.pdf', 'exhibit_c.pdf'])
 
-    const batchList = await screen.findByRole('list', { name: 'Ordered batch files' })
-    expect(within(batchList).getByText('exhibit_a.pdf')).toBeInTheDocument()
-    expect(within(batchList).getByText('exhibit_b.pdf')).toBeInTheDocument()
-    expect(within(batchList).getByText('exhibit_c.pdf')).toBeInTheDocument()
-
-    // Continuous Bates switch is enabled by default for multi-file packets
+    expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Process 3 files' })).toBeInTheDocument()
     const continuousSwitch = screen.getByRole('switch', {
       name: /Continuous Bates across batch/,
     })
     expect(continuousSwitch).toHaveAttribute('aria-checked', 'true')
 
-    // Reorder exhibit_b.pdf up to first position
-    fireEvent.click(screen.getByRole('button', { name: 'Move exhibit_b.pdf up' }))
-
-    fireEvent.change(screen.getByLabelText('Prefix'), { target: { value: 'EXH-' } })
     fireEvent.change(screen.getByLabelText('Footer Center template'), {
       target: { value: '{bates}' },
     })
+    fireEvent.change(screen.getByLabelText('Prefix'), { target: { value: 'EXH-' } })
+    fireEvent.change(screen.getByLabelText('Digits'), { target: { value: '6' } })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Apply Continuous Bates (3 PDFs)' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Process 3 files' }))
 
-    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
-    const [endpoint, formData] = mocks.submitJob.mock.calls[0] as [string, FormData]
-    expect(endpoint).toBe('/api/v1/add-page-numbers/batch-bates')
-    const uploadedNames = formData
-      .getAll('files')
-      .map((entry) => (entry instanceof File ? entry.name : String(entry)))
-    expect(uploadedNames).toEqual(['exhibit_b.pdf', 'exhibit_a.pdf', 'exhibit_c.pdf'])
-    expect(formData.get('bates_prefix')).toBe('EXH-')
-    expect(formData.get('bates_digits')).toBe('6')
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
+    await waitFor(() => expect(screen.getAllByText('Done')).toHaveLength(3))
+
+    const byName = new Map<string, FormData>()
+    for (const [url, init] of fetchMock.mock.calls as Array<[string, RequestInit]>) {
+      expect(url).toContain('/api/v1/add-page-numbers')
+      expect(url).not.toContain('/batch-bates')
+      const form = init.body as FormData
+      const file = form.get('file') as File
+      byName.set(file.name, form)
+    }
+    expect([...byName.keys()].sort()).toEqual([
+      'exhibit_a.pdf',
+      'exhibit_b.pdf',
+      'exhibit_c.pdf',
+    ])
+    const expected = [
+      ['exhibit_a.pdf', '1', '1'],
+      ['exhibit_b.pdf', '5', '2'],
+      ['exhibit_c.pdf', '9', '3'],
+    ] as const
+    for (const [name, start, fileN] of expected) {
+      const form = byName.get(name)!
+      expect(JSON.parse(String(form.get('slots')))).toEqual({ 'bottom-center': '{bates}' })
+      expect(form.get('bates_prefix')).toBe('EXH-')
+      expect(form.get('bates_digits')).toBe('6')
+      expect(form.get('start_number')).toBe(start)
+      expect(form.get('total_number')).toBe('12')
+      expect(form.get('file_n')).toBe(fileN)
+    }
+  })
+
+  it('restarts numbering per file when continuous batch mode is disabled', async () => {
+    const fetchMock = makeBatchFetchMock()
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<AddPageNumbersPage />)
+    dropPdfs(['one.pdf', 'two.pdf'])
+    expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
+    fireEvent.click(
+      await screen.findByRole('switch', { name: /Continuous Bates across batch/ }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    for (const [_url, init] of fetchMock.mock.calls as Array<[string, RequestInit]>) {
+      const form = init.body as FormData
+      expect(form.get('start_number')).toBe('1')
+      expect(form.get('total_number')).toBeNull()
+    }
   })
 
   it('guards Remove, Replace, and beforeunload when settings are modified, and clears on completion', async () => {

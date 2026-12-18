@@ -7,6 +7,7 @@ import {
   collectOrderedImageAssets,
   computeClampedPopoverPosition,
   createDefaultToolStyles,
+  createEditPageOverlayCache,
   createInitialEditHistory,
   editHistoryReducer,
   getAnnotationBounds,
@@ -599,5 +600,58 @@ describe('buildEditPageOverlays', () => {
     // Changing per-page interactivity flags updates payloads but reuses annotation arrays.
     expect(invalidEditing.get(0)?.annotations).toBe(editing.get(0)?.annotations)
     expect(invalidEditing.get(2)?.annotations).toBe(editing.get(2)?.annotations)
+  })
+
+  it('reuses unchanged page payloads synchronously via createEditPageOverlayCache', () => {
+    const compute = createEditPageOverlayCache()
+    const baseInput = {
+      annotations: [
+        {
+          id: 'r0',
+          type: 'rect' as const,
+          page: 0,
+          color: '#38bdf8',
+          opacity: 1,
+          strokeWidth: 2,
+          x0: 0.1,
+          y0: 0.1,
+          x1: 0.3,
+          y1: 0.2,
+        },
+        {
+          id: 'r1',
+          type: 'rect' as const,
+          page: 1,
+          color: '#38bdf8',
+          opacity: 1,
+          strokeWidth: 2,
+          x0: 0.2,
+          y0: 0.2,
+          x1: 0.4,
+          y1: 0.3,
+        },
+      ],
+      formFields: [],
+      formValues: {},
+      selectedId: null,
+      openNoteId: null,
+      editingTextId: null,
+      pageCount: 2,
+      annotationsInteractive: true,
+      formsInteractive: false,
+    }
+
+    const first = compute(baseInput)
+    const repeat = compute(baseInput)
+    expect(repeat).toBe(first)
+
+    const updated = compute({
+      ...baseInput,
+      selectedId: 'r0',
+    })
+    expect(updated).not.toBe(first)
+    expect(updated.get(0)).not.toBe(first.get(0))
+    expect(updated.get(0)?.selectedId).toBe('r0')
+    expect(updated.get(1)).toBe(first.get(1))
   })
 })

@@ -1,17 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import {
-  ArrowDown,
-  ArrowUp,
-  ChevronLeft,
-  ChevronRight,
-  FileText,
-  Hash,
-  X,
-  ZoomIn,
-} from 'lucide-react'
-import { zipSync } from 'fflate'
+import { ChevronLeft, ChevronRight, Hash, ZoomIn } from 'lucide-react'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
 import { usePdfPageCount } from '@/components/pdf/usePdfDocument'
@@ -20,65 +10,74 @@ import ToolShell from '@/components/tool/ToolShell'
 import FormField from '@/components/tool/FormField'
 import SegmentedControl from '@/components/tool/SegmentedControl'
 import { useFileJob } from '@/hooks/useFileJob'
+import { BatchItemError, type BatchFormContext } from '@/hooks/useBatchJob'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { outputFileName } from '@/lib/filenames'
-import { formatBytes, formatPages, pluralize } from '@/lib/format'
-import { buildSingleFileFormData, submitJob } from '@/lib/api'
-import { MAX_BATCH_FILES } from '@/lib/limits'
+import { formatPages, pluralize } from '@/lib/format'
+import { buildSingleFileFormData, pdfPageCount, submitJob } from '@/lib/api'
+import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
+import {
+  PAGE_NUMBER_BATES_AFFIX_MAX_LENGTH,
+  PAGE_NUMBER_BATES_DIGITS_DEFAULT,
+  PAGE_NUMBER_BATES_DIGITS_MAX,
+  PAGE_NUMBER_BATES_DIGITS_MIN,
+  PAGE_NUMBER_COLOR_OPTIONS,
+  PAGE_NUMBER_DATE_FORMAT_DEFAULT,
+  PAGE_NUMBER_DATE_FORMAT_OPTIONS,
+  PAGE_NUMBER_FONT_OPTIONS,
+  PAGE_NUMBER_FONT_SIZE_MAX,
+  PAGE_NUMBER_FONT_SIZE_MIN,
+  PAGE_NUMBER_FORMAT_MAX_LENGTH,
+  PAGE_NUMBER_MARGIN_MAX,
+  PAGE_NUMBER_MARGIN_MIN,
+  PAGE_NUMBER_MODE_OPTIONS,
+  PAGE_NUMBER_POSITION_LABELS,
+  PAGE_NUMBER_POSITION_OPTIONS,
+  PAGE_NUMBER_SLOT_ORDER,
+  PAGE_NUMBER_SLOT_TEMPLATE_MAX_LENGTH,
+  PAGE_NUMBER_START_MAX,
+  PAGE_NUMBER_START_MIN,
+  type PageNumberMode,
+  type PageNumberPosition,
+} from '@/lib/pageNumbers'
 import { parsePageSpec } from '@/lib/pageRanges'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import { PREVIEW_ZOOM_OVERLAY_CLASS } from '@/components/tool/PreviewTriggerButton'
 
-type PageMode = 'single' | 'facing'
+type SlotMap = Record<PageNumberPosition, string>
 
-type ZoneKey =
-  | 'top-left'
-  | 'top-center'
-  | 'top-right'
-  | 'bottom-left'
-  | 'bottom-center'
-  | 'bottom-right'
-
-type SlotMap = Record<ZoneKey, string>
-
-type AddPageNumbersArgs = {
-  files: File[]
-  continuousBates: boolean
-  position: ZoneKey
+type PageNumberOptions = {
+  position: PageNumberPosition
   slots: Partial<SlotMap>
   format_template: string
   bates_prefix: string
   bates_suffix: string
   bates_digits: number
   date_format: string
-  page_mode: PageMode
+  page_mode: PageNumberMode
   pages: string
   skip_first: number
-  start_number: number
-  file_start_number: number
   font_name: string
   font_size: number
   color: string
   margin: number
 }
 
-const ZONE_ORDER: readonly ZoneKey[] = [
-  'top-left',
-  'top-center',
-  'top-right',
-  'bottom-left',
-  'bottom-center',
-  'bottom-right',
-] as const
+type AddPageNumbersArgs = PageNumberOptions & {
+  file: File
+  start_number: number
+  file_n: number
+}
 
-const DEFAULT_ZONE: ZoneKey = 'bottom-center'
+const ZONE_ORDER = PAGE_NUMBER_SLOT_ORDER
+const DEFAULT_ZONE: PageNumberPosition = 'bottom-center'
 const DEFAULT_TEMPLATE = 'Page {n} of {total}'
-const MAX_SLOT_TEMPLATE_LEN = 120
-const MAX_BATES_AFFIX_LEN = 40
-const MIN_BATES_DIGITS = 1
-const MAX_BATES_DIGITS = 10
-const DEFAULT_BATES_DIGITS = 6
-const DEFAULT_DATE_FORMAT = 'YYYY-MM-DD'
+const MAX_SLOT_TEMPLATE_LEN = PAGE_NUMBER_SLOT_TEMPLATE_MAX_LENGTH
+const MAX_BATES_AFFIX_LEN = PAGE_NUMBER_BATES_AFFIX_MAX_LENGTH
+const MIN_BATES_DIGITS = PAGE_NUMBER_BATES_DIGITS_MIN
+const MAX_BATES_DIGITS = PAGE_NUMBER_BATES_DIGITS_MAX
+const DEFAULT_BATES_DIGITS = PAGE_NUMBER_BATES_DIGITS_DEFAULT
+const DEFAULT_DATE_FORMAT = PAGE_NUMBER_DATE_FORMAT_DEFAULT
 
 const EMPTY_SLOTS: SlotMap = {
   'top-left': '',
@@ -89,31 +88,15 @@ const EMPTY_SLOTS: SlotMap = {
   'bottom-right': '',
 }
 
-const PAGE_MODE_OPTIONS = [
-  { label: 'Single page', value: 'single' },
-  { label: 'Facing pages', value: 'facing' },
-] as const
-
-const POSITION_GRID_TOP: ReadonlyArray<{ value: ZoneKey; label: string }> = [
-  { value: 'top-left', label: 'Header Left' },
-  { value: 'top-center', label: 'Header Center' },
-  { value: 'top-right', label: 'Header Right' },
-]
-
-const POSITION_GRID_BOTTOM: ReadonlyArray<{ value: ZoneKey; label: string }> = [
-  { value: 'bottom-left', label: 'Footer Left' },
-  { value: 'bottom-center', label: 'Footer Center' },
-  { value: 'bottom-right', label: 'Footer Right' },
-]
-
-const POSITION_LABELS: Record<ZoneKey, string> = {
-  'top-left': 'Header Left',
-  'top-center': 'Header Center',
-  'top-right': 'Header Right',
-  'bottom-left': 'Footer Left',
-  'bottom-center': 'Footer Center',
-  'bottom-right': 'Footer Right',
-}
+const POSITION_GRID_TOP = PAGE_NUMBER_POSITION_OPTIONS.filter((opt) => opt.value.startsWith('top-'))
+const POSITION_GRID_BOTTOM = PAGE_NUMBER_POSITION_OPTIONS.filter((opt) =>
+  opt.value.startsWith('bottom-'),
+)
+const POSITION_LABELS = PAGE_NUMBER_POSITION_LABELS
+const PAGE_MODE_OPTIONS = PAGE_NUMBER_MODE_OPTIONS
+const FONT_OPTIONS = PAGE_NUMBER_FONT_OPTIONS
+const COLOR_OPTIONS = PAGE_NUMBER_COLOR_OPTIONS
+const DATE_FORMAT_OPTIONS = PAGE_NUMBER_DATE_FORMAT_OPTIONS
 
 const TOKEN_CHIPS = [
   { token: '{n}', title: 'Current page number' },
@@ -124,14 +107,6 @@ const TOKEN_CHIPS = [
   { token: '{file_n}', title: 'Batch file counter' },
 ] as const
 
-const DATE_FORMAT_OPTIONS = [
-  { label: 'YYYY-MM-DD', value: 'YYYY-MM-DD' },
-  { label: 'MM/DD/YYYY', value: 'MM/DD/YYYY' },
-  { label: 'DD/MM/YYYY', value: 'DD/MM/YYYY' },
-  { label: 'MMM DD, YYYY', value: 'MMM DD, YYYY' },
-  { label: 'MMMM DD, YYYY', value: 'MMMM DD, YYYY' },
-] as const
-
 const MARGIN_PRESETS = [
   { label: 'Small', value: 18 },
   { label: 'Recommended', value: 36 },
@@ -139,55 +114,8 @@ const MARGIN_PRESETS = [
   { label: 'Wide', value: 72 },
 ] as const
 
-const FONT_OPTIONS = [
-  {
-    label: 'Helvetica',
-    value: 'Helvetica',
-    cssFamily: 'ui-sans-serif, system-ui, -apple-system, sans-serif',
-    cssWeight: 400,
-  },
-  {
-    label: 'Helvetica Bold',
-    value: 'Helvetica-Bold',
-    cssFamily: 'ui-sans-serif, system-ui, -apple-system, sans-serif',
-    cssWeight: 700,
-  },
-  {
-    label: 'Times Roman',
-    value: 'Times-Roman',
-    cssFamily: 'ui-serif, Georgia, "Times New Roman", serif',
-    cssWeight: 400,
-  },
-  {
-    label: 'Times Bold',
-    value: 'Times-Bold',
-    cssFamily: 'ui-serif, Georgia, "Times New Roman", serif',
-    cssWeight: 700,
-  },
-  {
-    label: 'Courier',
-    value: 'Courier',
-    cssFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-    cssWeight: 400,
-  },
-  {
-    label: 'Courier Bold',
-    value: 'Courier-Bold',
-    cssFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-    cssWeight: 700,
-  },
-] as const
-
-const COLOR_OPTIONS = [
-  { label: 'Gray', value: 'gray', hex: '#808080' },
-  { label: 'Black', value: 'black', hex: '#000000' },
-  { label: 'Dark Blue', value: 'dark-blue', hex: '#1E3A8A' },
-  { label: 'Blue', value: 'blue', hex: '#1D4ED8' },
-  { label: 'Red', value: 'red', hex: '#B91C1C' },
-] as const
-
-const MIN_MARGIN_PT = 6
-const MAX_MARGIN_PT = 144
+const MIN_MARGIN_PT = PAGE_NUMBER_MARGIN_MIN
+const MAX_MARGIN_PT = PAGE_NUMBER_MARGIN_MAX
 
 // Letter dimensions in points, used to keep preview typography and margins proportional.
 const LETTER_WIDTH_PT = 612
@@ -245,7 +173,9 @@ function filenameStem(name?: string | null): string {
   if (!name) return 'document'
   const base = name.split(/[/\\]/).pop() ?? name
   const dot = base.lastIndexOf('.')
-  const stem = (dot > 0 ? base.slice(0, dot) : base).trim()
+  const stem = (dot > 0 ? base.slice(0, dot) : base)
+    .replace(/[\x00-\x1f\x7f]+/g, '')
+    .trim()
   return stem || 'document'
 }
 
@@ -268,7 +198,6 @@ function formatStampTokens(
     params.batesDigits,
     '0',
   )}${params.batesSuffix}`
-
   return template.replace(TOKEN_REGEX, (token) => {
     if (token === '{n}') return String(params.current)
     if (token === '{total}') return String(params.total)
@@ -282,116 +211,72 @@ function formatStampTokens(
 }
 
 function resolvePageNumberPosition(
-  position: ZoneKey,
+  position: PageNumberPosition,
   pageNumber: number,
-  pageMode: PageMode,
-): ZoneKey {
+  pageMode: PageNumberMode,
+): PageNumberPosition {
   if (pageMode === 'facing' && pageNumber % 2 === 0) {
-    if (position.endsWith('-left')) return `${position.slice(0, -5)}-right` as ZoneKey
-    if (position.endsWith('-right')) return `${position.slice(0, -6)}-left` as ZoneKey
+    if (position.endsWith('-left')) {
+      return `${position.slice(0, -5)}-right` as PageNumberPosition
+    }
+    if (position.endsWith('-right')) {
+      return `${position.slice(0, -6)}-left` as PageNumberPosition
+    }
   }
   return position
 }
 
-function dedupeZipName(name: string, used: Set<string>): string {
-  if (!used.has(name)) {
-    used.add(name)
-    return name
-  }
-  const dot = name.lastIndexOf('.')
-  const stem = dot > 0 ? name.slice(0, dot) : name
-  const ext = dot > 0 ? name.slice(dot) : ''
-  let counter = 2
-  while (used.has(`${stem} (${counter})${ext}`)) counter += 1
-  const unique = `${stem} (${counter})${ext}`
-  used.add(unique)
-  return unique
+function countNumberedPages(spec: string, pageCount: number, skipFirst: number): number {
+  const trimmed = spec.trim()
+  if (!trimmed) return 0
+  const parsed = parsePageSpec(trimmed, pageCount, { allowOpenStart: true })
+  if (!parsed.valid) return 0
+  return new Set(parsed.pages.filter((page) => page > skipFirst)).size
 }
 
-const addPageNumbersSubmitter = async (args: AddPageNumbersArgs): Promise<Response> => {
-  const slotsJson = JSON.stringify(args.slots)
-  const commonFields = {
-    position: args.position,
-    slots: slotsJson,
-    page_mode: args.page_mode,
-    pages: args.pages,
-    skip_first: args.skip_first,
-    start_number: args.start_number,
-    format_template: args.format_template,
-    bates_prefix: args.bates_prefix,
-    bates_suffix: args.bates_suffix,
-    bates_digits: args.bates_digits,
-    date_format: args.date_format,
-    font_name: args.font_name,
-    font_size: args.font_size,
-    color: args.color,
-    margin: args.margin,
+function buildPageNumberFields(
+  options: PageNumberOptions,
+  startNumber: number,
+  fileN: number,
+  totalNumber?: number,
+): Record<string, string | number> {
+  return {
+    position: options.position,
+    slots: JSON.stringify(options.slots),
+    page_mode: options.page_mode,
+    pages: options.pages,
+    skip_first: options.skip_first,
+    start_number: startNumber,
+    format_template: options.format_template,
+    bates_prefix: options.bates_prefix,
+    bates_suffix: options.bates_suffix,
+    bates_digits: options.bates_digits,
+    date_format: options.date_format,
+    font_name: options.font_name,
+    font_size: options.font_size,
+    color: options.color,
+    margin: options.margin,
+    file_n: fileN,
+    ...(totalNumber !== undefined ? { total_number: totalNumber } : {}),
   }
-
-  if (args.files.length === 1) {
-    return submitJob(
-      '/api/v1/add-page-numbers',
-      buildSingleFileFormData(args.files[0], {
-        ...commonFields,
-        file_n: args.file_start_number,
-      }),
-    )
-  }
-
-  if (args.continuousBates) {
-    const fd = new FormData()
-    for (const file of args.files) {
-      fd.append('files', file)
-    }
-    for (const [key, value] of Object.entries({
-      ...commonFields,
-      file_start_number: args.file_start_number,
-    })) {
-      fd.append(key, String(value))
-    }
-    return submitJob('/api/v1/add-page-numbers/batch-bates', fd)
-  }
-
-  // Independent per-file batch mode when continuous Bates is disabled: stamp each file
-  // separately so numbering restarts per file, then bundle into a ZIP client-side.
-  const entries: Record<string, Uint8Array> = {}
-  const usedNames = new Set<string>()
-  for (let i = 0; i < args.files.length; i += 1) {
-    const file = args.files[i]
-    const resp = await submitJob(
-      '/api/v1/add-page-numbers',
-      buildSingleFileFormData(file, {
-        ...commonFields,
-        file_n: args.file_start_number + i,
-      }),
-    )
-    if (!resp.ok) {
-      return resp
-    }
-    const buf = new Uint8Array(await resp.arrayBuffer())
-    const entryName = dedupeZipName(outputFileName('numbered', file.name, '.pdf'), usedNames)
-    entries[entryName] = buf
-  }
-  const zipped = zipSync(entries, { level: 0 })
-  const zipArray = new Uint8Array(zipped.byteLength)
-  zipArray.set(zipped)
-  const zipName = outputFileName('numbered', args.files[0]?.name, '.zip')
-  return new Response(zipArray, {
-    status: 200,
-    headers: {
-      'content-type': 'application/zip',
-      'content-disposition': `attachment; filename="${zipName}"`,
-    },
-  })
 }
+
+const addPageNumbersSubmitter = async (args: AddPageNumbersArgs): Promise<Response> =>
+  submitJob(
+    '/api/v1/add-page-numbers',
+    buildSingleFileFormData(
+      args.file,
+      buildPageNumberFields(args, args.start_number, args.file_n),
+    ),
+  )
 
 export default function AddPageNumbersPage() {
-  const [files, setFiles] = useState<File[]>([])
-  const [previewFileIndex, setPreviewFileIndex] = useState(0)
+  const [file, setFile] = useState<File | null>(null)
+  const [batchModeActive, setBatchModeActive] = useState(false)
   const [continuousBates, setContinuousBates] = useState(true)
-  const [pageMode, setPageMode] = useState<PageMode>('single')
-  const [activeZones, setActiveZones] = useState<ZoneKey[]>([DEFAULT_ZONE])
-  const [focusedZone, setFocusedZone] = useState<ZoneKey>(DEFAULT_ZONE)
+  const [pageMode, setPageMode] = useState<PageNumberMode>('single')
+  const [activeZones, setActiveZones] = useState<PageNumberPosition[]>([DEFAULT_ZONE])
+  const [focusedZone, setFocusedZone] = useState<PageNumberPosition>(DEFAULT_ZONE)
   const [slots, setSlots] = useState<SlotMap>({ ...EMPTY_SLOTS })
   const [batesPrefix, setBatesPrefix] = useState('')
   const [batesSuffix, setBatesSuffix] = useState('')
@@ -411,17 +296,15 @@ export default function AddPageNumbersPage() {
   const [formError, setFormError] = useState<string | null>(null)
   const [isZoomOpen, setIsZoomOpen] = useState(false)
   const zoneInputRef = useRef<HTMLInputElement | null>(null)
+  const pageCountCacheRef = useRef<Map<File, Promise<number | null>>>(new Map())
 
-  const isMultiFile = files.length > 1
-  const safePreviewIndex = Math.min(previewFileIndex, Math.max(0, files.length - 1))
-  const previewFile = files[safePreviewIndex] ?? null
-  const fileUrl = useObjectUrl(previewFile)
+  const fileUrl = useObjectUrl(file)
   // Page count is advisory: the server validates the real selection.
-  const { pageCount: numPages, isEncrypted } = usePdfPageCount(fileUrl, previewFile)
+  const { pageCount: numPages, isEncrypted } = usePdfPageCount(fileUrl, file)
 
   useEffect(() => {
     setViewedPage(1)
-  }, [previewFile])
+  }, [file])
 
   const populatedSlots = useMemo(() => {
     const map: Partial<SlotMap> = {}
@@ -484,12 +367,19 @@ export default function AddPageNumbersPage() {
         : 1
 
   const safeStartNumber =
-    Number.isFinite(startNumber) && startNumber >= 1 ? Math.floor(startNumber) : 1
+    Number.isFinite(startNumber) && startNumber >= PAGE_NUMBER_START_MIN
+      ? Math.min(PAGE_NUMBER_START_MAX, Math.floor(startNumber))
+      : PAGE_NUMBER_START_MIN
   const safeFileStartNumber =
-    Number.isFinite(fileStartNumber) && fileStartNumber >= 1 ? Math.floor(fileStartNumber) : 1
+    Number.isFinite(fileStartNumber) && fileStartNumber >= 1
+      ? Math.min(PAGE_NUMBER_START_MAX, Math.floor(fileStartNumber))
+      : PAGE_NUMBER_START_MIN
   const safeBatesDigits = Math.min(
     MAX_BATES_DIGITS,
-    Math.max(MIN_BATES_DIGITS, Number.isFinite(batesDigits) ? Math.floor(batesDigits) : DEFAULT_BATES_DIGITS),
+    Math.max(
+      MIN_BATES_DIGITS,
+      Number.isFinite(batesDigits) ? Math.floor(batesDigits) : DEFAULT_BATES_DIGITS,
+    ),
   )
   const effectiveTotal = safeStartNumber + numberedCount - 1
 
@@ -514,8 +404,8 @@ export default function AddPageNumbersPage() {
 
   const currentStampedNumber = numberedIndexByPage.get(currentPreviewPage) ?? safeStartNumber
   const previewDateStr = useMemo(() => formatDateToken(dateFormat), [dateFormat])
-  const previewFilenameStem = useMemo(() => filenameStem(previewFile?.name), [previewFile?.name])
-  const currentPreviewFileN = safeFileStartNumber + safePreviewIndex
+  const previewFilenameStem = useMemo(() => filenameStem(file?.name), [file?.name])
+  const currentPreviewFileN = safeFileStartNumber
 
   const batesLiveExample = `${batesPrefix}${String(safeStartNumber).padStart(
     safeBatesDigits,
@@ -535,11 +425,7 @@ export default function AddPageNumbersPage() {
         filename: previewFilenameStem,
         fileN: currentPreviewFileN,
       })
-      return {
-        zone,
-        effectivePos,
-        text,
-      }
+      return { zone, effectivePos, text }
     })
   }, [
     populatedZoneKeys,
@@ -556,20 +442,104 @@ export default function AddPageNumbersPage() {
     currentPreviewFileN,
   ])
 
-  const effectiveFocusedPosition = resolvePageNumberPosition(focusedZone, currentPreviewPage, pageMode)
+  const effectiveFocusedPosition = resolvePageNumberPosition(
+    focusedZone,
+    currentPreviewPage,
+    pageMode,
+  )
   const mirroredFocusedPosition = resolvePageNumberPosition(focusedZone, 2, 'facing')
   const isFocusedMirrored = mirroredFocusedPosition !== focusedZone
   const anyMirroredOnCurrentPage =
     pageMode === 'facing' &&
     isCurrentPageEven &&
-    populatedZoneKeys.some((z) => resolvePageNumberPosition(z, currentPreviewPage, pageMode) !== z)
+    populatedZoneKeys.some(
+      (z) => resolvePageNumberPosition(z, currentPreviewPage, pageMode) !== z,
+    )
 
   const selectedFont = FONT_OPTIONS.find((f) => f.value === fontName) ?? FONT_OPTIONS[0]
   const selectedColor = COLOR_OPTIONS.find((c) => c.value === color) ?? COLOR_OPTIONS[0]
 
   const job = useFileJob<AddPageNumbersArgs>(addPageNumbersSubmitter)
 
-  const handleToggleZone = (zone: ZoneKey) => {
+  const getPageNumberOptions = (): PageNumberOptions => {
+    const primaryZone = populatedZoneKeys.includes(focusedZone)
+      ? focusedZone
+      : (populatedZoneKeys[0] ?? DEFAULT_ZONE)
+    const primaryTemplate = (populatedSlots[primaryZone] ?? DEFAULT_TEMPLATE).slice(
+      0,
+      PAGE_NUMBER_FORMAT_MAX_LENGTH,
+    )
+    return {
+      position: primaryZone,
+      slots: populatedSlots,
+      format_template: primaryTemplate,
+      bates_prefix: batesPrefix,
+      bates_suffix: batesSuffix,
+      bates_digits: safeBatesDigits,
+      date_format: dateFormat,
+      page_mode: pageMode,
+      pages: pagesTrimmed || 'all',
+      skip_first: skipFirst,
+      font_name: fontName,
+      font_size: fontSize,
+      color,
+      margin: marginError ? margin : parsedMargin,
+    }
+  }
+
+  const getFilePageCount = (target: File): Promise<number | null> => {
+    let promise = pageCountCacheRef.current.get(target)
+    if (!promise) {
+      promise = pdfPageCount(target).catch(() => null)
+      pageCountCacheRef.current.set(target, promise)
+    }
+    return promise
+  }
+
+  const buildBatchFormData = async (
+    batchFile: File,
+    context: BatchFormContext,
+  ): Promise<FormData> => {
+    const options = getPageNumberOptions()
+    const fileN = safeFileStartNumber + context.index
+    if (!continuousBates) {
+      return buildSingleFileFormData(
+        batchFile,
+        buildPageNumberFields(options, safeStartNumber, fileN),
+      )
+    }
+
+    const counts = await Promise.all(context.files.map((item) => getFilePageCount(item)))
+    const unknownIndex = counts.findIndex((count) => count === null)
+    if (unknownIndex !== -1) {
+      const name = context.files[unknownIndex]?.name ?? 'a file'
+      throw new BatchItemError(
+        `Could not read the page count for "${name}" needed for continuous Bates numbering. Unlock or repair it first.`,
+        null,
+      )
+    }
+    const numberedCounts = counts.map((count) =>
+      countNumberedPages(pagesTrimmed, count as number, skipFirst),
+    )
+    const start =
+      safeStartNumber +
+      numberedCounts.slice(0, context.index).reduce((sum, value) => sum + value, 0)
+    const grandEnd =
+      safeStartNumber + numberedCounts.reduce((sum, value) => sum + value, 0) - 1
+    const total = grandEnd >= start ? grandEnd : undefined
+    if (start > PAGE_NUMBER_START_MAX || (total !== undefined && total > PAGE_NUMBER_START_MAX)) {
+      throw new BatchItemError(
+        `Continuous numbering would exceed the maximum of ${PAGE_NUMBER_START_MAX.toLocaleString()}. Reduce the batch size or starting number.`,
+        null,
+      )
+    }
+    return buildSingleFileFormData(
+      batchFile,
+      buildPageNumberFields(options, start, fileN, total),
+    )
+  }
+
+  const handleToggleZone = (zone: PageNumberPosition) => {
     setFormError(null)
     if (activeZones.includes(zone)) {
       if (activeZones.length > 1) {
@@ -597,7 +567,11 @@ export default function AddPageNumbersPage() {
     const input = zoneInputRef.current
     const currentVal = slots[focusedZone] ?? ''
     let nextVal: string
-    if (input && typeof input.selectionStart === 'number' && typeof input.selectionEnd === 'number') {
+    if (
+      input &&
+      typeof input.selectionStart === 'number' &&
+      typeof input.selectionEnd === 'number'
+    ) {
       const start = input.selectionStart
       const end = input.selectionEnd
       nextVal = `${currentVal.slice(0, start)}${token}${currentVal.slice(end)}`
@@ -628,12 +602,20 @@ export default function AddPageNumbersPage() {
 
   const handleStartNumberChange = (raw: string) => {
     const parsed = parseInt(raw, 10)
-    setStartNumber(Number.isNaN(parsed) ? 1 : Math.max(1, Math.min(1_000_000, parsed)))
+    setStartNumber(
+      Number.isNaN(parsed)
+        ? PAGE_NUMBER_START_MIN
+        : Math.max(PAGE_NUMBER_START_MIN, Math.min(PAGE_NUMBER_START_MAX, parsed)),
+    )
   }
 
   const handleFileStartNumberChange = (raw: string) => {
     const parsed = parseInt(raw, 10)
-    setFileStartNumber(Number.isNaN(parsed) ? 1 : Math.max(1, Math.min(1_000_000, parsed)))
+    setFileStartNumber(
+      Number.isNaN(parsed)
+        ? PAGE_NUMBER_START_MIN
+        : Math.max(PAGE_NUMBER_START_MIN, Math.min(PAGE_NUMBER_START_MAX, parsed)),
+    )
   }
 
   const handleBatesDigitsChange = (raw: string) => {
@@ -659,50 +641,9 @@ export default function AddPageNumbersPage() {
     }
   }
 
-  const handleFilesAccepted = (incoming: File[]) => {
-    setFormError(null)
-    setFiles((prev) => {
-      // If replacing from single-file escalation (incoming already includes current file), dedupe by ref.
-      const combined = prev.length === 1 && incoming[0] === prev[0] ? incoming : [...prev, ...incoming]
-      if (combined.length > MAX_BATCH_FILES) {
-        setFormError(`At most ${MAX_BATCH_FILES} PDF files can be stamped in one batch.`)
-        return combined.slice(0, MAX_BATCH_FILES)
-      }
-      return combined
-    })
-  }
-
-  const handleMoveFile = (index: number, direction: -1 | 1) => {
-    const target = index + direction
-    if (target < 0 || target >= files.length) return
-    setFiles((prev) => {
-      const next = [...prev]
-      const [moved] = next.splice(index, 1)
-      next.splice(target, 0, moved)
-      return next
-    })
-    if (safePreviewIndex === index) {
-      setPreviewFileIndex(target)
-    } else if (safePreviewIndex === target) {
-      setPreviewFileIndex(index)
-    }
-  }
-
-  const handleRemoveSingleBatchFile = (index: number) => {
-    setFiles((prev) => prev.filter((_, i) => i !== index))
-    setPreviewFileIndex((prev) => {
-      if (index < prev) return Math.max(0, prev - 1)
-      return Math.min(prev, Math.max(0, files.length - 2))
-    })
-  }
-
   const handleSubmit = async () => {
     setFormError(null)
-    if (files.length === 0) return
-    if (files.length > MAX_BATCH_FILES) {
-      setFormError(`At most ${MAX_BATCH_FILES} PDF files can be stamped per batch.`)
-      return
-    }
+    if (!file) return
     if (!pagesTrimmed) {
       setFormError('Please enter pages to number (e.g. all or 2-5).')
       return
@@ -723,36 +664,17 @@ export default function AddPageNumbersPage() {
       setFormError(marginError)
       return
     }
-    const primaryZone = populatedZoneKeys.includes(focusedZone)
-      ? focusedZone
-      : populatedZoneKeys[0] ?? DEFAULT_ZONE
-    const primaryTemplate = (populatedSlots[primaryZone] ?? DEFAULT_TEMPLATE).slice(0, 80)
-
     await job.submit({
-      files,
-      continuousBates,
-      position: primaryZone,
-      slots: populatedSlots,
-      format_template: primaryTemplate,
-      bates_prefix: batesPrefix,
-      bates_suffix: batesSuffix,
-      bates_digits: safeBatesDigits,
-      date_format: dateFormat,
-      page_mode: pageMode,
-      pages: pagesTrimmed || 'all',
-      skip_first: skipFirst,
+      file,
+      ...getPageNumberOptions(),
       start_number: safeStartNumber,
-      file_start_number: safeFileStartNumber,
-      font_name: fontName,
-      font_size: fontSize,
-      color,
-      margin: parsedMargin,
+      file_n: safeFileStartNumber,
     })
   }
 
   const handleReset = () => {
-    setFiles([])
-    setPreviewFileIndex(0)
+    setFile(null)
+    setBatchModeActive(false)
     setContinuousBates(true)
     setPageMode('single')
     setActiveZones([DEFAULT_ZONE])
@@ -775,10 +697,11 @@ export default function AddPageNumbersPage() {
     setViewedPage(1)
     setFormError(null)
     setIsZoomOpen(false)
+    pageCountCacheRef.current.clear()
     job.reset()
   }
 
-  const buildOverlayStyle = (effectivePosition: ZoneKey) =>
+  const buildOverlayStyle = (effectivePosition: PageNumberPosition) =>
     ({
       top: effectivePosition.startsWith('top')
         ? `${((previewMargin / LETTER_HEIGHT_PT) * 100).toFixed(2)}%`
@@ -799,6 +722,9 @@ export default function AddPageNumbersPage() {
       fontFamily: selectedFont.cssFamily,
       fontWeight: selectedFont.cssWeight,
       fontSize: `clamp(8px, ${((fontSize / LETTER_WIDTH_PT) * 100).toFixed(3)}cqw, 64px)`,
+      maxWidth: `${Math.max(5, ((LETTER_WIDTH_PT - 2 * previewMargin) / LETTER_WIDTH_PT) * 100).toFixed(2)}%`,
+      overflow: 'hidden',
+      textOverflow: 'ellipsis',
       lineHeight: 1,
     }) as const
 
@@ -806,7 +732,7 @@ export default function AddPageNumbersPage() {
     skipFirst === 1 ? 'Cover skipped' : skipFirst > 1 ? `First ${skipFirst} skipped` : null
 
   const fileMetaParts = [
-    !isMultiFile && numPages !== null ? formatPages(numPages) : null,
+    numPages !== null ? formatPages(numPages) : null,
     `${activeZones.length} active ${activeZones.length === 1 ? 'zone' : 'zones'}`,
     pageMode === 'facing' ? 'Facing pages' : null,
     skipSummary,
@@ -888,7 +814,7 @@ export default function AddPageNumbersPage() {
 
   const marginDirty = marginError ? marginInput !== '36' : parsedMargin !== 36
   const hasUnsavedChanges =
-    files.length > 0 &&
+    (Boolean(file) || batchModeActive) &&
     !job.isDone &&
     (pageMode !== 'single' ||
       slotsDirty ||
@@ -900,77 +826,57 @@ export default function AddPageNumbersPage() {
       pagesTrimmed.toLowerCase() !== 'all' ||
       startNumber !== 1 ||
       fileStartNumber !== 1 ||
+      continuousBates !== true ||
       marginDirty ||
       fontName !== 'Helvetica' ||
       fontSize !== 10 ||
       color !== 'gray')
-
-  const submitLabel = isMultiFile
-    ? continuousBates
-      ? `Apply Continuous Bates (${files.length} PDFs)`
-      : `Stamp ${files.length} PDFs`
-    : 'Apply Headers, Footers & Bates'
 
   return (
     <>
       <ToolShell
         icon={<Hash className="h-5 w-5" />}
         title="Add Page Numbers"
-        subtitle="Stamp headers, footers, and Bates numbers onto your PDF in one pass."
-        file={isMultiFile ? undefined : previewFile}
-        files={isMultiFile ? files : undefined}
+        subtitle="Stamp headers, footers, page numbers, and Bates numbers onto your PDF in one pass."
+        file={file}
         onFileAccepted={(next) => {
-          setFiles([next])
-          setPreviewFileIndex(0)
+          setFormError(null)
+          setFile(next)
         }}
-        onFilesAccepted={handleFilesAccepted}
+        supportsBatch
+        batch={{
+          endpoint: '/api/v1/add-page-numbers',
+          buildFormData: buildBatchFormData,
+          concurrency: LIGHT_BATCH_CONCURRENCY,
+          operation: continuousBates ? 'bates' : 'numbered',
+        }}
+        onBatchModeChange={setBatchModeActive}
         onReset={handleReset}
         onRetry={job.reset}
         hasUnsavedChanges={hasUnsavedChanges}
-        fileMeta={
-          !isMultiFile && isEncrypted ? 'Password-protected' : fileMetaParts.join(' · ')
-        }
+        fileMeta={isEncrypted ? 'Password-protected' : fileMetaParts.join(' · ')}
         job={job}
         validationError={formError}
         onSubmit={handleSubmit}
-        submitLabel={submitLabel}
+        submitLabel="Apply Headers, Footers & Bates"
         submitDisabled={
-          (!isMultiFile && isEncrypted) ||
+          isEncrypted ||
           !pagesValid ||
           allSkipped ||
           Boolean(slotError) ||
           Boolean(marginError)
         }
-        submitHint={
-          !isMultiFile && isEncrypted
-            ? 'Unlock this PDF first before adding page numbers.'
-            : undefined
-        }
-        dropzoneHint="Drop one PDF or a multi-file packet to stamp up to 6 header/footer zones, dynamic tokens, and continuous zero-padded Bates sequences."
-        busyMessage={
-          isMultiFile
-            ? continuousBates
-              ? 'Applying continuous Bates numbers across batch...'
-              : 'Stamping PDFs...'
-            : 'Applying headers, footers & page numbers...'
-        }
-        doneTitle={isMultiFile ? 'Batch Stamping Complete!' : 'Headers, Footers & Numbers Added!'}
-        doneBody={
-          isMultiFile
-            ? continuousBates
-              ? 'Your continuously Bates-numbered ZIP archive is ready to download.'
-              : 'Your stamped PDFs are bundled in a ZIP archive ready to download.'
-            : 'Your stamped PDF is ready. Click below to download.'
-        }
-        downloadLabel={isMultiFile ? 'Download ZIP' : 'Download PDF'}
-        enablePdfPreview={!isMultiFile}
-        previewFileName={outputFileName(
-          isMultiFile && continuousBates ? 'bates' : 'numbered',
-          previewFile?.name,
-          isMultiFile ? '.zip' : '.pdf',
-        )}
-        enableResultCompare={!isMultiFile}
+        submitHint={isEncrypted ? 'Unlock this PDF first before adding page numbers.' : undefined}
+        dropzoneHint="Drop one PDF or a batch packet to stamp up to 6 header/footer zones, dynamic tokens, and continuous zero-padded Bates sequences."
+        busyMessage="Applying headers, footers & page numbers..."
+        doneTitle="Headers, Footers & Numbers Added!"
+        doneBody="Your stamped PDF is ready. Click below to download."
+        downloadLabel="Download PDF"
+        enablePdfPreview
+        previewFileName={outputFileName('numbered', file?.name)}
+        enableResultCompare
         errorTitle="Numbering Failed"
+
         settings={
           <div className="flex flex-col gap-3.5 min-w-0">
             <div className="flex items-center justify-between border-b border-border pb-2.5">
@@ -980,8 +886,8 @@ export default function AddPageNumbersPage() {
               <span className="text-[11px] font-mono text-muted">Single-Pass Engine</span>
             </div>
 
-            {/* Continuous Bates Batch Toggle (visible when multiple files are loaded) */}
-            {isMultiFile && (
+            {/* Continuous Bates Batch Toggle (visible in batch mode) */}
+            {batchModeActive && (
               <div className="flex flex-col gap-2 rounded-xl border border-accent-border bg-accent-subtle/40 p-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
@@ -1007,14 +913,14 @@ export default function AddPageNumbersPage() {
                       htmlFor="continuous-bates-toggle"
                       className="text-xs font-medium text-foreground cursor-pointer select-none truncate"
                     >
-                      Continuous Bates across batch ({files.length} files)
+                      Continuous Bates across batch
                     </label>
                   </div>
                 </div>
                 {continuousBates && (
                   <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/60">
                     <span className="text-[11px] text-muted">
-                      Counters carry across files in list order.
+                      Numbering carries across files in queue order.
                     </span>
                     <FormField
                       label="File # start"
@@ -1512,85 +1418,6 @@ export default function AddPageNumbersPage() {
               aria-label="Page number placement preview"
               className="flex flex-col items-center gap-4"
             >
-              {/* Ordered File List when stamping multiple PDFs */}
-              {isMultiFile && (
-                <div className="w-full max-w-[560px] rounded-xl border border-border bg-surface p-3 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-foreground">
-                      Ordered batch ({files.length} files)
-                    </span>
-                    <span className="text-[11px] font-mono text-muted">
-                      {continuousBates
-                        ? 'Continuous Bates order'
-                        : 'Independent numbering per file'}
-                    </span>
-                  </div>
-                  <ul
-                    aria-label="Ordered batch files"
-                    className="space-y-1.5 max-h-40 overflow-y-auto pr-1"
-                  >
-                    {files.map((item, idx) => {
-                      const isSelected = idx === safePreviewIndex
-                      return (
-                        <li
-                          key={`${item.name}-${item.size}-${idx}`}
-                          className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition-colors ${
-                            isSelected
-                              ? 'border-accent bg-accent-subtle/40 text-foreground'
-                              : 'border-border bg-background text-muted hover:text-foreground'
-                          }`}
-                        >
-                          <span className="font-mono text-[11px] text-accent-text w-6 shrink-0">
-                            #{safeFileStartNumber + idx}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setPreviewFileIndex(idx)}
-                            className="flex flex-1 items-center gap-1.5 min-w-0 text-left cursor-pointer"
-                          >
-                            <FileText className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden="true" />
-                            <span className="truncate font-medium text-foreground">
-                              {item.name}
-                            </span>
-                            <span className="shrink-0 font-mono text-[10px] text-muted">
-                              {formatBytes(item.size)}
-                            </span>
-                          </button>
-                          <div className="flex items-center gap-0.5 shrink-0">
-                            <button
-                              type="button"
-                              aria-label={`Move ${item.name} up`}
-                              disabled={idx === 0}
-                              onClick={() => handleMoveFile(idx, -1)}
-                              className="p-1 rounded hover:bg-surface-2 disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
-                            >
-                              <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={`Move ${item.name} down`}
-                              disabled={idx === files.length - 1}
-                              onClick={() => handleMoveFile(idx, 1)}
-                              className="p-1 rounded hover:bg-surface-2 disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
-                            >
-                              <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={`Remove ${item.name}`}
-                              onClick={() => handleRemoveSingleBatchFile(idx)}
-                              className="p-1 rounded hover:bg-danger-subtle hover:text-danger cursor-pointer"
-                            >
-                              <X className="h-3.5 w-3.5" aria-hidden="true" />
-                            </button>
-                          </div>
-                        </li>
-                      )
-                    })}
-                  </ul>
-                </div>
-              )}
-
               <div
                 className="relative mx-auto w-full max-w-[560px]"
                 style={{ containerType: 'inline-size' }}

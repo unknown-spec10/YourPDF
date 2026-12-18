@@ -5,7 +5,6 @@ const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
   push: vi.fn(),
   stashFile: vi.fn(),
-  takeFile: vi.fn(),
   clearHandoff: vi.fn(),
 }))
 
@@ -17,11 +16,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
 vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
   stashFiles: vi.fn().mockResolvedValue(undefined),
-  takeFile: mocks.takeFile,
-  takeFiles: async (path: string) => {
-    const file = await mocks.takeFile(path)
-    return file ? [file] : []
-  },
+  takeFiles: vi.fn().mockResolvedValue([]),
   clearHandoff: mocks.clearHandoff,
 }))
 
@@ -42,8 +37,6 @@ describe('unlock page', () => {
     mocks.push.mockReset()
     mocks.stashFile.mockReset()
     mocks.stashFile.mockResolvedValue(undefined)
-    mocks.takeFile.mockReset()
-    mocks.takeFile.mockResolvedValue(null)
     mocks.clearHandoff.mockReset()
     mocks.clearHandoff.mockResolvedValue(undefined)
     mocks.submitJob.mockReset()
@@ -86,6 +79,34 @@ describe('unlock page', () => {
     expect(form.get('password')).toBe('')
   })
 
+  it('shows ReturnOriginBanner on arrival with returnTo=%2Fcompress and resets state when Change file is clicked', async () => {
+    window.history.replaceState({}, '', '/unlock?returnTo=%2Fcompress')
+    render(<UnlockPage />)
+    upload()
+
+    expect(
+      await screen.findByText(/Sent from Compress PDF after a password-protected PDF error/i),
+    ).toBeInTheDocument()
+
+    const passwordInput = screen.getByLabelText('Enter current password')
+    fireEvent.change(passwordInput, { target: { value: 'secret' } })
+    expect(passwordInput).toHaveValue('secret')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Change file' }))
+
+    expect(await screen.findByRole('button', { name: /drop/i })).toBeInTheDocument()
+    expect(screen.queryByLabelText('Enter current password')).not.toBeInTheDocument()
+  })
+
+  it('omits ReturnOriginBanner on standalone /unlock visits', async () => {
+    render(<UnlockPage />)
+    upload()
+
+    await screen.findByRole('button', { name: /Unlock PDF/ })
+    expect(screen.queryByRole('button', { name: 'Change file' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/Sent from/i)).not.toBeInTheDocument()
+  })
+
   it('shows Continue in Compress PDF when returnTo=%2Fcompress and hands off the unlocked file back', async () => {
     window.history.replaceState({}, '', '/unlock?returnTo=%2Fcompress')
     render(<UnlockPage />)
@@ -110,7 +131,10 @@ describe('unlock page', () => {
     render(<UnlockPage />)
     upload()
 
-    const submitButton = await screen.findByRole('button', { name: /Unlock PDF/ })
+    await screen.findByRole('button', { name: /Unlock PDF/ })
+    expect(screen.queryByRole('button', { name: 'Change file' })).not.toBeInTheDocument()
+
+    const submitButton = screen.getByRole('button', { name: /Unlock PDF/ })
     fireEvent.click(submitButton)
 
     expect(await screen.findByRole('heading', { name: 'PDF Unlocked!' })).toBeInTheDocument()

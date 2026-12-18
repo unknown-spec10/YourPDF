@@ -36,6 +36,8 @@ export interface PdfToOfficePageProps<TMode extends string> {
   icon: ReactNode
   options: ReadonlyArray<PdfToOfficeModeOption<TMode>>
   defaultMode: TMode
+  mode?: TMode
+  onModeChange?: (mode: TMode) => void
   title: string
   subtitle: string
   submitLabel: string
@@ -60,6 +62,7 @@ export interface PdfToOfficePageProps<TMode extends string> {
   ) => PdfToOfficeDoneOverride | null | undefined
   onStateTransition?: () => void
   onReset?: () => void
+  onBatchModeChange?: (active: boolean) => void
 }
 
 type PdfToOfficeArgs<TMode extends string> = {
@@ -74,6 +77,8 @@ export function PdfToOfficePage<TMode extends string>({
   icon,
   options,
   defaultMode,
+  mode: controlledMode,
+  onModeChange,
   title,
   subtitle,
   submitLabel,
@@ -96,14 +101,25 @@ export function PdfToOfficePage<TMode extends string>({
   getDoneOverride,
   onStateTransition,
   onReset,
+  onBatchModeChange,
 }: PdfToOfficePageProps<TMode>) {
   const isControlledFile = controlledFile !== undefined
+  const isControlledMode = controlledMode !== undefined
   const [internalFile, setInternalFile] = useState<File | null>(null)
-  const [mode, setMode] = useState<TMode>(defaultMode)
+  const [internalMode, setInternalMode] = useState<TMode>(defaultMode)
 
   const file = isControlledFile ? controlledFile : internalFile
+  const mode = isControlledMode ? controlledMode : internalMode
   const internalFileUrl = useObjectUrl(isControlledFile ? null : internalFile)
   const fileUrl = controlledFileUrl !== undefined ? controlledFileUrl : internalFileUrl
+
+  const handleModeChange = (nextMode: TMode) => {
+    if (isControlledMode) {
+      onModeChange?.(nextMode)
+    } else {
+      setInternalMode(nextMode)
+    }
+  }
 
   const submitter = useCallback(
     ({ file: selectedFile, mode: selectedMode }: PdfToOfficeArgs<TMode>) =>
@@ -155,7 +171,7 @@ export function PdfToOfficePage<TMode extends string>({
     } else {
       setInternalFile(null)
     }
-    setMode(defaultMode)
+    handleModeChange(defaultMode)
     onReset?.()
     onStateTransition?.()
     job.reset()
@@ -179,6 +195,7 @@ export function PdfToOfficePage<TMode extends string>({
       batch={batch}
       onReset={handleReset}
       onRetry={handleRetry}
+      onBatchModeChange={onBatchModeChange}
       fileMeta={resolvedFileMeta}
       job={job}
       onSubmit={handleSubmit}
@@ -214,7 +231,7 @@ export function PdfToOfficePage<TMode extends string>({
                     key={option.value}
                     type="button"
                     aria-pressed={active}
-                    onClick={() => setMode(option.value)}
+                    onClick={() => handleModeChange(option.value)}
                     className={`rounded-lg border px-3 py-2.5 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-ring cursor-pointer ${
                       active
                         ? 'border-accent bg-accent-subtle text-foreground'

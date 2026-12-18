@@ -5,7 +5,6 @@ const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
   pdfPageCount: vi.fn(),
   getDocument: vi.fn(),
-  takeFile: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
 }))
@@ -23,11 +22,7 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
   stashFiles: vi.fn().mockResolvedValue(undefined),
-  takeFile: mocks.takeFile,
-  takeFiles: async (path: string) => {
-    const file = await mocks.takeFile(path)
-    return file ? [file] : []
-  },
+  takeFiles: vi.fn().mockResolvedValue([]),
   clearHandoff: mocks.clearHandoff,
 }))
 
@@ -68,7 +63,6 @@ describe('icon-only controls carry accessible names (#58 residual)', () => {
     vi.clearAllMocks()
     urlSeq = 0
     localStorage.clear()
-    mocks.takeFile.mockResolvedValue(null)
     mocks.pdfPageCount.mockResolvedValue(3)
     mocks.getDocument.mockImplementation(() => ({
       promise: Promise.resolve({ numPages: 3, getPage: vi.fn() }),

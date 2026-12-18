@@ -21,17 +21,17 @@ import {
   TOOL_COUNT,
   TOOLS,
   detectInputFile,
+  getSuiteLayout,
   getToolSearchBadgeLabel,
-  groupToolsByTone,
   searchTools,
+  type CatalogView,
   type Tool,
   type ToolCategory,
-  type ToolSuite,
 } from '@/lib/tools'
 import { Tab, TabList, TabPanel, Tabs } from '@/components/ui/Tabs'
 import { ArrowRight, File, FileUp, Image as ImageIcon, Presentation, Search, X } from 'lucide-react'
 
-type Category = 'all' | ToolSuite
+type Category = CatalogView
 
 interface DropNotice {
   tone: 'warning' | 'danger'
@@ -203,32 +203,16 @@ function ToolsCatalogContent({
   const effectiveCategory: Category = isSearching ? 'all' : activeCategory
   const showSuiteBadge = isSearching || activeCategory === 'all'
 
-  const activeSuiteTools = useMemo(() => {
-    switch (activeCategory) {
-      case 'all':
-        return TOOLS
-      case 'pdf':
-        return PDF_TOOLS
-      case 'image':
-        return IMAGE_TOOLS
-      case 'office':
-        return OFFICE_TOOLS
-    }
-  }, [activeCategory])
+  const suiteLayout = getSuiteLayout(activeCategory)
 
   const displayedTools = useMemo(
-    () => (isSearching ? searchTools(trimmedQuery) : activeSuiteTools),
-    [isSearching, trimmedQuery, activeSuiteTools],
+    () => (isSearching ? searchTools(trimmedQuery) : suiteLayout.tools),
+    [isSearching, trimmedQuery, suiteLayout.tools],
   )
 
-  // Small suites (Image/Office ≤ 6 tools) render one flat grid; tone subheaders only
-  // earn their keep on the larger PDF/All listings.
-  const useFlatGrid = isSearching || displayedTools.length <= 6
-
-  const groupedSections = useMemo(
-    () => (useFlatGrid ? [] : groupToolsByTone(displayedTools)),
-    [useFlatGrid, displayedTools],
-  )
+  // Search results stay flat; browse views read their grouping mode from the shared suite layout helper.
+  const useFlatGrid = isSearching || suiteLayout.displayMode === 'flat'
+  const groupedSections = useFlatGrid ? [] : suiteLayout.sections
 
   const relatedOfficePdfExports = useMemo(
     () =>
@@ -367,9 +351,9 @@ function ToolsCatalogContent({
     [stashAndNavigate],
   )
 
-  const renderToolCard = (tool: Tool) => {
+  const renderToolCard = (tool: Tool, headingLevel: 'h2' | 'h3' = useFlatGrid ? 'h2' : 'h3') => {
     const Icon = tool.icon
-    const CardHeading = useFlatGrid ? 'h2' : 'h3'
+    const CardHeading = headingLevel
     const maxFiles = getToolMaxDropFiles(tool)
     const isHovered = dropTarget === tool.href
     const activeCount = dragFileCount > 0 ? dragFileCount : isHovered ? 1 : 0
@@ -597,33 +581,35 @@ function ToolsCatalogContent({
                   Clear search
                 </button>
               </div>
-            ) : useFlatGrid ? (
-              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                {displayedTools.map((tool) => renderToolCard(tool))}
-              </div>
             ) : (
               <div className="space-y-7">
-                {groupedSections.map((section) => (
-                  <section
-                    key={section.tone}
-                    aria-labelledby={`tools-section-${section.tone}`}
-                  >
-                    <div className="mb-3 flex items-baseline gap-2">
-                      <h2
-                        id={`tools-section-${section.tone}`}
-                        className="text-[14px] font-semibold tracking-tight text-foreground"
-                      >
-                        {section.label}
-                      </h2>
-                      <span className="text-[12px] font-medium text-muted">
-                        {section.tools.length}
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                      {section.tools.map((tool) => renderToolCard(tool))}
-                    </div>
-                  </section>
-                ))}
+                {useFlatGrid ? (
+                  <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                    {displayedTools.map((tool) => renderToolCard(tool, 'h2'))}
+                  </div>
+                ) : (
+                  groupedSections.map((section) => (
+                    <section
+                      key={section.tone}
+                      aria-labelledby={`tools-section-${section.tone}`}
+                    >
+                      <div className="mb-3 flex items-baseline gap-2">
+                        <h2
+                          id={`tools-section-${section.tone}`}
+                          className="text-[14px] font-semibold tracking-tight text-foreground"
+                        >
+                          {section.label}
+                        </h2>
+                        <span className="text-[12px] font-medium text-muted">
+                          {section.tools.length}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                        {section.tools.map((tool) => renderToolCard(tool, 'h3'))}
+                      </div>
+                    </section>
+                  ))
+                )}
                 {relatedOfficePdfExports.length > 0 && (
                   <section
                     aria-labelledby="tools-section-related-pdf-exports"
@@ -638,7 +624,7 @@ function ToolsCatalogContent({
                       </h2>
                     </div>
                     <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                      {relatedOfficePdfExports.map((tool) => renderToolCard(tool))}
+                      {relatedOfficePdfExports.map((tool) => renderToolCard(tool, 'h3'))}
                     </div>
                   </section>
                 )}

@@ -191,6 +191,7 @@ def validate_page_number_options(
     bates_digits: int = DEFAULT_BATES_DIGITS,
     date_format: str = DEFAULT_DATE_FORMAT,
     file_start_number: int = 1,
+    total_number: int | None = None,
 ) -> tuple[str, str]:
     """Validate page-number options and return normalized ``(color_key, template)``."""
     mode_key = (page_mode or "").strip().lower()
@@ -204,6 +205,13 @@ def validate_page_number_options(
         raise InvalidRequest("start_number must be between 1 and 1,000,000.")
     if isinstance(file_start_number, bool) or not (1 <= int(file_start_number) <= 1_000_000):
         raise InvalidRequest("file_start_number must be between 1 and 1,000,000.")
+    if total_number is not None:
+        if isinstance(total_number, bool) or not isinstance(total_number, int):
+            raise InvalidRequest("total_number must be an integer.")
+        if not (1 <= total_number <= 1_000_000):
+            raise InvalidRequest("total_number must be between 1 and 1,000,000.")
+        if total_number < start_number:
+            raise InvalidRequest("total_number must be at least start_number.")
 
     if slots is not None:
         parse_and_validate_slots(slots)

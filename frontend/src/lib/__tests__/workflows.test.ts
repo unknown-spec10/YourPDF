@@ -6,7 +6,7 @@ import {
   REPAIR_MODE_OPTIONS,
   WORKFLOW_STORAGE_KEY,
   cloneRecipe,
-  decodeWorkflowHash,
+  decodeWorkflowHashResult,
   encodeWorkflowHash,
   loadCustomRecipes,
   makeStep,
@@ -91,7 +91,7 @@ describe('workflow sharing and persistence', () => {
     const encoded = encodeWorkflowHash(source)
     expect(encoded).not.toContain('secret')
 
-    const decoded = decodeWorkflowHash(`#r=${encoded}`)
+    const decoded = decodeWorkflowHashResult(`#r=${encoded}`).recipe
     expect(decoded).not.toBeNull()
     expect(decoded?.name).toBe('My recipe')
     expect(decoded?.steps.map((step) => step.tool)).toEqual(['compress', 'protect'])
@@ -99,9 +99,11 @@ describe('workflow sharing and persistence', () => {
   })
 
   it('ignores malformed hashes instead of throwing', () => {
-    expect(decodeWorkflowHash('#nope')).toBeNull()
-    expect(decodeWorkflowHash('#r=not-base64')).toBeNull()
-    expect(decodeWorkflowHash(`#r=${btoa(JSON.stringify({ name: 'x', steps: 'no' }))}`)).toBeNull()
+    expect(decodeWorkflowHashResult('#nope').recipe).toBeNull()
+    expect(decodeWorkflowHashResult('#r=not-base64').recipe).toBeNull()
+    expect(
+      decodeWorkflowHashResult(`#r=${btoa(JSON.stringify({ name: 'x', steps: 'no' }))}`).recipe,
+    ).toBeNull()
   })
 
   it('builds a share URL on the workflows path', () => {
@@ -328,7 +330,7 @@ describe('workflow sharing and persistence', () => {
     const encoded = encodeWorkflowHash(full)
     expect(encoded).not.toContain('open-secret')
     expect(encoded).not.toContain('owner-secret')
-    const decoded = decodeWorkflowHash(`#r=${encoded}`)
+    const decoded = decodeWorkflowHashResult(`#r=${encoded}`).recipe
     expect(decoded).not.toBeNull()
     expect(decoded?.steps[3].options).toEqual({ permissions_flag: 4 })
   })
@@ -359,7 +361,7 @@ describe('workflow sharing and persistence', () => {
         .replace(/\+/g, '-')
         .replace(/\//g, '_')
         .replace(/=+$/, '')
-      expect(decodeWorkflowHash(`#r=${rawHash}`)).toBeNull()
+      expect(decodeWorkflowHashResult(`#r=${rawHash}`).recipe).toBeNull()
     }
   })
 
@@ -392,6 +394,43 @@ describe('workflow sharing and persistence', () => {
     expect(
       validateSteps([{ ...makeStep('page_numbers'), options: { skip_first: 1_000_001 } }]),
     ).toMatch(/skip first/i)
+    expect(
+      validateSteps([
+        {
+          ...makeStep('page_numbers'),
+          options: {
+            slots: { 'top-left': 'Case #42', 'bottom-right': '{bates}' },
+            bates_prefix: 'DISC-',
+            bates_digits: 6,
+            date_format: 'YYYY-MM-DD',
+          },
+        },
+      ]),
+    ).toBeNull()
+    expect(
+      validateSteps([
+        { ...makeStep('page_numbers'), options: { slots: { 'middle-center': 'Nope' } } },
+      ]),
+    ).toMatch(/zone/i)
+    expect(
+      validateSteps([{ ...makeStep('page_numbers'), options: { slots: {} } }]),
+    ).toMatch(/at least one/i)
+    expect(
+      validateSteps([
+        { ...makeStep('page_numbers'), options: { slots: { 'top-left': 'X'.repeat(121) } } },
+      ]),
+    ).toMatch(/120/i)
+    expect(
+      validateSteps([
+        { ...makeStep('page_numbers'), options: { bates_prefix: 'P'.repeat(41) } },
+      ]),
+    ).toMatch(/Bates prefix/i)
+    expect(
+      validateSteps([{ ...makeStep('page_numbers'), options: { bates_digits: 11 } }]),
+    ).toMatch(/Bates digits/i)
+    expect(
+      validateSteps([{ ...makeStep('page_numbers'), options: { date_format: '%Q' } }]),
+    ).toMatch(/date format/i)
     // a JSON bool is not a numeric permissions flag on either layer
     expect(
       validateSteps([
@@ -434,6 +473,67 @@ describe('workflow sharing and persistence', () => {
     expect(
       validateSteps([{ ...makeStep('nup'), options: { pages: '-2' } }]),
     ).toMatch(/Could not parse/i)
+    // Combined sheet geometry checks for fixed paper sizes
+    expect(
+      validateSteps([
+        {
+          ...makeStep('nup'),
+          options: { pages_per_sheet: 4, paper_size: 'a4', margin: 250, spacing: 100 },
+        },
+      ]),
+    ).toMatch(/no space for pages/i)
+    expect(
+      validateSteps([
+        {
+          ...makeStep('nup'),
+          options: { pages_per_sheet: 4, paper_size: 'letter', margin: 260, spacing: 100 },
+        },
+      ]),
+    ).toMatch(/no space for pages/i)
+    expect(
+      validateSteps([
+        {
+          ...makeStep('nup'),
+          options: { pages_per_sheet: 16, paper_size: 'a3', margin: 250, spacing: 120 },
+        },
+      ]),
+    ).toMatch(/no space for pages/i)
+    // paper_size: "auto" must not be rejected solely on default A4 dimensions
+    expect(
+      validateSteps([
+        {
+          ...makeStep('nup'),
+          options: { pages_per_sheet: 4, paper_size: 'auto', margin: 250, spacing: 100 },
+        },
+      ]),
+    ).toBeNull()
+  })
+
+  it('validates resize page options with plain-language messages', () => {
+    expect(validateSteps([makeStep('resize')])).toBeNull()
+    expect(
+      validateSteps([
+        { ...makeStep('resize'), options: { paper_size: 'custom', width: 200, height: 250, unit: 'mm' } },
+      ]),
+    ).toBeNull()
+    expect(
+      validateSteps([{ ...makeStep('resize'), options: { paper_size: 'tabloid' } }]),
+    ).toMatch(/A4, Letter, Legal, A3, A5, or Custom/)
+    expect(
+      validateSteps([{ ...makeStep('resize'), options: { orientation: 'diagonal' } }]),
+    ).toMatch(/Auto, Portrait, or Landscape/)
+    expect(
+      validateSteps([{ ...makeStep('resize'), options: { scale_mode: 'stretch' } }]),
+    ).toMatch(/fit, fill, or center/)
+    expect(
+      validateSteps([{ ...makeStep('resize'), options: { margin: 301 } }]),
+    ).toMatch(/Margin must be between 0 and 300 pt/)
+    expect(
+      validateSteps([{ ...makeStep('resize'), options: { paper_size: 'a5', margin: 220 } }]),
+    ).toMatch(/no drawable area/i)
+    expect(
+      validateSteps([{ ...makeStep('resize'), options: { paper_size: 'custom', width: 0, height: 200 } }]),
+    ).toMatch(/positive number/i)
   })
 
   it('accepts legacy position-only page_numbers and password-only protect recipes', () => {
@@ -648,7 +748,7 @@ describe('workflow sharing and persistence', () => {
     expect(stripped[0].options.image_scale).toBe(0.3)
 
     const encoded = encodeWorkflowHash(imgRecipe)
-    const decoded = decodeWorkflowHash(`#r=${encoded}`)
+    const decoded = decodeWorkflowHashResult(`#r=${encoded}`).recipe
     expect(decoded).not.toBeNull()
     expect(decoded?.steps[0].options.watermark_mode).toBe('image')
     expect(decoded?.steps[0].options.asset_key).toBeUndefined()

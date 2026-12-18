@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { IMAGE_TOOLS, OFFICE_TOOLS, PDF_TOOLS, TOOL_COUNT } from '@/lib/tools'
+import { IMAGE_TOOLS, OFFICE_TOOLS, PDF_TOOLS, TOOL_COUNT, groupToolsByTone } from '@/lib/tools'
 
 const navigationState = vi.hoisted(() => ({
   pathname: '/',
@@ -420,5 +420,60 @@ describe('Navbar tool switcher', () => {
     expect(navigationState.push).not.toHaveBeenCalled()
     expect(useAppStore.getState().pendingNavigation?.href).toBe('/merge')
     expect(mobileToggle).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('groups expanded mobile PDF tools into tone sections with counts and tone-tinted icons while keeping Image and Office flat', async () => {
+    navigationState.pathname = '/compress'
+    render(<Navbar />)
+
+    const mobileToggle = screen.getByRole('button', { name: /Toggle mobile menu/i })
+    fireEvent.click(mobileToggle)
+
+    const pdfSuiteToggle = await screen.findByRole('button', { name: /PDF tools/i })
+    expect(pdfSuiteToggle).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(pdfSuiteToggle)
+    expect(pdfSuiteToggle).toHaveAttribute('aria-expanded', 'true')
+    expect(pdfSuiteToggle).toHaveAttribute('aria-controls', 'mobile-suite-pdf')
+
+    const pdfPanel = document.getElementById('mobile-suite-pdf')!
+    expect(pdfPanel).not.toBeNull()
+    const scopedPdf = within(pdfPanel)
+
+    for (const section of groupToolsByTone(PDF_TOOLS)) {
+      const labelEl = scopedPdf.getByText(section.label)
+      expect(labelEl).toHaveClass('uppercase')
+      expect(labelEl.parentElement).toHaveTextContent(String(section.tools.length))
+    }
+
+    const pdfLinks = scopedPdf.getAllByRole('link')
+    expect(pdfLinks).toHaveLength(PDF_TOOLS.length)
+    expect(scopedPdf.queryByRole('link', { name: /Custom Workflows/i })).toBeNull()
+
+    const compressLink = scopedPdf.getByRole('link', { name: 'Compress PDF' })
+    expect(compressLink).toHaveAttribute('aria-current', 'page')
+    expect(compressLink.querySelector('.tone-optimize')).not.toBeNull()
+    expect(scopedPdf.getByRole('link', { name: 'Merge PDF' }).querySelector('.tone-organize')).not.toBeNull()
+    expect(scopedPdf.getByRole('link', { name: 'PDF to Word' }).querySelector('.tone-convert')).not.toBeNull()
+    expect(scopedPdf.getByRole('link', { name: 'Protect PDF' }).querySelector('.tone-security')).not.toBeNull()
+
+    // Image tools stay a flat list with no tone subheaders
+    const imageSuiteToggle = screen.getByRole('button', { name: /Image tools/i })
+    fireEvent.click(imageSuiteToggle)
+    const imagePanel = document.getElementById('mobile-suite-image')!
+    expect(imagePanel.tagName).toBe('UL')
+    expect(within(imagePanel).getAllByRole('link')).toHaveLength(IMAGE_TOOLS.length)
+    for (const label of ['Organize', 'Optimize', 'Convert', 'Security']) {
+      expect(within(imagePanel).queryByText(label)).toBeNull()
+    }
+
+    // Office tools stay a flat list with no tone subheaders
+    const officeSuiteToggle = screen.getByRole('button', { name: /Office tools/i })
+    fireEvent.click(officeSuiteToggle)
+    const officePanel = document.getElementById('mobile-suite-office')!
+    expect(officePanel.tagName).toBe('UL')
+    expect(within(officePanel).getAllByRole('link')).toHaveLength(OFFICE_TOOLS.length)
+    for (const label of ['Organize', 'Optimize', 'Convert', 'Security']) {
+      expect(within(officePanel).queryByText(label)).toBeNull()
+    }
   })
 })

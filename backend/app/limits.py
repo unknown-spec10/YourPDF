@@ -33,9 +33,6 @@ WEB_CONTENT_MAX_LINE_CHARS = 100_000
 # the cap and the sentence share one definition.
 MAX_PII_MATCHES = 500
 
-# Multi-file batch cap (mirrored in frontend/src/lib/limits.ts).
-MAX_BATCH_FILES = 20
-
 # Embedded image extraction stops after this many deduplicated images per job; the API notice
 # and worker share this constant so the cap and message cannot drift.
 MAX_EXTRACTED_IMAGES = 200
@@ -209,6 +206,14 @@ MAX_OFFICE_PART_MB = 200
 MAX_OFFICE_TOTAL_MB = 400
 MAX_OFFICE_ENTRIES = 4_096
 MAX_OFFICE_MERGE_FILES = 50
+
+# Bounded XLSX layout preprocessing ceilings (used when orientation != "auto" or
+# fit_to_page != "none"). Worksheet XML is streamed rather than loaded into an openpyxl
+# DOM, but we still cap uncompressed worksheet size, non-cell XML framing size, and total
+# cell count so pathological spreadsheets fail fast with HTTP 400.
+MAX_XLSX_LAYOUT_WORKSHEET_MB = 50
+MAX_XLSX_LAYOUT_FRAGMENT_MB = 8
+MAX_XLSX_LAYOUT_CELLS = 1_000_000
 
 # In-request pypdf work is bounded by what a request asks for, not only by what it uploads: a
 # ~200 KB form field could name 100,000 organize outputs (a 49 MB answer from a 2 KB PDF) or a

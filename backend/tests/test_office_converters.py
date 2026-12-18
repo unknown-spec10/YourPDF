@@ -328,16 +328,159 @@ def test_xlsx_to_pdf_applies_openpyxl_page_setup_and_cleans_up_temp_copy(
             assert not sheet["fit_to_page"]
 
 
-def test_xlsx_to_pdf_maps_openpyxl_load_error_to_http_400(client):
-    with patch("openpyxl.load_workbook", side_effect=ValueError("corrupt sheet xml")):
+def test_xlsx_to_pdf_maps_corrupt_layout_to_http_400(client):
+    # A worksheet missing the required <sheetData> element is rejected as 400.
+    missing_sheet_data = _patch_zip(
+        _make_xlsx_bytes(),
+        {
+            "xl/worksheets/sheet1.xml": (
+                b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                b'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                b'<dimension ref="A1"/>'
+                b"</worksheet>"
+            )
+        },
+    )
+    response_corrupt = client.post(
+        "/api/v1/office/xlsx-to-pdf",
+        files={"file": ("missing-data.xlsx", missing_sheet_data, XLSX_CT)},
+        data={"orientation": "landscape"},
+    )
+    assert response_corrupt.status_code == 400
+    assert "could not be opened" in response_corrupt.json()["detail"].lower()
+
+
+def test_xlsx_layout_preserves_charts_images_cdata_and_ecma376_order(client):
+    from lxml import etree
+
+    sample_pdf = _make_text_pdf_bytes(1)
+    chart_bytes = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"/>'
+    )
+    drawing_bytes = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"/>'
+    )
+    png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+    sheet_xml = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        b'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        b'<dimension ref="A1:A1"/>'
+        b'<sheetViews><sheetView workbookViewId="0"/></sheetViews>'
+        b"<sheetData>"
+        b'<row r="1"><c r="A1" t="inlineStr"><is><t><![CDATA[literal </sheetData> text]]></t></is></c></row>'
+        b"</sheetData>"
+        b'<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>'
+        b"<headerFooter><oddHeader>Header</oddHeader></headerFooter>"
+        b'<drawing r:id="rId1"/>'
+        b"<extLst/>"
+        b"</worksheet>"
+    )
+    enriched_xlsx = _patch_zip(
+        _make_xlsx_bytes(),
+        {
+            "xl/worksheets/sheet1.xml": sheet_xml,
+            "xl/charts/chart1.xml": chart_bytes,
+            "xl/drawings/drawing1.xml": drawing_bytes,
+            "xl/media/image1.png": png_bytes,
+        },
+    )
+
+    captured: dict[str, bytes] = {}
+
+    def _fake_convert(file_path: str, output_dir: str, **_kwargs) -> str:
+        with zipfile.ZipFile(file_path, "r") as zf:
+            captured["sheet1"] = zf.read("xl/worksheets/sheet1.xml")
+            captured["chart1"] = zf.read("xl/charts/chart1.xml")
+            captured["drawing1"] = zf.read("xl/drawings/drawing1.xml")
+            captured["image1"] = zf.read("xl/media/image1.png")
+        out_path = Path(output_dir) / f"{Path(file_path).stem}.pdf"
+        out_path.write_bytes(sample_pdf)
+        return str(out_path)
+
+    with (
+        patch("app.tasks.office_tasks.convert_office_to_pdf", side_effect=_fake_convert),
+        patch("openpyxl.load_workbook", side_effect=AssertionError("must not call openpyxl")),
+    ):
         response = client.post(
             "/api/v1/office/xlsx-to-pdf",
-            files={"file": ("broken.xlsx", _make_xlsx_bytes(), XLSX_CT)},
-            data={"orientation": "landscape"},
+            files={"file": ("charts.xlsx", enriched_xlsx, XLSX_CT)},
+            data={"orientation": "landscape", "fit_to_page": "fit_columns"},
         )
 
-    assert response.status_code == 400
-    assert "could not be opened" in response.json()["detail"].lower()
+    assert response.status_code == 200, response.text
+    assert captured["chart1"] == chart_bytes
+    assert captured["drawing1"] == drawing_bytes
+    assert captured["image1"] == png_bytes
+
+    root = etree.fromstring(captured["sheet1"])
+    children = [etree.QName(child).localname for child in root]
+    assert children.index("sheetPr") == 0
+    assert children.index("sheetPr") < children.index("dimension") < children.index("sheetData")
+    assert children.index("pageMargins") < children.index("pageSetup")
+    assert children.index("pageSetup") < children.index("headerFooter")
+    assert children.index("pageSetup") < children.index("drawing")
+    assert children.index("pageSetup") < children.index("extLst")
+
+    ns = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+    page_setup_pr = root.find("s:sheetPr/s:pageSetUpPr", ns)
+    assert page_setup_pr is not None
+    assert page_setup_pr.get("fitToPage") == "1"
+
+    page_setup = root.find("s:pageSetup", ns)
+    assert page_setup is not None
+    assert page_setup.get("orientation") == "landscape"
+    assert page_setup.get("fitToWidth") == "1"
+    assert page_setup.get("fitToHeight") == "0"
+
+    cell_text = root.find("s:sheetData/s:row/s:c/s:is/s:t", ns)
+    assert cell_text is not None
+    assert cell_text.text == "literal </sheetData> text"
+
+
+def test_xlsx_layout_patcher_handles_prefixed_ns_and_self_closing_sheet_data(tmp_path):
+    from lxml import etree
+
+    from app.tasks.xlsx_layout import patch_xlsx_print_settings
+
+    prefixed_sheet = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<x:worksheet xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        b'<x:sheetPr><x:tabColor rgb="FF00FF00"/></x:sheetPr>'
+        b"<x:sheetData/>"
+        b'<x:pageSetup paperSize="9" orientation="portrait"/>'
+        b"</x:worksheet>"
+    )
+    src_path = tmp_path / "prefixed.xlsx"
+    out_path = tmp_path / "patched.xlsx"
+    src_path.write_bytes(
+        _patch_zip(_make_xlsx_bytes(), {"xl/worksheets/sheet1.xml": prefixed_sheet})
+    )
+
+    patch_xlsx_print_settings(
+        str(src_path),
+        str(out_path),
+        orientation="landscape",
+        fit_to_page="fit_sheet",
+    )
+
+    with zipfile.ZipFile(out_path, "r") as zf:
+        root = etree.fromstring(zf.read("xl/worksheets/sheet1.xml"))
+
+    ns = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+    sheet_pr = root.find("s:sheetPr", ns)
+    assert sheet_pr is not None
+    assert [etree.QName(c).localname for c in sheet_pr] == ["tabColor", "pageSetUpPr"]
+    assert sheet_pr.find("s:pageSetUpPr", ns).get("fitToPage") == "1"
+
+    page_setup = root.find("s:pageSetup", ns)
+    assert page_setup is not None
+    assert page_setup.get("paperSize") == "9"
+    assert page_setup.get("orientation") == "landscape"
+    assert page_setup.get("fitToWidth") == "1"
+    assert page_setup.get("fitToHeight") == "1"
 
 
 @pytest.mark.skipif(not find_soffice(), reason="LibreOffice not installed")
@@ -1811,3 +1954,296 @@ def test_pdf_to_pptx_whitespace_only_text_counts_as_fallback_for_render_budget(
     monkeypatch.setattr(settings, "max_render_pages", 2)
     with pytest.raises(RenderBudgetExceeded):
         pdf_to_pptx_task(str(src), original_filename="whitespace.pdf", mode="editable")
+
+
+# --- PDF to PPTX page range slicing and inline OCR -------------------------------------
+
+
+@pytest.mark.parametrize("mode", ["editable", "images"])
+def test_pdf_to_pptx_pages_slicing_in_both_modes(client, mode):
+    pdf_bytes = _make_text_pdf_bytes(pages=4)
+    response = client.post(
+        "/api/v1/pdf-to-pptx",
+        files={"file": ("deck.pdf", pdf_bytes, PDF_CT)},
+        data={"mode": mode, "pages": "4, 2, 2"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["x-ocr-applied"] == "0"
+
+    prs = Presentation(io.BytesIO(response.content))
+    assert len(prs.slides) == 2
+    if mode == "editable":
+        slide_texts = [
+            " ".join(shape.text for shape in slide.shapes if shape.has_text_frame)
+            for slide in prs.slides
+        ]
+        assert "Slide 2 Title" in slide_texts[0]
+        assert "Slide 4 Title" in slide_texts[1]
+        assert "Slide 1 Title" not in " ".join(slide_texts)
+        assert "Slide 3 Title" not in " ".join(slide_texts)
+
+
+@pytest.mark.parametrize("bad_pages", ["1--3", "-2", "99", "abc"])
+def test_pdf_to_pptx_rejects_invalid_page_range(client, bad_pages):
+    response = client.post(
+        "/api/v1/pdf-to-pptx",
+        files={"file": ("deck.pdf", _make_text_pdf_bytes(pages=3), PDF_CT)},
+        data={"mode": "editable", "pages": bad_pages},
+    )
+    assert response.status_code == 400, response.text
+
+
+def test_pdf_to_pptx_images_mode_bypasses_ocr(client, monkeypatch):
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    def _fail_if_called(*args, **kwargs):
+        raise AssertionError("OCR must not run when mode is images")
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fail_if_called)
+
+    response = client.post(
+        "/api/v1/pdf-to-pptx",
+        files={"file": ("scan.pdf", _make_scanned_pdf_bytes(), PDF_CT)},
+        data={"mode": "images"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["x-ocr-applied"] == "0"
+    prs = Presentation(io.BytesIO(response.content))
+    assert len(prs.slides) == 1
+
+
+def test_pdf_to_pptx_images_mode_validates_ocr_options(client):
+    bad_language = client.post(
+        "/api/v1/pdf-to-pptx",
+        files={"file": ("scan.pdf", _make_scanned_pdf_bytes(), PDF_CT)},
+        data={"mode": "images", "language": "not-a-valid-lang"},
+    )
+    assert bad_language.status_code == 400, bad_language.text
+
+    bad_preprocess = client.post(
+        "/api/v1/pdf-to-pptx",
+        files={"file": ("scan.pdf", _make_scanned_pdf_bytes(), PDF_CT)},
+        data={"mode": "images", "ocr_mode": "always", "preprocess": "true"},
+    )
+    assert bad_preprocess.status_code == 400, bad_preprocess.text
+
+
+def test_pdf_to_pptx_editable_rejects_preprocess_with_always_ocr(client):
+    response = client.post(
+        "/api/v1/pdf-to-pptx",
+        files={"file": ("deck.pdf", _make_text_pdf_bytes(1), PDF_CT)},
+        data={"mode": "editable", "ocr_mode": "always", "preprocess": "true"},
+    )
+    assert response.status_code == 400, response.text
+    assert "clean" in response.json()["detail"].lower()
+
+
+def _make_ocred_scan_pdf_bytes(text: str = "Recognized OCR Slide Heading") -> bytes:
+    """Create a 1-page PDF with both a full-page scan image and an OCR text layer."""
+    import pymupdf
+    from PIL import Image
+
+    img_buf = io.BytesIO()
+    Image.new("RGB", (400, 300), (245, 245, 245)).save(img_buf, format="PNG")
+
+    doc = pymupdf.open()
+    try:
+        page = doc.new_page(width=612, height=792)
+        page.insert_image(page.rect, stream=img_buf.getvalue())
+        page.insert_text((72, 120), text, fontsize=22, render_mode=3)
+        return doc.tobytes()
+    finally:
+        doc.close()
+
+
+def test_pdf_to_pptx_editable_ocr_extracts_text_without_duplicating_scan_image(client, monkeypatch):
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    from app.tasks.pdf import ocr as ocr_tasks
+    from app.tasks.pdf.enhance_scan import task as enhance_task_mod
+    from app.tasks.pdf.enhance_scan.task import EnhanceScanResult
+
+    seen: dict[str, object] = {}
+    ocr_output_bytes = _make_ocred_scan_pdf_bytes("Q3 Board Review OCR Text")
+
+    def _fake_enhance(file_path, *, options, keep_input=False):
+        seen["enhance_called"] = True
+        return EnhanceScanResult(
+            data=Path(file_path).read_bytes(),
+            mode="ocr_clean",
+            pages_processed=1,
+            pages_skipped_digital=0,
+            max_deskew_deg=0.75,
+            signatures_invalidated=False,
+        )
+
+    def _fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
+        seen["ocr_mode"] = ocr_mode
+        seen["language"] = language
+        seen["lossless"] = lossless
+        Path(output_path).write_bytes(ocr_output_bytes)
+
+    monkeypatch.setattr(enhance_task_mod, "enhance_scan_task", _fake_enhance)
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fake_ocr)
+
+    response = client.post(
+        "/api/v1/pdf-to-pptx",
+        files={"file": ("scanned_deck.pdf", _make_scanned_pdf_bytes(), PDF_CT)},
+        data={"mode": "editable"},
+    )
+    assert response.status_code == 200, response.text
+    assert seen["enhance_called"] is True
+    assert seen["ocr_mode"] == "skip"
+    assert seen["language"] == "eng"
+    assert seen["lossless"] is True
+
+    assert response.headers["x-ocr-applied"] == "1"
+    assert response.headers["x-enhance-mode"] == "ocr_clean"
+    assert response.headers["x-pages-processed"] == "1"
+    assert response.headers["x-max-deskew-deg"] == "0.75"
+    assert response.headers[notices.CODE_HEADER.lower()] == notices.OCR_APPLIED
+    assert "OCR" in response.headers[notices.NOTICE_HEADER.lower()]
+
+    prs = Presentation(io.BytesIO(response.content))
+    assert len(prs.slides) == 1
+    slide = prs.slides[0]
+    pictures = [s for s in slide.shapes if s.shape_type == MSO_SHAPE_TYPE.PICTURE]
+    assert pictures == []
+    slide_text = " ".join(s.text for s in slide.shapes if s.has_text_frame)
+    assert "Q3 Board Review OCR Text" in slide_text
+
+
+def test_pdf_to_pptx_mixed_pdf_preserves_digital_images_and_ocrs_scanned_pages(client, monkeypatch):
+    import pymupdf
+    from PIL import Image
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    img_buf = io.BytesIO()
+    Image.new("RGB", (120, 80), (40, 120, 200)).save(img_buf, format="PNG")
+    img_bytes = img_buf.getvalue()
+
+    # Build a 2-page mixed PDF: page 1 digital (text + logo image), page 2 scanned (image only).
+    mixed = pymupdf.open()
+    p1 = mixed.new_page(width=612, height=792)
+    p1.insert_image(pymupdf.Rect(72, 72, 220, 150), stream=img_bytes)
+    p1.insert_text((72, 220), "Digital Slide 1", fontsize=18)
+    p2 = mixed.new_page(width=612, height=792)
+    p2.insert_image(p2.rect, stream=img_bytes)
+    mixed_bytes = mixed.tobytes()
+    mixed.close()
+
+    # Simulated OCR output keeps page 1 intact and adds invisible OCR text to page 2.
+    ocred = pymupdf.open(stream=mixed_bytes, filetype="pdf")
+    ocred[1].insert_text((72, 200), "Scanned Slide 2 OCR", fontsize=18, render_mode=3)
+    ocred_bytes = ocred.tobytes()
+    ocred.close()
+
+    def _fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
+        Path(output_path).write_bytes(ocred_bytes)
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fake_ocr)
+
+    response = client.post(
+        "/api/v1/pdf-to-pptx",
+        files={"file": ("mixed_deck.pdf", mixed_bytes, PDF_CT)},
+        data={"mode": "editable", "preprocess": "false"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["x-ocr-applied"] == "1"
+
+    prs = Presentation(io.BytesIO(response.content))
+    assert len(prs.slides) == 2
+
+    # Slide 1 (digital) keeps its embedded logo image + text.
+    s1_pics = [s for s in prs.slides[0].shapes if s.shape_type == MSO_SHAPE_TYPE.PICTURE]
+    assert len(s1_pics) == 1
+    assert "Digital Slide 1" in " ".join(s.text for s in prs.slides[0].shapes if s.has_text_frame)
+
+    # Slide 2 (scanned + OCR'd) has editable OCR text without duplicating the full-page scan image.
+    s2_pics = [s for s in prs.slides[1].shapes if s.shape_type == MSO_SHAPE_TYPE.PICTURE]
+    assert s2_pics == []
+    assert "Scanned Slide 2 OCR" in " ".join(
+        s.text for s in prs.slides[1].shapes if s.has_text_frame
+    )
+
+
+def test_pdf_to_pptx_editable_always_ocr_preserves_logo_on_scanned_page(client, monkeypatch):
+    import pymupdf
+    from PIL import Image
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    scan_buf = io.BytesIO()
+    Image.new("RGB", (400, 500), (245, 245, 245)).save(scan_buf, format="PNG")
+    logo_buf = io.BytesIO()
+    Image.new("RGB", (60, 30), (200, 30, 30)).save(logo_buf, format="PNG")
+
+    doc = pymupdf.open()
+    try:
+        page = doc.new_page(width=612, height=792)
+        page.insert_image(page.rect, stream=scan_buf.getvalue())
+        page.insert_image(pymupdf.Rect(500, 40, 560, 70), stream=logo_buf.getvalue())
+        scanned_bytes = doc.tobytes()
+    finally:
+        doc.close()
+
+    ocred = pymupdf.open(stream=scanned_bytes, filetype="pdf")
+    try:
+        ocred[0].insert_text((72, 200), "Forced OCR Slide Heading", fontsize=18, render_mode=3)
+        ocred_bytes = ocred.tobytes()
+    finally:
+        ocred.close()
+
+    seen: dict[str, object] = {}
+
+    def _fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
+        seen["ocr_mode"] = ocr_mode
+        Path(output_path).write_bytes(ocred_bytes)
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fake_ocr)
+
+    response = client.post(
+        "/api/v1/pdf-to-pptx",
+        files={"file": ("always_scan.pdf", scanned_bytes, PDF_CT)},
+        data={
+            "mode": "editable",
+            "ocr_mode": "always",
+            "preprocess": "false",
+            "language": "eng",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert seen["ocr_mode"] == "force"
+    assert response.headers["x-ocr-applied"] == "1"
+    prs = Presentation(io.BytesIO(response.content))
+    slide = prs.slides[0]
+    pictures = [s for s in slide.shapes if s.shape_type == MSO_SHAPE_TYPE.PICTURE]
+    # The full-page scan image is skipped, but the small logo remains.
+    assert len(pictures) == 1
+    assert "Forced OCR Slide Heading" in " ".join(s.text for s in slide.shapes if s.has_text_frame)
+
+
+def test_pdf_to_pptx_subset_selection_passes_render_budget(client, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "max_render_pages", 2)
+    pdf_bytes = _make_text_pdf_bytes(pages=4)
+
+    resp_all = client.post(
+        "/api/v1/pdf-to-pptx",
+        files={"file": ("deck.pdf", pdf_bytes, PDF_CT)},
+        data={"mode": "images", "pages": "all"},
+    )
+    assert resp_all.status_code == 400, resp_all.text
+
+    resp_subset = client.post(
+        "/api/v1/pdf-to-pptx",
+        files={"file": ("deck.pdf", pdf_bytes, PDF_CT)},
+        data={"mode": "images", "pages": "1-2"},
+    )
+    assert resp_subset.status_code == 200, resp_subset.text
+    prs = Presentation(io.BytesIO(resp_subset.content))
+    assert len(prs.slides) == 2

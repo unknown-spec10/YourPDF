@@ -10,6 +10,7 @@ export interface InlineOcrSettingsProps {
     | 'availableLanguages'
     | 'maxLanguages'
     | 'loadedFromServer'
+    | 'languagesLoading'
     | 'selectedLanguages'
     | 'setSelectedLanguages'
     | 'ocrMode'
@@ -20,16 +21,19 @@ export interface InlineOcrSettingsProps {
     | 'preprocessDisabled'
   >
   languageInputId: string
+  disabled?: boolean
 }
 
 export default function InlineOcrSettings({
   options,
   languageInputId,
+  disabled = false,
 }: InlineOcrSettingsProps) {
   const {
     availableLanguages,
     maxLanguages,
     loadedFromServer,
+    languagesLoading,
     selectedLanguages,
     setSelectedLanguages,
     ocrMode,
@@ -40,9 +44,12 @@ export default function InlineOcrSettings({
     preprocessDisabled,
   } = options
 
+  const effectiveOcrDisabled = disabled || ocrDisabled
+  const effectivePreprocessDisabled = disabled || preprocessDisabled
+
   return (
     <>
-      <div className="flex flex-col gap-1.5">
+      <div className={`flex flex-col gap-1.5 ${disabled ? 'opacity-50' : ''}`}>
         <span className="text-xs font-semibold uppercase tracking-wider text-muted">
           OCR Mode
         </span>
@@ -58,8 +65,9 @@ export default function InlineOcrSettings({
                 key={option.value}
                 type="button"
                 aria-pressed={active}
+                disabled={disabled}
                 onClick={() => setOcrMode(option.value)}
-                className={`rounded-md px-2 py-1.5 text-xs transition-colors focus:outline-none focus:ring-2 focus:ring-ring ${
+                className={`rounded-md px-2 py-1.5 text-xs transition-colors focus:outline-none focus:ring-2 focus:ring-ring disabled:cursor-not-allowed ${
                   active
                     ? 'bg-accent font-semibold text-accent-foreground shadow-sm'
                     : 'font-medium text-muted hover:text-foreground'
@@ -72,7 +80,7 @@ export default function InlineOcrSettings({
         </div>
       </div>
 
-      <div className="flex flex-col gap-1.5">
+      <div className={`flex flex-col gap-1.5 ${disabled ? 'opacity-50' : ''}`}>
         <label
           htmlFor={languageInputId}
           className="text-xs font-semibold uppercase tracking-wider text-muted"
@@ -87,25 +95,30 @@ export default function InlineOcrSettings({
           inputId={languageInputId}
           ariaLabel="Document language"
           showServerCount={loadedFromServer}
-          disabled={ocrDisabled}
+          disabled={effectiveOcrDisabled || languagesLoading}
         />
+        {languagesLoading && (
+          <p role="status" className="text-[11px] text-muted">
+            Loading server languages...
+          </p>
+        )}
       </div>
 
       <div
         className={`rounded-lg border border-border bg-surface p-3.5 space-y-1.5 ${
-          ocrDisabled ? 'opacity-50' : ''
+          effectiveOcrDisabled ? 'opacity-50' : ''
         }`}
       >
         <label
           className={`flex items-center gap-2.5 ${
-            preprocessDisabled ? 'cursor-not-allowed' : 'cursor-pointer'
+            effectivePreprocessDisabled ? 'cursor-not-allowed' : 'cursor-pointer'
           }`}
         >
           <input
             type="checkbox"
             aria-label="Clean up scans before OCR"
-            checked={preprocessDisabled ? false : preprocess}
-            disabled={preprocessDisabled}
+            checked={effectivePreprocessDisabled ? false : preprocess}
+            disabled={effectivePreprocessDisabled}
             onChange={(event) => setPreprocess(event.target.checked)}
             className="h-4 w-4 rounded accent-accent disabled:cursor-not-allowed"
           />

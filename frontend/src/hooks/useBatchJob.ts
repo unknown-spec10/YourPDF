@@ -40,9 +40,18 @@ export interface BatchItem {
 
 type BatchAccept = Record<string, readonly string[]>
 
+export interface BatchFormContext {
+  /** Position of this file in the ordered batch queue. */
+  index: number
+  /** Ordered files in the queue when this item began processing. */
+  files: readonly File[]
+  /** Aborted when the batch or this item is cancelled. */
+  signal: AbortSignal
+}
+
 export interface BatchConfig {
   endpoint: string
-  buildFormData: (file: File) => FormData
+  buildFormData: (file: File, context: BatchFormContext) => FormData | Promise<FormData>
   /** Defaults to BATCH_CONCURRENCY. Light tools pass LIGHT_BATCH_CONCURRENCY. */
   concurrency?: number
   /** Name for a JSON result (PDF→Markdown). Falls back to `<operation>_<stem>.md`. */
@@ -59,7 +68,7 @@ export interface BatchConfig {
  */
 interface RunConfig {
   endpoint: string
-  buildFormData: (file: File) => FormData
+  buildFormData: (file: File, context: BatchFormContext) => FormData | Promise<FormData>
   concurrency: number
   jsonName?: (file: File) => string
   operation: string
@@ -95,6 +104,7 @@ export interface BatchJob {
   clearZipError: () => void
   addFiles: (incoming: File[]) => AddFilesResult
   removeFile: (id: string) => void
+  replaceFile: (id: string, file: File) => void
   start: () => Promise<void>
   retryFailed: () => Promise<void>
   retryItem: (id: string) => Promise<void>
@@ -156,7 +166,7 @@ function isAbortError(error: unknown): boolean {
   return (error as { name?: string } | null)?.name === 'AbortError'
 }
 
-class BatchItemError extends Error {
+export class BatchItemError extends Error {
   readonly code: string | null
 
   constructor(message: string, code: string | null) {
@@ -382,6 +392,29 @@ export function useBatchJob({
     [commit, revoke],
   )
 
+  const replaceFile = useCallback(
+    (id: string, nextFile: File) => {
+      if (runningRef.current) return
+      const target = itemsRef.current.find((item) => item.id === id)
+      if (!target || target.status === 'processing') return
+      revoke(target)
+      setDownloadedIds((prev) => {
+        if (!prev.has(id)) return prev
+        const next = new Set(prev)
+        next.delete(id)
+        return next
+      })
+      setZipError(null)
+      setAddMessage(null)
+      commit((current) =>
+        current.map((item) =>
+          item.id === id ? { id: item.id, file: nextFile, status: 'queued' } : item,
+        ),
+      )
+    },
+    [commit, revoke],
+  )
+
   const processItem = useCallback(
     async (id: string, token: number, config: RunConfig) => {
       const item = itemsRef.current.find((candidate) => candidate.id === id)
@@ -420,16 +453,28 @@ export function useBatchJob({
       )
 
       try {
-        const response = await withBusyRetry(
-          () =>
-            fetch(`${API_URL}${config.endpoint}`, {
-              method: 'POST',
-              body: config.buildFormData(item.file),
-              signal: controller.signal,
-              headers: { ...apiKeyHeaders(), 'X-Batch-Job': 'true' },
-            }),
-          controller.signal,
+        const queueSnapshot = itemsRef.current
+        const queueFiles = queueSnapshot.map((candidate) => candidate.file)
+        const queueIndex = Math.max(
+          0,
+          queueSnapshot.findIndex((candidate) => candidate.id === id),
         )
+        const response = await withBusyRetry(async () => {
+          const body = await config.buildFormData(item.file, {
+            index: queueIndex,
+            files: queueFiles,
+            signal: controller.signal,
+          })
+          if (controller.signal.aborted) {
+            throw new DOMException('The operation was aborted.', 'AbortError')
+          }
+          return fetch(`${API_URL}${config.endpoint}`, {
+            method: 'POST',
+            body,
+            signal: controller.signal,
+            headers: { ...apiKeyHeaders(), 'X-Batch-Job': 'true' },
+          })
+        }, controller.signal)
 
         if (!response.ok) {
           const { message, code } = await parseJobError(response)
@@ -603,7 +648,7 @@ export function useBatchJob({
     async (id: string) => {
       if (runningRef.current) return
       const target = itemsRef.current.find((item) => item.id === id)
-      if (!target || target.status !== 'error') return
+      if (!target || (target.status !== 'error' && target.status !== 'queued')) return
 
       setZipError(null)
       setAddMessage(null)
@@ -808,6 +853,7 @@ export function useBatchJob({
       clearZipError,
       addFiles,
       removeFile,
+      replaceFile,
       start,
       retryFailed,
       retryItem,
@@ -830,6 +876,7 @@ export function useBatchJob({
       clearZipError,
       addFiles,
       removeFile,
+      replaceFile,
       start,
       retryFailed,
       retryItem,

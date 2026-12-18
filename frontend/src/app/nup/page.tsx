@@ -3,6 +3,7 @@
 import AppLink from '@/components/AppLink'
 import { useEffect, useMemo, useState } from 'react'
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowLeft,
   ArrowRight,
@@ -23,6 +24,7 @@ import { outputFileName } from '@/lib/filenames'
 import { formatPages, pluralize } from '@/lib/format'
 import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
 import {
+  DEFAULT_NUP_SAMPLE_SIZE,
   NUP_BORDER_COLOR_OPTIONS,
   NUP_MAX_MARGIN_PT,
   NUP_MAX_SPACING_PT,
@@ -31,7 +33,8 @@ import {
   NUP_PAGES_PER_SHEET_OPTIONS,
   NUP_PAPER_SIZE_OPTIONS,
   borderColorHex,
-  orderSheetCells,
+  computeNupCellRects,
+  placeSheetCells,
   resolveNupSheetGeometry,
   type NupBorderColor,
   type NupOrder,
@@ -112,10 +115,9 @@ export default function NupPage() {
   const [pagesInput, setPagesInput] = useState('all')
   const [currentSheet, setCurrentSheet] = useState(1)
   const [formError, setFormError] = useState<string | null>(null)
-  const [sampleSize, setSampleSize] = useState<{ width: number; height: number }>({
-    width: 595.276,
-    height: 841.89,
-  })
+  const [sampleSize, setSampleSize] = useState<{ width: number; height: number }>(() => ({
+    ...DEFAULT_NUP_SAMPLE_SIZE,
+  }))
 
   const fileUrl = useObjectUrl(file)
   const { doc } = usePdfDocument(fileUrl)
@@ -175,14 +177,17 @@ export default function NupPage() {
     }
   }, [doc, firstSelectedPage])
 
+  const effectiveMargin = parsedMargin.error ? 0 : parsedMargin.value
+  const effectiveSpacing = parsedSpacing.error ? 0 : parsedSpacing.value
+
   const geometry = useMemo(
     () =>
       resolveNupSheetGeometry({
         pagesPerSheet,
         paperSize,
         orientation,
-        margin: parsedMargin.error ? 0 : parsedMargin.value,
-        spacing: parsedSpacing.error ? 0 : parsedSpacing.value,
+        margin: effectiveMargin,
+        spacing: effectiveSpacing,
         sampleWidth: sampleSize.width,
         sampleHeight: sampleSize.height,
       }),
@@ -190,13 +195,16 @@ export default function NupPage() {
       pagesPerSheet,
       paperSize,
       orientation,
-      parsedMargin.error,
-      parsedMargin.value,
-      parsedSpacing.error,
-      parsedSpacing.value,
+      effectiveMargin,
+      effectiveSpacing,
       sampleSize.width,
       sampleSize.height,
     ],
+  )
+
+  const cellRects = useMemo(
+    () => computeNupCellRects(geometry, effectiveMargin, effectiveSpacing),
+    [geometry, effectiveMargin, effectiveSpacing],
   )
 
   const totalSheets = useMemo(() => {
@@ -209,8 +217,13 @@ export default function NupPage() {
   const activeSheetCells = useMemo(() => {
     const start = (clampedSheet - 1) * pagesPerSheet
     const slice = selectedPages.slice(start, start + pagesPerSheet)
-    return orderSheetCells(slice, geometry.cols, geometry.rows, order)
+    return placeSheetCells(slice, geometry.cols, geometry.rows, order)
   }, [clampedSheet, pagesPerSheet, selectedPages, geometry.cols, geometry.rows, order])
+
+  const placedCellByIndex = useMemo(
+    () => new Map(activeSheetCells.map((cell) => [cell.cellIdx, cell])),
+    [activeSheetCells],
+  )
 
   const geometryError =
     !parsedMargin.error && !parsedSpacing.error && !geometry.valid
@@ -237,6 +250,16 @@ export default function NupPage() {
     setFile(null)
     setCurrentSheet(1)
     setFormError(null)
+    setPagesInput('all')
+    setSampleSize({ ...DEFAULT_NUP_SAMPLE_SIZE })
+    job.reset()
+  }
+
+  const handleBatchEscalate = () => {
+    setFile(null)
+    setCurrentSheet(1)
+    setFormError(null)
+    setSampleSize({ ...DEFAULT_NUP_SAMPLE_SIZE })
     job.reset()
   }
 
@@ -286,9 +309,6 @@ export default function NupPage() {
       borderColor !== 'gray' ||
       pagesTrimmed.toLowerCase() !== 'all')
 
-  const sheetPaddingPctX = Math.min(20, (Math.max(0, parsedMargin.value) / geometry.sheetWidth) * 100)
-  const sheetPaddingPctY = Math.min(20, (Math.max(0, parsedMargin.value) / geometry.sheetHeight) * 100)
-  const gridGapPx = Math.max(0, Math.min(28, Math.round(parsedSpacing.value * 0.65)))
   const strokeHex = borderColorHex(borderColor)
 
   return (
@@ -296,6 +316,7 @@ export default function NupPage() {
       icon={<LayoutGrid className="h-5 w-5" />}
       title="Multiple Pages per Sheet"
       subtitle="Arrange multiple PDF pages onto one sheet for handouts or printing."
+      mobileLayout="canvas-first"
       file={file}
       onFileAccepted={(next) => {
         setFile(next)
@@ -321,6 +342,7 @@ export default function NupPage() {
         operation: 'nup',
       }}
       onReset={handleReset}
+      onBatchEscalate={handleBatchEscalate}
       onRetry={job.reset}
       hasUnsavedChanges={hasUnsavedChanges}
       fileMeta={fileMetaParts.join(' · ')}
@@ -456,7 +478,7 @@ export default function NupPage() {
                     }`}
                   >
                     <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span className="whitespace-nowrap">{opt.label}</span>
+                    <span className="text-center">{opt.label}</span>
                   </button>
                 )
               })}
@@ -615,55 +637,164 @@ export default function NupPage() {
             <div className="flex items-center justify-center rounded-xl border border-border bg-background p-4 sm:p-6 min-h-[360px]">
               <div
                 data-testid="nup-sheet-preview"
-                className="w-full bg-white rounded-md shadow-lg transition-all"
+                className="relative w-full overflow-hidden bg-white rounded-md shadow-lg"
                 style={{
                   maxWidth: geometry.isLandscape ? '620px' : '420px',
                   aspectRatio: `${geometry.sheetWidth} / ${geometry.sheetHeight}`,
-                  padding: `${sheetPaddingPctY}% ${sheetPaddingPctX}%`,
                 }}
               >
-                <div
-                  data-testid="nup-sheet-grid"
-                  className="grid w-full h-full"
-                  style={{
-                    gridTemplateColumns: `repeat(${geometry.cols}, minmax(0, 1fr))`,
-                    gridTemplateRows: `repeat(${geometry.rows}, minmax(0, 1fr))`,
-                    gap: `${gridGapPx}px`,
-                  }}
-                >
-                  {activeSheetCells.map((pageNum, cellIdx) => (
-                    <div
-                      key={`${clampedSheet}-${cellIdx}-${pageNum ?? 'empty'}`}
-                      data-testid={pageNum !== null ? `nup-cell-page-${pageNum}` : `nup-cell-empty-${cellIdx}`}
-                      className="relative flex items-center justify-center overflow-hidden rounded-[2px] bg-neutral-50"
-                      style={{
-                        border:
-                          border && pageNum !== null
-                            ? `1.5px solid ${strokeHex}`
-                            : '1px dashed rgba(148, 148, 148, 0.28)',
-                      }}
-                    >
-                      {pageNum !== null ? (
-                        <>
-                          <PdfThumbnailCanvas
-                            doc={doc}
-                            page={pageNum}
-                            title={`Page ${pageNum}`}
-                            eager
-                          />
-                          <span
-                            aria-hidden="true"
-                            className="pointer-events-none absolute top-1 right-1.5 rounded bg-white/85 px-1 font-mono text-[10px] font-medium tabular-nums text-neutral-600 shadow-xs"
-                          >
-                            {pageNum}
-                          </span>
-                        </>
-                      ) : (
-                        <span className="font-mono text-[10px] text-neutral-400">Empty</span>
-                      )}
+                {!geometry.valid ? (
+                  <div
+                    data-testid="nup-invalid-geometry"
+                    className="flex h-full w-full flex-col items-center justify-center gap-2.5 p-6 text-center bg-neutral-50"
+                  >
+                    <div className="flex h-10 w-10 items-center justify-center rounded-full bg-danger/10 text-danger">
+                      <AlertTriangle className="h-5 w-5" aria-hidden="true" />
                     </div>
-                  ))}
-                </div>
+                    <p className="text-sm font-semibold text-neutral-900">
+                      No space left for pages
+                    </p>
+                    <p className="max-w-[260px] text-xs leading-relaxed text-neutral-600">
+                      Margins and spacing exceed the sheet dimensions. Reduce margins or spacing, or choose a larger paper size.
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    <div data-testid="nup-sheet-grid" className="relative h-full w-full">
+                      {cellRects.map((rect) => {
+                        const cell = placedCellByIndex.get(rect.index)
+                        const pageNum = cell?.pageNum ?? null
+                        return (
+                          <div
+                            key={
+                              pageNum !== null
+                                ? `${clampedSheet}-page-${pageNum}-${cell?.occurrence ?? 0}`
+                                : `${clampedSheet}-empty-${rect.index}`
+                            }
+                            data-testid={
+                              pageNum !== null
+                                ? `nup-cell-page-${pageNum}`
+                                : `nup-cell-empty-${rect.index}`
+                            }
+                            className="absolute flex items-center justify-center overflow-hidden rounded-[2px] bg-neutral-50"
+                            style={{
+                              left: `${rect.leftPct}%`,
+                              top: `${rect.topPct}%`,
+                              width: `${rect.widthPct}%`,
+                              height: `${rect.heightPct}%`,
+                            }}
+                          >
+                            {pageNum !== null ? (
+                              <>
+                                <PdfThumbnailCanvas
+                                  doc={doc}
+                                  page={pageNum}
+                                  title={`Page ${pageNum}`}
+                                  eager
+                                />
+                                <span
+                                  aria-hidden="true"
+                                  className="pointer-events-none absolute top-1 right-1.5 rounded bg-white/85 px-1 font-mono text-[10px] font-medium tabular-nums text-neutral-600 shadow-xs"
+                                >
+                                  {pageNum}
+                                </span>
+                              </>
+                            ) : (
+                              <span className="font-mono text-[10px] text-neutral-400">Empty</span>
+                            )}
+                          </div>
+                        )
+                      })}
+                    </div>
+
+                    {/* Synchronized true-scale SVG overlay for sheet margins, gutters, and page borders */}
+                    <svg
+                      data-testid="nup-sheet-overlay"
+                      aria-hidden="true"
+                      viewBox={`0 0 ${geometry.sheetWidth} ${geometry.sheetHeight}`}
+                      preserveAspectRatio="none"
+                      className="pointer-events-none absolute inset-0 z-10 h-full w-full"
+                    >
+                      {effectiveMargin > 0 && (
+                        <rect
+                          data-testid="nup-margin-guide"
+                          x={effectiveMargin}
+                          y={effectiveMargin}
+                          width={Math.max(0, geometry.sheetWidth - 2 * effectiveMargin)}
+                          height={Math.max(0, geometry.sheetHeight - 2 * effectiveMargin)}
+                          fill="none"
+                          stroke="rgba(148, 148, 148, 0.55)"
+                          strokeWidth={1}
+                          strokeDasharray="4 3"
+                          vectorEffect="non-scaling-stroke"
+                        />
+                      )}
+
+                      {effectiveSpacing > 0 &&
+                        Array.from({ length: Math.max(0, geometry.cols - 1) }, (_, colIdx) => {
+                          const x =
+                            effectiveMargin +
+                            (colIdx + 1) * geometry.cellWidth +
+                            colIdx * effectiveSpacing +
+                            effectiveSpacing / 2
+                          return (
+                            <line
+                              key={`vgutter-${colIdx}`}
+                              x1={x}
+                              y1={effectiveMargin}
+                              x2={x}
+                              y2={geometry.sheetHeight - effectiveMargin}
+                              stroke="rgba(148, 148, 148, 0.4)"
+                              strokeWidth={1}
+                              strokeDasharray="3 3"
+                              vectorEffect="non-scaling-stroke"
+                            />
+                          )
+                        })}
+
+                      {effectiveSpacing > 0 &&
+                        Array.from({ length: Math.max(0, geometry.rows - 1) }, (_, rowIdx) => {
+                          const y =
+                            effectiveMargin +
+                            (rowIdx + 1) * geometry.cellHeight +
+                            rowIdx * effectiveSpacing +
+                            effectiveSpacing / 2
+                          return (
+                            <line
+                              key={`hgutter-${rowIdx}`}
+                              x1={effectiveMargin}
+                              y1={y}
+                              x2={geometry.sheetWidth - effectiveMargin}
+                              y2={y}
+                              stroke="rgba(148, 148, 148, 0.4)"
+                              strokeWidth={1}
+                              strokeDasharray="3 3"
+                              vectorEffect="non-scaling-stroke"
+                            />
+                          )
+                        })}
+
+                      {cellRects.map((rect) => {
+                        const pageNum = placedCellByIndex.get(rect.index)?.pageNum ?? null
+                        const showBorder = border && pageNum !== null
+                        return (
+                          <rect
+                            key={`cell-outline-${rect.index}`}
+                            x={rect.x0}
+                            y={rect.y0}
+                            width={rect.width}
+                            height={rect.height}
+                            fill="none"
+                            stroke={showBorder ? strokeHex : 'rgba(148, 148, 148, 0.35)'}
+                            strokeWidth={showBorder ? 1.5 : 1}
+                            strokeDasharray={showBorder ? undefined : '3 3'}
+                            vectorEffect="non-scaling-stroke"
+                          />
+                        )
+                      })}
+                    </svg>
+                  </>
+                )}
               </div>
             </div>
 

@@ -4,7 +4,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   submitJob: vi.fn(),
-  takeFile: vi.fn(),
   takeFiles: vi.fn(),
   stashFile: vi.fn(),
   stashFiles: vi.fn(),
@@ -40,13 +39,7 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
   stashFiles: mocks.stashFiles,
-  takeFile: mocks.takeFile,
-  takeFiles: async (path: string) => {
-    const multi = await mocks.takeFiles(path)
-    if (Array.isArray(multi)) return multi
-    const file = await mocks.takeFile(path)
-    return file ? [file] : []
-  },
+  takeFiles: mocks.takeFiles,
   clearHandoff: mocks.clearHandoff,
 }))
 
@@ -55,6 +48,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
   return { ...actual, submitJob: mocks.submitJob }
 })
 
+import { resetOcrLanguagesCache } from '@/lib/ocr'
 import { loadCustomRecipes } from '@/lib/workflows'
 import WorkflowsPage from '../workflows/page'
 
@@ -92,9 +86,9 @@ function stepLabels() {
 describe('Custom Workflows page', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    resetOcrLanguagesCache()
     window.localStorage.clear()
-    mocks.takeFile.mockResolvedValue(null)
-    mocks.takeFiles.mockResolvedValue(undefined)
+    mocks.takeFiles.mockResolvedValue([])
     mocks.stashFiles.mockResolvedValue(undefined)
     mocks.submitJob.mockResolvedValue(pdfResponse())
     mocks.failZip = false
@@ -1822,6 +1816,35 @@ describe('Custom Workflows page', () => {
     expect(ownerInput.type).toBe('password')
   })
 
+  it('defers fetching /api/v1/ocr/languages until an OCR workflow step is added', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        languages: [
+          { code: 'eng', label: 'English' },
+          { code: 'deu', label: 'German' },
+        ],
+        max_languages: 3,
+      }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    try {
+      render(<WorkflowsPage />)
+
+      const languageCalls = () =>
+        fetchMock.mock.calls.filter(([url]) => String(url).includes('/api/v1/ocr/languages'))
+
+      expect(languageCalls()).toHaveLength(0)
+
+      // Adding an OCR preset activates OCR language fetching once.
+      fireEvent.click(await screen.findByRole('button', { name: /OCR English & Compress/ }))
+
+      await waitFor(() => expect(languageCalls()).toHaveLength(1))
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
   it('renders shared Opacity (%), Pages, and Rotation (°) fields consistently across watermark modes with mode-specific rotation fallbacks', async () => {
     const payload = {
       id: 'wm-shared-fields',
@@ -1891,4 +1914,5 @@ describe('Custom Workflows page', () => {
       window.history.replaceState(null, '', window.location.pathname)
     }
   })
+
 })

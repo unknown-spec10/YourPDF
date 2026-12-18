@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { clearHandoff, stashFile, stashFiles, takeFile, takeFiles } from '../handoff'
+import { clearHandoff, stashFile, stashFiles, takeFiles } from '../handoff'
 
 /**
  * Minimal in-memory IndexedDB mock sufficient to test schema v3 upgrades,
- * multi-file `stashFiles`/`takeFiles`, backward-compatible `stashFile`/`takeFile`,
+ * multi-file `stashFiles`/`takeFiles`, single-file `stashFile` with `takeFiles`,
  * trailing-slash normalization, and 30-minute TTL expiry.
  */
 function installMockIndexedDB(initialVersion = 0, initialData: Record<string, unknown> = {}) {
@@ -121,14 +121,15 @@ describe('handoff IndexedDB v3', () => {
     await expect(takeFiles('/compress')).resolves.toEqual([])
   })
 
-  it('keeps stashFile and takeFile backward-compatible', async () => {
+  it('pairs single-file stashFile with takeFiles', async () => {
     installMockIndexedDB()
     const file = new File(['%PDF-1'], 'single.pdf', { type: 'application/pdf' })
 
     await stashFile('/sign', file)
-    const taken = await takeFile('/sign/')
-    expect(taken?.name).toBe('single.pdf')
-    await expect(takeFile('/sign')).resolves.toBeNull()
+    const taken = await takeFiles('/sign/')
+    expect(taken).toHaveLength(1)
+    expect(taken[0]?.name).toBe('single.pdf')
+    await expect(takeFiles('/sign')).resolves.toEqual([])
   })
 
   it('purges stale v2 entries during v2-to-v3 schema migration', async () => {

@@ -1,5 +1,7 @@
 export type WatermarkMode = 'text' | 'image'
 
+export type WatermarkLayer = 'over' | 'below'
+
 export type WatermarkPosition =
   | 'top-left'
   | 'top-center'
@@ -37,6 +39,24 @@ export const WATERMARK_REF_WIDTH = 612
 
 export const MAX_WATERMARK_IMAGE_BYTES = 5 * 1024 * 1024
 
+export const WATERMARK_IMAGE_SCALE_MIN = 0.05
+export const WATERMARK_IMAGE_SCALE_MAX = 1.0
+export const WATERMARK_ROTATION_MIN = 0
+export const WATERMARK_ROTATION_MAX = 359
+export const WATERMARK_FONT_SIZE_MIN = 12
+export const WATERMARK_FONT_SIZE_MAX = 200
+
+/** Extensions accepted by PDF watermark endpoints (`backend/app/routers/pdf.py`). */
+export const PDF_WATERMARK_IMAGE_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp'] as const
+
+/** Extensions accepted by the image watermark endpoint (`backend/app/routers/image.py`). */
+export const IMAGE_WATERMARK_EXTENSIONS = [
+  ...PDF_WATERMARK_IMAGE_EXTENSIONS,
+  '.heic',
+  '.heif',
+  '.avif',
+] as const
+
 const ACCEPTED_IMAGE_TYPES: readonly string[] = [
   'image/png',
   'image/jpeg',
@@ -46,7 +66,37 @@ const ACCEPTED_IMAGE_TYPES: readonly string[] = [
   'image/avif',
 ]
 
-const ACCEPTED_IMAGE_EXTENSIONS = /\.(png|jpe?g|webp|heic|heif|avif)$/i
+export const WATERMARK_FONT_OPTIONS = [
+  { value: 'Helvetica', label: 'Helvetica' },
+  { value: 'Helvetica-Bold', label: 'Helvetica Bold' },
+  { value: 'Helvetica-Oblique', label: 'Helvetica Italic' },
+  { value: 'Helvetica-BoldOblique', label: 'Helvetica Bold Italic' },
+  { value: 'Times-Roman', label: 'Times Roman' },
+  { value: 'Times-Bold', label: 'Times Bold' },
+  { value: 'Times-Italic', label: 'Times Italic' },
+  { value: 'Times-BoldItalic', label: 'Times Bold Italic' },
+  { value: 'Courier', label: 'Courier' },
+  { value: 'Courier-Bold', label: 'Courier Bold' },
+  { value: 'Courier-Oblique', label: 'Courier Italic' },
+  { value: 'Courier-BoldOblique', label: 'Courier Bold Italic' },
+] as const
+
+export const PDF_WATERMARK_COLOR_OPTIONS: readonly WatermarkColorOption[] = [
+  { value: 'gray', label: 'Gray', hex: '#808080' },
+  { value: 'red', label: 'Red', hex: '#DC2626' },
+  { value: 'green', label: 'Green', hex: '#16A34A' },
+  { value: 'blue', label: 'Blue', hex: '#2563EB' },
+  { value: 'black', label: 'Black', hex: '#111111' },
+]
+
+export const PDF_WATERMARK_COLOR_HEX: Record<string, string> = Object.fromEntries(
+  PDF_WATERMARK_COLOR_OPTIONS.map((opt) => [opt.value, opt.hex]),
+)
+
+export const WATERMARK_LAYER_OPTIONS: ReadonlyArray<{ value: WatermarkLayer; label: string }> = [
+  { value: 'over', label: 'Over content' },
+  { value: 'below', label: 'Below content' },
+]
 
 export const POSITION_OPTIONS: { value: WatermarkPosition; label: string }[] = [
   { value: 'top-left', label: 'Top Left' },
@@ -79,8 +129,10 @@ export function imageFormatLabel(file: File): string {
 }
 
 export function validateWatermarkImage(file: File): string | null {
+  const lowerName = file.name.toLowerCase()
   const validType =
-    ACCEPTED_IMAGE_TYPES.includes(file.type) || ACCEPTED_IMAGE_EXTENSIONS.test(file.name)
+    ACCEPTED_IMAGE_TYPES.includes(file.type) ||
+    IMAGE_WATERMARK_EXTENSIONS.some((ext) => lowerName.endsWith(ext))
   if (!validType) {
     return 'Please select a PNG, JPG, WEBP, HEIC, HEIF, or AVIF image.'
   }

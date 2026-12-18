@@ -16,6 +16,12 @@ const FRONTEND_ROOT = existsSync(resolve(process.cwd(), 'src', 'app'))
   : resolve(process.cwd(), 'frontend')
 const APP_DIR = resolve(FRONTEND_ROOT, 'src', 'app')
 const WORKFLOWS_LIB = resolve(FRONTEND_ROOT, 'src', 'lib', 'workflows.ts')
+const DOMAIN_COPY_LIBS = [
+  'metadata.ts',
+  'pageNumbers.ts',
+  'protect.ts',
+  'watermark.ts',
+].map((file) => resolve(FRONTEND_ROOT, 'src', 'lib', file))
 const BACKEND_NOTICES = resolve(FRONTEND_ROOT, '..', 'backend', 'app', 'notices.py')
 
 function toolPageFiles(): string[] {
@@ -33,6 +39,10 @@ function uiCopyFiles(): Array<{ path: string; rel: string }> {
       rel: file.replace(`${APP_DIR}/`, ''),
     })),
     { path: WORKFLOWS_LIB, rel: 'lib/workflows.ts' },
+    ...DOMAIN_COPY_LIBS.map((file) => ({
+      path: file,
+      rel: file.replace(`${FRONTEND_ROOT}/`, '').replaceAll('\\', '/'),
+    })),
   ]
 }
 
@@ -70,6 +80,9 @@ describe('plain-language copy guardrails', () => {
     const files = uiCopyFiles()
     expect(files.length).toBeGreaterThan(1)
     expect(files.some((entry) => entry.rel === 'lib/workflows.ts')).toBe(true)
+    for (const name of ['metadata.ts', 'pageNumbers.ts', 'protect.ts', 'watermark.ts']) {
+      expect(files.some((entry) => entry.rel.endsWith(`/lib/${name}`))).toBe(true)
+    }
 
     const violations: string[] = []
     for (const { path, rel } of files) {

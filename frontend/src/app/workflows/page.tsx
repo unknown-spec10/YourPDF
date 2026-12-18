@@ -77,37 +77,10 @@ import {
   type OcrMode,
 } from '@/lib/ocr'
 import {
-  ALL_PROTECT_PERMISSIONS_FLAG,
   BUILTIN_RECIPES,
   MAX_WORKFLOW_STEPS,
-  METADATA_MODE_OPTIONS,
-  METADATA_STANDARD_FIELDS,
-  PAGE_NUMBER_COLOR_OPTIONS,
-  PAGE_NUMBER_FONT_OPTIONS,
-  PAGE_NUMBER_FONT_SIZE_MAX,
-  PAGE_NUMBER_FONT_SIZE_MIN,
-  PAGE_NUMBER_FORMAT_MAX_LENGTH,
-  PAGE_NUMBER_FORMAT_PRESETS,
-  PAGE_NUMBER_MARGIN_MAX,
-  PAGE_NUMBER_MARGIN_MIN,
-  PAGE_NUMBER_MODE_OPTIONS,
-  PAGE_NUMBER_POSITION_OPTIONS,
-  PAGE_NUMBER_START_MAX,
-  PAGE_NUMBER_START_MIN,
-  PROTECT_PERMISSION_OPTIONS,
   REPAIR_MODE_OPTIONS,
   TOOL_LABELS,
-  WATERMARK_COLOR_OPTIONS,
-  WATERMARK_COLOR_PRESET_HEX,
-  WATERMARK_FONT_OPTIONS,
-  WATERMARK_FONT_SIZE_MAX,
-  WATERMARK_FONT_SIZE_MIN,
-  WATERMARK_IMAGE_EXTENSIONS,
-  WATERMARK_IMAGE_MAX_BYTES,
-  WATERMARK_LAYER_OPTIONS,
-  WATERMARK_POSITION_OPTIONS,
-  WATERMARK_ROTATION_MAX,
-  WATERMARK_ROTATION_MIN,
   cloneRecipe,
   decodeWorkflowHashResult,
   encodeWorkflowHash,
@@ -132,6 +105,35 @@ import {
   type WorkflowStep,
   type WorkflowTool,
 } from '@/lib/workflows'
+import { METADATA_MODE_OPTIONS, METADATA_STANDARD_FIELDS } from '@/lib/metadata'
+import {
+  PAGE_NUMBER_COLOR_OPTIONS,
+  PAGE_NUMBER_FONT_OPTIONS,
+  PAGE_NUMBER_FONT_SIZE_MAX,
+  PAGE_NUMBER_FONT_SIZE_MIN,
+  PAGE_NUMBER_FORMAT_MAX_LENGTH,
+  PAGE_NUMBER_FORMAT_PRESETS,
+  PAGE_NUMBER_MARGIN_MAX,
+  PAGE_NUMBER_MARGIN_MIN,
+  PAGE_NUMBER_MODE_OPTIONS,
+  PAGE_NUMBER_POSITION_OPTIONS,
+  PAGE_NUMBER_START_MAX,
+  PAGE_NUMBER_START_MIN,
+} from '@/lib/pageNumbers'
+import { ALL_PROTECT_PERMISSIONS_FLAG, PROTECT_PERMISSION_OPTIONS } from '@/lib/protect'
+import {
+  MAX_WATERMARK_IMAGE_BYTES,
+  PDF_WATERMARK_COLOR_HEX,
+  PDF_WATERMARK_COLOR_OPTIONS,
+  PDF_WATERMARK_IMAGE_EXTENSIONS,
+  POSITION_OPTIONS,
+  WATERMARK_FONT_OPTIONS,
+  WATERMARK_FONT_SIZE_MAX,
+  WATERMARK_FONT_SIZE_MIN,
+  WATERMARK_LAYER_OPTIONS,
+  WATERMARK_ROTATION_MAX,
+  WATERMARK_ROTATION_MIN,
+} from '@/lib/watermark'
 import { resolvePreviewHex } from '@/lib/watermarkTypography'
 import {
   NUP_BORDER_COLOR_OPTIONS,
@@ -1304,19 +1306,21 @@ function StepOptions({
     const isImageMode = isImageWatermarkStep(step)
     const watermarkAdvancedErrors = countFieldErrors(fieldErrors, WATERMARK_ADVANCED_FIELDS)
     const rawColor = String(step.options.color ?? 'gray')
-    const isPresetColor = WATERMARK_COLOR_OPTIONS.some((opt) => opt.value === rawColor.toLowerCase())
-    const previewHex = resolvePreviewHex(rawColor, WATERMARK_COLOR_PRESET_HEX, '#808080')
+    const isPresetColor = PDF_WATERMARK_COLOR_OPTIONS.some(
+      (opt) => opt.value === rawColor.toLowerCase(),
+    )
+    const previewHex = resolvePreviewHex(rawColor, PDF_WATERMARK_COLOR_HEX, '#808080')
 
     const handlePickImage = (selected: File[]) => {
       const picked = selected[0]
       if (!picked) return
       const lowerName = picked.name.toLowerCase()
-      const hasValidExt = WATERMARK_IMAGE_EXTENSIONS.some((ext) => lowerName.endsWith(ext))
+      const hasValidExt = PDF_WATERMARK_IMAGE_EXTENSIONS.some((ext) => lowerName.endsWith(ext))
       if (!hasValidExt) {
         setAssetError('Only PNG, JPG, JPEG, and WEBP images are supported.')
         return
       }
-      if (picked.size > WATERMARK_IMAGE_MAX_BYTES) {
+      if (picked.size > MAX_WATERMARK_IMAGE_BYTES) {
         setAssetError('Watermark image must be 5 MB or smaller.')
         return
       }
@@ -1592,7 +1596,7 @@ function StepOptions({
                       }
                       className={`h-7 min-w-0 flex-1 rounded-md border bg-background px-1.5 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.color))}`}
                     >
-                      {WATERMARK_COLOR_OPTIONS.map((option) => (
+                      {PDF_WATERMARK_COLOR_OPTIONS.map((option) => (
                         <option key={option.value} value={option.value}>
                           {option.label}
                         </option>
@@ -1655,7 +1659,7 @@ function StepOptions({
           const currentLayer = String(step.options.layer ?? 'over')
           const isTiled = Boolean(step.options.tile ?? false)
           const posLabel =
-            WATERMARK_POSITION_OPTIONS.find((opt) => opt.value === currentPos)?.label ?? 'Center'
+            POSITION_OPTIONS.find((opt) => opt.value === currentPos)?.label ?? 'Center'
           const layerLabel =
             WATERMARK_LAYER_OPTIONS.find((opt) => opt.value === currentLayer)?.label ??
             'Over content'
@@ -1695,7 +1699,7 @@ function StepOptions({
                       onChange={(event) => onChange('position', event.target.value)}
                       className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs text-foreground disabled:opacity-50 ${controlBorderClass(Boolean(fieldErrors.position))}`}
                     >
-                      {WATERMARK_POSITION_OPTIONS.map((option) => (
+                      {POSITION_OPTIONS.map((option) => (
                         <option key={option.value} value={option.value}>
                           {option.label}
                         </option>

@@ -3,7 +3,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
-  takeFile: vi.fn(),
   takeFiles: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
@@ -20,13 +19,7 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
   stashFiles: vi.fn().mockResolvedValue(undefined),
-  takeFile: mocks.takeFile,
-  takeFiles: async (path: string) => {
-    const multi = await mocks.takeFiles(path)
-    if (Array.isArray(multi)) return multi
-    const file = await mocks.takeFile(path)
-    return file ? [file] : []
-  },
+  takeFiles: mocks.takeFiles,
   clearHandoff: mocks.clearHandoff,
 }))
 
@@ -191,8 +184,7 @@ describe('Compare page', () => {
     mocks.pdfPageCanvasRenders = 0
     mocks.pdfPageCanvasRenderLog = []
     mocks.usePdfDocument.mockReturnValue({ doc: {}, pageCount: 3, error: null, loading: false })
-    mocks.takeFile.mockResolvedValue(null)
-    mocks.takeFiles.mockResolvedValue(undefined)
+    mocks.takeFiles.mockResolvedValue([])
     mocks.submitJob.mockImplementation((endpoint: string) => {
       if (endpoint.includes('/compare/visual')) {
         return Promise.resolve(imageResponse())

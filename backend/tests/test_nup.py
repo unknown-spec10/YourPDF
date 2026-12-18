@@ -413,6 +413,68 @@ def test_workflow_spec_accepts_and_validates_nup_step():
     with pytest.raises(InvalidRequest):
         validate_steps([{"tool": "nup", "options": {"border": "yes"}}])
 
+    # Combined sheet geometry checks for fixed paper sizes fail during validation
+    with pytest.raises(InvalidRequest, match="no space for pages"):
+        validate_steps(
+            [
+                {
+                    "tool": "nup",
+                    "options": {
+                        "pages_per_sheet": 4,
+                        "paper_size": "a4",
+                        "margin": 250,
+                        "spacing": 100,
+                    },
+                }
+            ]
+        )
+
+    with pytest.raises(InvalidRequest, match="no space for pages"):
+        validate_steps(
+            [
+                {
+                    "tool": "nup",
+                    "options": {
+                        "pages_per_sheet": 4,
+                        "paper_size": "letter",
+                        "margin": 260,
+                        "spacing": 100,
+                    },
+                }
+            ]
+        )
+
+    with pytest.raises(InvalidRequest, match="no space for pages"):
+        validate_steps(
+            [
+                {
+                    "tool": "nup",
+                    "options": {
+                        "pages_per_sheet": 16,
+                        "paper_size": "a3",
+                        "margin": 250,
+                        "spacing": 120,
+                    },
+                }
+            ]
+        )
+
+    # paper_size="auto" must not be rejected solely on default A4 dimensions
+    auto_steps = validate_steps(
+        [
+            {
+                "tool": "nup",
+                "options": {
+                    "pages_per_sheet": 4,
+                    "paper_size": "auto",
+                    "margin": 250,
+                    "spacing": 100,
+                },
+            }
+        ]
+    )
+    assert auto_steps[0]["options"]["paper_size"] == "auto"
+
 
 def test_workflow_engine_chains_rotate_nup_page_numbers(tmp_path: Path):
     src = tmp_path / "deck.pdf"
@@ -614,3 +676,39 @@ def test_workflow_engine_runs_nup_in_process_without_spawning_nup_worker(
         assert "PAGE_04_MARKER" in text
     finally:
         doc.close()
+
+
+def test_workflow_endpoint_rejects_invalid_nup_geometry_before_execution(client, monkeypatch):
+    import app.routers.pdf as pdf_router
+
+    called = False
+
+    def _fail_if_called(*args, **kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("workflow worker should not be invoked for invalid N-up geometry")
+
+    monkeypatch.setattr(pdf_router, "workflow_task", _fail_if_called)
+
+    pdf_bytes = _make_numbered_pdf(4)
+    steps = json.dumps(
+        [
+            {
+                "tool": "nup",
+                "options": {
+                    "pages_per_sheet": 4,
+                    "paper_size": "a4",
+                    "margin": 250,
+                    "spacing": 100,
+                },
+            }
+        ]
+    )
+    response = client.post(
+        "/api/v1/workflow/run",
+        files=[("files", ("slides.pdf", pdf_bytes, "application/pdf"))],
+        data={"steps": steps},
+    )
+    assert response.status_code == 400
+    assert "no space for pages" in response.text.lower()
+    assert not called

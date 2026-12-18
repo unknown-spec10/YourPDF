@@ -275,3 +275,60 @@ def test_endpoint_corrupt_pdf_returns_400(client):
     )
     assert response.status_code == 422
     assert response.json()["code"] == "CORRUPT_PDF"
+
+
+@pytest.mark.parametrize("raw", [None, "", "   ", "\t\n"])
+def test_parse_page_rotations_none_and_blank_return_none(raw):
+    from app.tasks.pdf.pages_spec import parse_page_rotations
+
+    assert parse_page_rotations(raw, total_pages=5) is None
+
+
+def test_parse_page_rotations_enforces_entry_cap(monkeypatch):
+    from app.tasks.pdf import pages_spec
+
+    monkeypatch.setattr(pages_spec, "source_page_cap", lambda: 2)
+    assert pages_spec.parse_page_rotations({"1": 90, "2": 180}, total_pages=5) == {
+        1: 90.0,
+        2: 180.0,
+    }
+    with pytest.raises(InvalidRequest) as exc_info:
+        pages_spec.parse_page_rotations({"1": 90, "2": 180, "3": 270}, total_pages=5)
+    assert exc_info.value.http_status == 400
+    assert "at most 2 page entries" in exc_info.value.detail
+
+    monkeypatch.setattr(pages_spec, "source_page_cap", lambda: 0)
+    assert pages_spec.parse_page_rotations({"1": 90, "2": 180, "3": 270}, total_pages=5) == {
+        1: 90.0,
+        2: 180.0,
+        3: 270.0,
+    }
+
+
+def test_parse_page_rotations_page_zero_vs_out_of_range():
+    from app.tasks.pdf.pages_spec import parse_page_rotations
+
+    with pytest.raises(InvalidRequest) as zero_exc:
+        parse_page_rotations({"0": 90}, total_pages=2)
+    assert zero_exc.value.http_status == 400
+    assert "1-based integer" in zero_exc.value.detail
+
+    with pytest.raises(InvalidRequest) as oob_exc:
+        parse_page_rotations({"3": 90}, total_pages=2)
+    assert oob_exc.value.http_status == 400
+    assert "out of range" in oob_exc.value.detail
+
+
+def test_rotate_task_rejects_over_cap_page_rotations(monkeypatch):
+    from app.tasks.pdf import pages_spec
+
+    pdf_bytes = _make_multipage_pdf([(200, 300), (200, 300)])
+    monkeypatch.setattr(pages_spec, "source_page_cap", lambda: 2)
+    with pytest.raises(InvalidRequest) as exc_info:
+        _run_task(
+            pdf_bytes,
+            rotation=None,
+            page_rotations={"1": 90, "2": 180, "3": 270},
+        )
+    assert exc_info.value.http_status == 400
+    assert "at most 2 page entries" in exc_info.value.detail

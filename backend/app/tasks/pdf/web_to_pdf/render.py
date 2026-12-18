@@ -648,38 +648,6 @@ def _fetch_one_stylesheet(
         return stylesheet_url, SsrfError("Could not fetch the stylesheet.")
 
 
-def _fetch_url_document(url: str, fetcher: SafeUrlFetcher) -> tuple[str, str, str]:
-    """Fetch a public webpage and its bounded external CSS, rewriting relative asset URLs."""
-    raw_html, final_url = fetcher.fetch_html_document(url)
-    _reject_pathological_lines(raw_html)
-
-    rewritten_html, stylesheet_urls = _scan_and_rewrite_raw_html(
-        raw_html, final_url, max_stylesheets=MAX_STYLESHEETS
-    )
-    fetched_stylesheets: list[tuple[str, tuple[str, str] | SsrfError]] = []
-
-    if len(stylesheet_urls) == 1:
-        fetched_stylesheets = [_fetch_one_stylesheet(fetcher, stylesheet_urls[0])]
-    elif len(stylesheet_urls) > 1:
-        worker_count = min(_MAX_FETCH_WORKERS, len(stylesheet_urls))
-        with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as executor:
-            futures = [
-                executor.submit(_fetch_one_stylesheet, fetcher, s_url) for s_url in stylesheet_urls
-            ]
-            fetched_stylesheets = [future.result() for future in futures]
-
-    linked_css_parts: list[str] = []
-    for stylesheet_url, outcome in fetched_stylesheets:
-        if isinstance(outcome, SsrfError):
-            logger.warning("Skipping external stylesheet %s: %s", stylesheet_url, outcome)
-            continue
-        css_text, css_final_url = outcome
-        _reject_pathological_lines(css_text)
-        linked_css_parts.append(_rewrite_relative_css_urls(css_text, css_final_url))
-
-    return rewritten_html, "\n".join(linked_css_parts), final_url
-
-
 def _render_markdown_parts(
     markdown: str,
     *,
@@ -714,31 +682,6 @@ def _render_markdown_parts(
     return _document(body, css, lang), user_css
 
 
-def render_markdown(
-    markdown: str,
-    *,
-    page_size: str,
-    orientation: str,
-    margins: str,
-    preset: str,
-    header_text: str | None = None,
-    footer_text: str | None = None,
-    show_page_numbers: bool = False,
-) -> str:
-    """Render Markdown to a complete, sanitized HTML document."""
-    html_doc, _user_css = _render_markdown_parts(
-        markdown,
-        page_size=page_size,
-        orientation=orientation,
-        margins=margins,
-        preset=preset,
-        header_text=header_text,
-        footer_text=footer_text,
-        show_page_numbers=show_page_numbers,
-    )
-    return html_doc
-
-
 def _render_html_parts(
     html: str,
     *,
@@ -769,33 +712,6 @@ def _render_html_parts(
         show_page_numbers=show_page_numbers,
     )
     return _document(body, css, lang), combined_user_css
-
-
-def render_html(
-    html: str,
-    *,
-    page_size: str,
-    orientation: str,
-    margins: str,
-    extra_css: str = "",
-    base_url: str | None = None,
-    header_text: str | None = None,
-    footer_text: str | None = None,
-    show_page_numbers: bool = False,
-) -> str:
-    """Sanitize an HTML document and add page geometry plus defensive print CSS."""
-    html_doc, _user_css = _render_html_parts(
-        html,
-        page_size=page_size,
-        orientation=orientation,
-        margins=margins,
-        extra_css=extra_css,
-        base_url=base_url,
-        header_text=header_text,
-        footer_text=footer_text,
-        show_page_numbers=show_page_numbers,
-    )
-    return html_doc
 
 
 def _prepare_url_document(

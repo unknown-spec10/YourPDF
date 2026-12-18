@@ -1142,3 +1142,47 @@ def test_default_compress_omits_transform_flags(client: TestClient, monkeypatch)
     assert "-dFastWebView=true" not in cmd
     assert response.headers["x-job-code"] == "ALREADY_OPTIMIZED"
     assert response.content == original
+
+
+def test_ghostscript_commands_pass_dsafer_in_preset_and_target_modes(tmp_path: Path, monkeypatch):
+    import app.tasks.pdf.compress as compress
+
+    monkeypatch.setattr(compress, "_resolve_ghostscript_binary", lambda: "gs")
+
+    # 1. Target-size command builder (_gs_command) includes -dSAFER before -sDEVICE=pdfwrite.
+    cmd = compress._gs_command("in.pdf", "out.pdf", 110, "/ebook", grayscale=True)
+    assert "-dSAFER" in cmd
+    assert cmd.index("-dSAFER") < cmd.index("-sDEVICE=pdfwrite")
+
+    # 2. Both preset mode and target-size mode invocations through compress_pdf_task pass -dSAFER.
+    original = _image_pdf()
+    seen_cmds: list[list[str]] = []
+
+    def fake_run_tool(argv, timeout):
+        seen_cmds.append(list(argv))
+        output = next(part.split("=", 1)[1] for part in argv if part.startswith("-sOutputFile="))
+        Path(output).write_bytes(original)
+
+    monkeypatch.setattr(compress, "run_tool", fake_run_tool)
+
+    preset_src = tmp_path / "preset.pdf"
+    preset_src.write_bytes(original)
+    compress_pdf_task(str(preset_src), "medium", original_filename="preset.pdf")
+    assert len(seen_cmds) == 1
+    assert "-dSAFER" in seen_cmds[0]
+    assert seen_cmds[0].index("-dSAFER") < seen_cmds[0].index("-sDEVICE=pdfwrite")
+
+    seen_cmds.clear()
+    target_src = tmp_path / "target.pdf"
+    target_src.write_bytes(original)
+    compress_pdf_task(
+        str(target_src),
+        "medium",
+        original_filename="target.pdf",
+        target_kb=10,
+        grayscale=True,
+    )
+    assert len(seen_cmds) >= 1
+    for invoked in seen_cmds:
+        assert "-dSAFER" in invoked
+        assert invoked.index("-dSAFER") < invoked.index("-sDEVICE=pdfwrite")

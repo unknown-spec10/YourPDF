@@ -5,7 +5,6 @@ const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
   push: vi.fn(),
   stashFile: vi.fn(),
-  takeFile: vi.fn(),
   getDocument: vi.fn(),
 }))
 
@@ -21,7 +20,6 @@ vi.mock('next/navigation', () => ({
 
 vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
-  takeFile: mocks.takeFile,
   clearHandoff: vi.fn(),
   stashFiles: vi.fn().mockResolvedValue(undefined),
   takeFiles: vi.fn().mockResolvedValue([]),
@@ -74,7 +72,6 @@ function selectFile() {
 describe('PDF to Markdown page', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mocks.takeFile.mockResolvedValue(null)
     mocks.getDocument.mockImplementation(() => ({
       promise: Promise.resolve({ numPages: 5, getPage: vi.fn() }),
       destroy: vi.fn(),

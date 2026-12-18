@@ -773,7 +773,6 @@ describe('CropImagePage mobile quick bar', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     stubMobileViewport(true)
-    mocks.takeFile.mockResolvedValue(null)
     mocks.submitJob.mockResolvedValue(imageResponse())
     URL.createObjectURL = vi.fn(() => 'blob:photo')
     URL.revokeObjectURL = vi.fn()

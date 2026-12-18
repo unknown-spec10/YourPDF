@@ -3,6 +3,8 @@ import { Shield, ShieldCheck } from 'lucide-react'
 export interface MetadataStripBadgeProps {
   /** Parsed value of `X-Metadata-Stripped`; renders nothing when null or undefined. */
   metadataStripped: boolean | null | undefined
+  /** Whether metadata was present in the source; false hides the badge when nothing was stripped. */
+  metadataPresent?: boolean | null
   /** Hide when metadata stripping does not apply (for example, SVG conversions). */
   hidden?: boolean
   className?: string
@@ -15,10 +17,14 @@ export interface MetadataStripBadgeProps {
  */
 export default function MetadataStripBadge({
   metadataStripped,
+  metadataPresent = null,
   hidden = false,
   className = '',
 }: MetadataStripBadgeProps) {
   if (hidden || metadataStripped === null || metadataStripped === undefined) {
+    return null
+  }
+  if (!metadataStripped && metadataPresent === false) {
     return null
   }
 

@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
   push: vi.fn(),
-  takeFile: vi.fn(),
   clearHandoff: vi.fn(),
 }))
 
@@ -17,11 +16,7 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/lib/handoff', () => ({
   stashFile: vi.fn().mockResolvedValue(undefined),
   stashFiles: vi.fn().mockResolvedValue(undefined),
-  takeFile: mocks.takeFile,
-  takeFiles: async (path: string) => {
-    const file = await mocks.takeFile(path)
-    return file ? [file] : []
-  },
+  takeFiles: vi.fn().mockResolvedValue([]),
   clearHandoff: mocks.clearHandoff,
 }))
 
@@ -136,7 +131,6 @@ describe('EditPdfPage workspace recovery, inline unlock, and form hydration', ()
 
   beforeEach(() => {
     vi.clearAllMocks()
-    mocks.takeFile.mockResolvedValue(null)
     fetchMock = vi.fn<typeof fetch>().mockResolvedValue(makeInspectOk())
     vi.stubGlobal('fetch', fetchMock)
     mocks.submitJob.mockResolvedValue(makePdfResponse())

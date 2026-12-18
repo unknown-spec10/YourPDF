@@ -6,7 +6,6 @@ const mocks = vi.hoisted(() => ({
   pathname: '/merge',
   stashFile: vi.fn(),
   stashFiles: vi.fn(),
-  takeFile: vi.fn(),
   takeFiles: vi.fn(),
   clearHandoff: vi.fn(),
   submitJob: vi.fn(),
@@ -22,7 +21,6 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
   stashFiles: mocks.stashFiles,
-  takeFile: mocks.takeFile,
   takeFiles: mocks.takeFiles,
   clearHandoff: mocks.clearHandoff,
 }))
@@ -105,7 +103,6 @@ describe('Centralized inline PDF unlock in /edit, /merge, and /workflows', () =>
     vi.clearAllMocks()
     mocks.encryptedFileNames = new Set()
     mocks.canvasViewerProps = null
-    mocks.takeFile.mockResolvedValue(null)
     mocks.takeFiles.mockResolvedValue([])
     mocks.stashFile.mockResolvedValue(undefined)
     mocks.stashFiles.mockResolvedValue(undefined)

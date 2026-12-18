@@ -167,7 +167,10 @@ export default function CompressImagePage() {
           ) : null}
           {job.metadataStripped !== null ? (
             <span className="mt-2 flex justify-center">
-              <MetadataStripBadge metadataStripped={job.metadataStripped} />
+              <MetadataStripBadge
+                metadataStripped={job.metadataStripped}
+                metadataPresent={job.metadataPresent}
+              />
             </span>
           ) : null}
         </>

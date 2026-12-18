@@ -196,6 +196,7 @@ export default function ConvertImagePage() {
             <span className="mt-2 flex justify-center">
               <MetadataStripBadge
                 metadataStripped={job.metadataStripped}
+                metadataPresent={job.metadataPresent}
                 hidden={hideMetadataBadge}
               />
             </span>

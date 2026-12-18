@@ -19,7 +19,6 @@ import {
   usePdfDocumentCache,
   usePdfEncryptedFiles,
   usePdfPageCount,
-  usePdfPageCounts,
   usePdfPageCountsWithStatus,
   type PdfPageCountEntry,
   type PdfSource,
@@ -414,7 +413,7 @@ describe('usePdfDocument cache', () => {
   })
 })
 
-describe('usePdfPageCount and usePdfPageCounts', () => {
+describe('usePdfPageCount and usePdfPageCountsWithStatus', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     vi.stubGlobal(
@@ -581,7 +580,7 @@ describe('usePdfPageCount and usePdfPageCounts', () => {
     }
 
     function MultiConsumer({ entries }: { entries: PdfPageCountEntry[] }) {
-      const counts = usePdfPageCounts(entries)
+      const { counts } = usePdfPageCountsWithStatus(entries)
       return (
         <div>
           <span data-testid="counts">{JSON.stringify(counts)}</span>
@@ -599,7 +598,7 @@ describe('usePdfPageCount and usePdfPageCounts', () => {
         JSON.stringify({ k1: 3, k2: 5, k3: 7 }),
       )
     })
-    // N = 3 files -> exactly 3 getDocument calls across usePdfPageCounts + PdfPagePreview
+    // N = 3 files -> exactly 3 getDocument calls across usePdfPageCountsWithStatus + PdfPagePreview
     expect(pdf.getDocument).toHaveBeenCalledTimes(3)
 
     // Reorder entries -> zero extra getDocument or destroy calls
@@ -626,7 +625,7 @@ describe('usePdfPageCount and usePdfPageCounts', () => {
     expect(destroys[2]).toHaveBeenCalledTimes(1)
   })
 
-  it('falls back once to /api/v1/pdf-info in usePdfPageCounts and aborts on entry removal or unmount', async () => {
+  it('falls back once to /api/v1/pdf-info in usePdfPageCountsWithStatus and aborts on entry removal or unmount', async () => {
     const signals: AbortSignal[] = []
     pdf.getDocument.mockImplementation(() => ({
       promise: Promise.reject(new Error('Encrypted PDF')),
@@ -657,7 +656,7 @@ describe('usePdfPageCount and usePdfPageCounts', () => {
     }
 
     const { rerender, unmount } = renderHook(
-      ({ entries }: { entries: PdfPageCountEntry[] }) => usePdfPageCounts(entries),
+      ({ entries }: { entries: PdfPageCountEntry[] }) => usePdfPageCountsWithStatus(entries).counts,
       { initialProps: { entries: [entryA, entryB] } },
     )
 

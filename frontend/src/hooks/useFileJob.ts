@@ -59,6 +59,8 @@ export interface UseFileJobReturn<TArgs> {
   compressionStrategy: string | null
   /** Whether image metadata was stripped (`X-Metadata-Stripped`), or null when not reported. */
   metadataStripped: boolean | null
+  /** Whether source metadata was detected (`X-Metadata-Present`), or null when not reported. */
+  metadataPresent: boolean | null
   isDone: boolean
   isError: boolean
 }
@@ -85,6 +87,7 @@ export function useFileJob<TArgs>(
   const [noticeCode, setNoticeCode] = useState<string | null>(null)
   const [compressionStrategy, setCompressionStrategy] = useState<string | null>(null)
   const [metadataStripped, setMetadataStripped] = useState<boolean | null>(null)
+  const [metadataPresent, setMetadataPresent] = useState<boolean | null>(null)
   const [downloadUrl, setDownloadUrl] = useState<string | null>(null)
   const [resultBlob, setResultBlob] = useState<Blob | null>(null)
   const [fileName, setFileName] = useState<string | null>(null)
@@ -122,6 +125,7 @@ export function useFileJob<TArgs>(
       setNoticeCode(null)
       setCompressionStrategy(null)
       setMetadataStripped(null)
+      setMetadataPresent(null)
       setIsError(false)
       setIsDone(false)
       setData(null)
@@ -144,6 +148,10 @@ export function useFileJob<TArgs>(
         const rawMetadataStripped = res.headers.get('x-metadata-stripped')?.trim().toLowerCase()
         setMetadataStripped(
           rawMetadataStripped === 'true' ? true : rawMetadataStripped === 'false' ? false : null,
+        )
+        const rawMetadataPresent = res.headers.get('x-metadata-present')?.trim().toLowerCase()
+        setMetadataPresent(
+          rawMetadataPresent === 'true' ? true : rawMetadataPresent === 'false' ? false : null,
         )
         const contentType = res.headers.get('content-type') ?? ''
         if (contentType.includes('application/json')) {
@@ -175,7 +183,8 @@ export function useFileJob<TArgs>(
           setSubmitError(null)
           setErrorCode(null)
           setCompressionStrategy(null)
-          setMetadataStripped(null)
+              setMetadataStripped(null)
+          setMetadataPresent(null)
           setIsDone(false)
           setIsError(false)
           return true
@@ -204,6 +213,7 @@ export function useFileJob<TArgs>(
     setNoticeCode(null)
     setCompressionStrategy(null)
     setMetadataStripped(null)
+    setMetadataPresent(null)
     setIsDone(false)
     setIsError(false)
   }, [revokeUrl])
@@ -222,6 +232,7 @@ export function useFileJob<TArgs>(
     noticeCode,
     compressionStrategy,
     metadataStripped,
+    metadataPresent,
     isDone,
     isError,
   }

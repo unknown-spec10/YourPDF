@@ -277,28 +277,32 @@ describe('useFileJob', () => {
   it('parses x-metadata-stripped and resets it on submit, abort, and reset', async () => {
     const submitter = vi
       .fn()
-      .mockResolvedValueOnce(fileResponse('a.jpg', { 'x-metadata-stripped': 'true' }))
-      .mockResolvedValueOnce(fileResponse('b.jpg', { 'x-metadata-stripped': 'false' }))
+      .mockResolvedValueOnce(fileResponse('a.jpg', { 'x-metadata-stripped': 'true', 'x-metadata-present': 'true' }))
+      .mockResolvedValueOnce(fileResponse('b.jpg', { 'x-metadata-stripped': 'false', 'x-metadata-present': 'true' }))
       .mockRejectedValueOnce(Object.assign(new Error('aborted'), { name: 'AbortError' }))
       .mockResolvedValueOnce(fileResponse('c.jpg'))
     const { result } = renderHook(() => useFileJob(submitter))
 
     expect(result.current.metadataStripped).toBeNull()
+    expect(result.current.metadataPresent).toBeNull()
 
     await act(async () => {
       await result.current.submit('first')
     })
     expect(result.current.metadataStripped).toBe(true)
+    expect(result.current.metadataPresent).toBe(true)
 
     await act(async () => {
       await result.current.submit('second')
     })
     expect(result.current.metadataStripped).toBe(false)
+    expect(result.current.metadataPresent).toBe(true)
 
     await act(async () => {
       await result.current.submit('aborted')
     })
     expect(result.current.metadataStripped).toBeNull()
+    expect(result.current.metadataPresent).toBeNull()
 
     await act(async () => {
       await result.current.submit('no-header')
@@ -315,5 +319,6 @@ describe('useFileJob', () => {
       result.current.reset()
     })
     expect(result.current.metadataStripped).toBeNull()
+    expect(result.current.metadataPresent).toBeNull()
   })
 })

@@ -22,6 +22,16 @@ describe('MetadataStripBadge', () => {
     expect(container).toBeEmptyDOMElement()
   })
 
+  it('hides the preserved badge when no metadata was present and shows it when present', () => {
+    const { container, rerender } = render(
+      <MetadataStripBadge metadataStripped={false} metadataPresent={false} />,
+    )
+    expect(container).toBeEmptyDOMElement()
+
+    rerender(<MetadataStripBadge metadataStripped={false} metadataPresent={true} />)
+    expect(screen.getByText('Metadata preserved')).toBeInTheDocument()
+  })
+
   it('renders nothing when hidden is true', () => {
     const { container, rerender } = render(
       <MetadataStripBadge metadataStripped={true} hidden />,

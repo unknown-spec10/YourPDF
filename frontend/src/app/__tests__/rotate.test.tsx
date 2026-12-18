@@ -5,7 +5,6 @@ const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   pathname: '/rotate',
   stashFile: vi.fn(),
-  takeFile: vi.fn(),
   clearHandoff: vi.fn(),
   usePdfDocument: vi.fn(),
 }))
@@ -19,11 +18,7 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
   stashFiles: vi.fn().mockResolvedValue(undefined),
-  takeFile: mocks.takeFile,
-  takeFiles: async (path: string) => {
-    const file = await mocks.takeFile(path)
-    return file ? [file] : []
-  },
+  takeFiles: vi.fn().mockResolvedValue([]),
   clearHandoff: mocks.clearHandoff,
 }))
 
@@ -56,7 +51,6 @@ function dropPdf(file: File) {
 describe('Rotate PDF recovery controls', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mocks.takeFile.mockResolvedValue(null)
     mocks.stashFile.mockResolvedValue(undefined)
     mocks.usePdfDocument.mockReturnValue({
       doc: null,
@@ -174,7 +168,6 @@ describe('RotatePage single-file batch escalation', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.pathname = '/rotate'
-    mocks.takeFile.mockResolvedValue(null)
     mocks.stashFile.mockResolvedValue(undefined)
     mocks.clearHandoff.mockResolvedValue(undefined)
     mocks.usePdfDocument.mockImplementation((url: unknown) => ({
@@ -267,7 +260,6 @@ describe('RotatePage deferred parallel orientation scan', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.pathname = '/rotate'
-    mocks.takeFile.mockResolvedValue(null)
     mocks.stashFile.mockResolvedValue(undefined)
     mocks.clearHandoff.mockResolvedValue(undefined)
     URL.createObjectURL = vi.fn(() => 'blob:rotate-scan')
@@ -728,7 +720,6 @@ describe('RotatePage dirty guard and empty orientation targets', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.pathname = '/rotate'
-    mocks.takeFile.mockResolvedValue(null)
     mocks.stashFile.mockResolvedValue(undefined)
     mocks.clearHandoff.mockResolvedValue(undefined)
     URL.createObjectURL = vi.fn(() => 'blob:rotate-dirty')

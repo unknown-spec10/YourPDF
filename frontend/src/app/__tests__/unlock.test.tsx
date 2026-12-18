@@ -5,7 +5,6 @@ const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
   push: vi.fn(),
   stashFile: vi.fn(),
-  takeFile: vi.fn(),
   clearHandoff: vi.fn(),
 }))
 
@@ -17,11 +16,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
 vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
   stashFiles: vi.fn().mockResolvedValue(undefined),
-  takeFile: mocks.takeFile,
-  takeFiles: async (path: string) => {
-    const file = await mocks.takeFile(path)
-    return file ? [file] : []
-  },
+  takeFiles: vi.fn().mockResolvedValue([]),
   clearHandoff: mocks.clearHandoff,
 }))
 
@@ -42,8 +37,6 @@ describe('unlock page', () => {
     mocks.push.mockReset()
     mocks.stashFile.mockReset()
     mocks.stashFile.mockResolvedValue(undefined)
-    mocks.takeFile.mockReset()
-    mocks.takeFile.mockResolvedValue(null)
     mocks.clearHandoff.mockReset()
     mocks.clearHandoff.mockResolvedValue(undefined)
     mocks.submitJob.mockReset()

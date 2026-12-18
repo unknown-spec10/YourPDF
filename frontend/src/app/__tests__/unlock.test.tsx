@@ -79,6 +79,34 @@ describe('unlock page', () => {
     expect(form.get('password')).toBe('')
   })
 
+  it('shows ReturnOriginBanner on arrival with returnTo=%2Fcompress and resets state when Change file is clicked', async () => {
+    window.history.replaceState({}, '', '/unlock?returnTo=%2Fcompress')
+    render(<UnlockPage />)
+    upload()
+
+    expect(
+      await screen.findByText(/Sent from Compress PDF after a password-protected PDF error/i),
+    ).toBeInTheDocument()
+
+    const passwordInput = screen.getByLabelText('Enter current password')
+    fireEvent.change(passwordInput, { target: { value: 'secret' } })
+    expect(passwordInput).toHaveValue('secret')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Change file' }))
+
+    expect(await screen.findByRole('button', { name: /drop/i })).toBeInTheDocument()
+    expect(screen.queryByLabelText('Enter current password')).not.toBeInTheDocument()
+  })
+
+  it('omits ReturnOriginBanner on standalone /unlock visits', async () => {
+    render(<UnlockPage />)
+    upload()
+
+    await screen.findByRole('button', { name: /Unlock PDF/ })
+    expect(screen.queryByRole('button', { name: 'Change file' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/Sent from/i)).not.toBeInTheDocument()
+  })
+
   it('shows Continue in Compress PDF when returnTo=%2Fcompress and hands off the unlocked file back', async () => {
     window.history.replaceState({}, '', '/unlock?returnTo=%2Fcompress')
     render(<UnlockPage />)
@@ -103,7 +131,10 @@ describe('unlock page', () => {
     render(<UnlockPage />)
     upload()
 
-    const submitButton = await screen.findByRole('button', { name: /Unlock PDF/ })
+    await screen.findByRole('button', { name: /Unlock PDF/ })
+    expect(screen.queryByRole('button', { name: 'Change file' })).not.toBeInTheDocument()
+
+    const submitButton = screen.getByRole('button', { name: /Unlock PDF/ })
     fireEvent.click(submitButton)
 
     expect(await screen.findByRole('heading', { name: 'PDF Unlocked!' })).toBeInTheDocument()

@@ -90,7 +90,8 @@ def compress_image(
         **notice_headers(result.notice_code),
         "X-Original-Bytes": str(result.original_size),
         "X-Compressed-Bytes": str(result.output_size),
-        "X-Metadata-Stripped": "true" if strip_metadata else "false",
+        "X-Metadata-Stripped": "true" if result.metadata_stripped else "false",
+        "X-Metadata-Present": "true" if result.metadata_present else "false",
     }
     if result.target_bytes is not None:
         headers.update(
@@ -229,9 +230,13 @@ def convert_image(
         strip_metadata=strip_metadata,
     )
     metadata_stripped = bool(result.metadata.get("metadata_stripped", False))
+    metadata_present = bool(result.metadata.get("metadata_present", False))
     return file_response(
         result,
-        headers={"X-Metadata-Stripped": "true" if metadata_stripped else "false"},
+        headers={
+            "X-Metadata-Stripped": "true" if metadata_stripped else "false",
+            "X-Metadata-Present": "true" if metadata_present else "false",
+        },
     )
 
 

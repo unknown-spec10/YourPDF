@@ -842,6 +842,29 @@ export interface ToolSection {
   tools: Tool[]
 }
 
+export type CatalogView = 'all' | ToolSuite
+
+export type SuiteDisplayMode = 'flat' | 'grouped'
+
+export interface SuiteLayout<T extends CatalogView = CatalogView> {
+  id: T
+  label: string
+  displayMode: SuiteDisplayMode
+  tools: Tool[]
+  sections: ToolSection[]
+}
+
+/**
+ * Shared presentation mode per catalog view across `/tools`, desktop Tools menu,
+ * and mobile drawer. Large/combined views group by task tone; smaller suites stay flat.
+ */
+export const SUITE_DISPLAY_MODE: Record<CatalogView, SuiteDisplayMode> = {
+  all: 'grouped',
+  pdf: 'grouped',
+  image: 'flat',
+  office: 'flat',
+}
+
 /**
  * Case-insensitive keyword search across a tool list (defaults to all searchable tools,
  * including Custom Workflows). Multi-word queries are tokenized with AND semantics:
@@ -870,6 +893,36 @@ export function groupToolsByTone(tools: Tool[]): ToolSection[] {
     tools: tools.filter((tool) => tool.tone === tone),
   })).filter((section) => section.tools.length > 0)
 }
+
+function buildSuiteLayout<T extends CatalogView>(id: T, label: string, tools: Tool[]): SuiteLayout<T> {
+  const displayMode = SUITE_DISPLAY_MODE[id]
+  return {
+    id,
+    label,
+    displayMode,
+    tools,
+    sections: displayMode === 'grouped' ? groupToolsByTone(tools) : [],
+  }
+}
+
+const SUITE_LAYOUTS: { [K in CatalogView]: SuiteLayout<K> } = {
+  all: buildSuiteLayout('all', 'All', TOOLS),
+  pdf: buildSuiteLayout('pdf', SUITE_LABELS.pdf, PDF_TOOLS),
+  image: buildSuiteLayout('image', SUITE_LABELS.image, IMAGE_TOOLS),
+  office: buildSuiteLayout('office', SUITE_LABELS.office, OFFICE_TOOLS),
+}
+
+/** Return the shared layout metadata (display mode, ordered tools, and tone sections) for a catalog view. */
+export function getSuiteLayout<T extends CatalogView>(view: T): SuiteLayout<T> {
+  return SUITE_LAYOUTS[view]
+}
+
+/** Ordered per-suite layout definitions shared by navigation menus. */
+export const TOOL_SUITE_LAYOUTS: readonly SuiteLayout<ToolSuite>[] = [
+  SUITE_LAYOUTS.pdf,
+  SUITE_LAYOUTS.image,
+  SUITE_LAYOUTS.office,
+]
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'

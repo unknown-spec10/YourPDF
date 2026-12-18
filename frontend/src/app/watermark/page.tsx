@@ -17,10 +17,13 @@ import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
 import { parsePageSpec } from '@/lib/pageRanges'
 import {
   appendBaseWatermarkFormData,
+  PDF_WATERMARK_COLOR_HEX,
+  PDF_WATERMARK_COLOR_OPTIONS,
   POSITION_LABEL,
   previewFontSize,
+  WATERMARK_LAYER_OPTIONS,
   type BaseWatermarkArgs,
-  type WatermarkColorOption,
+  type WatermarkLayer,
   type WatermarkMode,
   type WatermarkPosition,
 } from '@/lib/watermark'
@@ -36,25 +39,11 @@ import {
   type WatermarkFontFamily,
 } from '@/lib/watermarkTypography'
 
-type WatermarkLayer = 'over' | 'below'
-
 type WatermarkArgs = BaseWatermarkArgs & {
   file: File
   pages: string
   layer: WatermarkLayer
 }
-
-const COLOR_OPTIONS: WatermarkColorOption[] = [
-  { value: 'gray', label: 'Gray', hex: '#808080' },
-  { value: 'red', label: 'Red', hex: '#DC2626' },
-  { value: 'green', label: 'Green', hex: '#16A34A' },
-  { value: 'blue', label: 'Blue', hex: '#2563EB' },
-  { value: 'black', label: 'Black', hex: '#111111' },
-]
-
-const COLOR_HEX: Record<string, string> = Object.fromEntries(
-  COLOR_OPTIONS.map((opt) => [opt.value, opt.hex]),
-)
 
 const POSITION_COORDS: Record<WatermarkPosition, { left: string; top: string }> = {
   'top-left': { left: '24%', top: '18%' },
@@ -123,7 +112,7 @@ function WatermarkOverlay({
   // reproduced in the DOM. `mix-blend-multiply` approximates the effect so dark page
   // ink remains legible over the stamp; exact layer ordering is applied in the PDF output.
   const blendClass = layer === 'below' ? 'mix-blend-multiply' : ''
-  const hexColor = resolvePreviewHex(color, COLOR_HEX)
+  const hexColor = resolvePreviewHex(color, PDF_WATERMARK_COLOR_HEX)
   const typographyStyle = {
     fontFamily: WATERMARK_FONT_CSS[fontFamily],
     fontWeight: isBold ? 700 : 400,
@@ -374,7 +363,7 @@ export default function WatermarkPage() {
             settings={watermark}
             headerLabel="01 — Watermark"
             headerClassName="text-xs font-semibold uppercase tracking-wider text-muted"
-            colorOptions={COLOR_OPTIONS}
+            colorOptions={PDF_WATERMARK_COLOR_OPTIONS}
             colorGroupClassName="flex items-center gap-2"
             colorSwatchClassName="w-3.5 h-3.5 rounded-full border border-black/20"
             textPlaceholder="e.g. CONFIDENTIAL / DO NOT COPY"
@@ -395,10 +384,7 @@ export default function WatermarkPage() {
                   className="flex flex-col gap-2 min-w-0"
                   value={layer}
                   onChange={setLayer}
-                  options={[
-                    { value: 'over', label: 'Over content' },
-                    { value: 'below', label: 'Below content' },
-                  ]}
+                  options={WATERMARK_LAYER_OPTIONS}
                   groupClassName="grid grid-cols-2 p-0.5 rounded-lg bg-background border border-border"
                   optionClassName={(selected) =>
                     `py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${

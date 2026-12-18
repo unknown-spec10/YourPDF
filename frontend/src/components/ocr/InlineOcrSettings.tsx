@@ -10,6 +10,7 @@ export interface InlineOcrSettingsProps {
     | 'availableLanguages'
     | 'maxLanguages'
     | 'loadedFromServer'
+    | 'languagesLoading'
     | 'selectedLanguages'
     | 'setSelectedLanguages'
     | 'ocrMode'
@@ -30,6 +31,7 @@ export default function InlineOcrSettings({
     availableLanguages,
     maxLanguages,
     loadedFromServer,
+    languagesLoading,
     selectedLanguages,
     setSelectedLanguages,
     ocrMode,
@@ -87,8 +89,13 @@ export default function InlineOcrSettings({
           inputId={languageInputId}
           ariaLabel="Document language"
           showServerCount={loadedFromServer}
-          disabled={ocrDisabled}
+          disabled={ocrDisabled || languagesLoading}
         />
+        {languagesLoading && (
+          <p role="status" className="text-[11px] text-muted">
+            Loading server languages...
+          </p>
+        )}
       </div>
 
       <div

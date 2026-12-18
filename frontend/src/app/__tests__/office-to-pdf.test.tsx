@@ -137,20 +137,20 @@ describe('OfficeToPdfPage routes', () => {
     ).toBeInTheDocument()
     expect(screen.getByText('Download PDF')).toBeInTheDocument()
 
-    const modal = screen.getByTestId('pdf-preview-modal')
-    expect(modal).toHaveAttribute('data-open', 'false')
+    expect(screen.queryByTestId('pdf-preview-modal')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /preview/i }))
+    const modal = await screen.findByTestId('pdf-preview-modal')
+    expect(modal).toHaveAttribute('data-open', 'true')
     expect(modal).toHaveAttribute('data-url', 'blob:office-pdf')
     expect(modal).toHaveAttribute('data-filename', 'converted_report.pdf')
 
-    fireEvent.click(screen.getByRole('button', { name: /preview/i }))
-    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'true')
-
     fireEvent.click(screen.getByRole('button', { name: 'Close modal' }))
-    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'false')
+    expect(screen.queryByTestId('pdf-preview-modal')).not.toBeInTheDocument()
 
     // Re-open modal before resetting to verify reset closes modal and clears job/file
     fireEvent.click(screen.getByRole('button', { name: /preview/i }))
-    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'true')
+    expect(await screen.findByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'true')
 
     fireEvent.click(screen.getByRole('button', { name: /start over|process another|another file/i }))
     await screen.findByRole('button', { name: /drop/i })
@@ -192,12 +192,12 @@ describe('OfficeToPdfPage routes', () => {
     ).toBeInTheDocument()
     expect(screen.getByText('Download PDF')).toBeInTheDocument()
 
-    const modal = screen.getByTestId('pdf-preview-modal')
-    expect(modal).toHaveAttribute('data-open', 'false')
-    expect(modal).toHaveAttribute('data-filename', 'converted_deck.pdf')
+    expect(screen.queryByTestId('pdf-preview-modal')).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: /preview/i }))
-    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'true')
+    const modal = await screen.findByTestId('pdf-preview-modal')
+    expect(modal).toHaveAttribute('data-open', 'true')
+    expect(modal).toHaveAttribute('data-filename', 'converted_deck.pdf')
 
     fireEvent.click(screen.getByRole('button', { name: /start over|process another|another file/i }))
     await screen.findByRole('button', { name: /drop/i })

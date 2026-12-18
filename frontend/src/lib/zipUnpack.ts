@@ -92,12 +92,7 @@ function isIgnoredZipEntry(entryName: string): boolean {
   return base.startsWith('._')
 }
 
-export function isZipBlob(blob: Blob | null | undefined, fileName?: string | null): boolean {
-  if (!blob) return false
-  if ((fileName ?? '').toLowerCase().endsWith('.zip')) return true
-  const mime = (blob.type || '').toLowerCase()
-  return mime === 'application/zip' || mime === 'application/x-zip-compressed'
-}
+export { isZipBlob } from '@/lib/zipBlob'
 
 const EOCD_SIGNATURE = 0x06054b50
 const ZIP64_EOCD_LOCATOR_SIGNATURE = 0x07064b50

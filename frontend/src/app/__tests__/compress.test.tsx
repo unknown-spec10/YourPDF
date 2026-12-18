@@ -100,7 +100,7 @@ describe('Compress PDF page', () => {
     expect(form.get('linearize')).toBe('true')
 
     // Start over resets flags and collapses Advanced options
-    fireEvent.click(screen.getByRole('button', { name: /Start over/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /Start over/i }))
     uploadFiles(['report.pdf'])
 
     const resetDisclosure = await screen.findByRole('button', { name: 'Advanced options' })

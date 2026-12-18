@@ -116,7 +116,7 @@ describe('RepairPage', () => {
     fireEvent.change(filenameInput, { target: { value: 'recovered_contract' } })
     fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
 
-    expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveTextContent('recovered_contract.pdf')
+    expect(await screen.findByTestId('mock-pdf-preview-modal')).toHaveTextContent('recovered_contract.pdf')
   })
 
   it('preserves Continue in returnTool action before Preview when returnTo is set', async () => {
@@ -144,20 +144,20 @@ describe('RepairPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Repair PDF' }))
     expect(await screen.findByRole('heading', { name: 'PDF Repaired!' })).toBeInTheDocument()
 
-    const modal = screen.getByTestId('mock-pdf-preview-modal')
-    expect(modal).toHaveAttribute('data-open', 'false')
+    expect(screen.queryByTestId('mock-pdf-preview-modal')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
+    const modal = await screen.findByTestId('mock-pdf-preview-modal')
+    expect(modal).toHaveAttribute('data-open', 'true')
     expect(modal).toHaveAttribute('data-url', 'blob:mock-repair')
     expect(modal).toHaveAttribute('data-filename', 'repaired_broken.pdf')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
-    expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveAttribute('data-open', 'true')
-
     fireEvent.click(screen.getByRole('button', { name: 'Close modal' }))
-    expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveAttribute('data-open', 'false')
+    expect(screen.queryByTestId('mock-pdf-preview-modal')).not.toBeInTheDocument()
 
     // Re-open, then Adjust settings closes the modal and unmounts the done view.
     fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
-    expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveAttribute('data-open', 'true')
+    expect(await screen.findByTestId('mock-pdf-preview-modal')).toHaveAttribute('data-open', 'true')
     fireEvent.click(screen.getByRole('button', { name: 'Adjust settings' }))
     expect(screen.queryByTestId('mock-pdf-preview-modal')).not.toBeInTheDocument()
 

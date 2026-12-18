@@ -674,6 +674,90 @@ def test_encrypted_pdf_is_422_and_source_cap(tmp_path, monkeypatch):
     assert excinfo.value.http_status == 400
 
 
+def _multipage_pdf(path, page_count: int) -> str:
+    doc = pymupdf.open()
+    for _ in range(page_count):
+        doc.new_page(width=200, height=200)
+    doc.save(path)
+    doc.close()
+    return str(path)
+
+
+def test_apply_redaction_enforces_max_source_pages(tmp_path, monkeypatch):
+    one_redaction = [{"page": 0, "x0": 0.1, "y0": 0.1, "x1": 0.2, "y1": 0.2}]
+
+    monkeypatch.setattr(settings, "max_source_pages", 2)
+    oversized = _multipage_pdf(tmp_path / "three_over.pdf", 3)
+    with pytest.raises(InvalidRequest) as excinfo:
+        apply_redaction_task(
+            oversized,
+            redactions=one_redaction,
+            strip_metadata=True,
+            fill_color="#000000",
+            original_filename="three.pdf",
+        )
+    assert excinfo.value.http_status == 400
+    assert excinfo.value.code == "SOURCE_BUDGET_EXCEEDED"
+
+    # At the configured limit: succeeds.
+    monkeypatch.setattr(settings, "max_source_pages", 3)
+    at_limit = _multipage_pdf(tmp_path / "three_ok.pdf", 3)
+    result = apply_redaction_task(
+        at_limit,
+        redactions=one_redaction,
+        strip_metadata=True,
+        fill_color="#000000",
+        original_filename="three.pdf",
+    )
+    out = pymupdf.open(stream=result.data, filetype="pdf")
+    assert out.page_count == 3
+    out.close()
+
+    # Limit disabled (0): succeeds.
+    monkeypatch.setattr(settings, "max_source_pages", 0)
+    unlimited = _multipage_pdf(tmp_path / "three_unlimited.pdf", 3)
+    result = apply_redaction_task(
+        unlimited,
+        redactions=one_redaction,
+        strip_metadata=True,
+        fill_color="#000000",
+        original_filename="three.pdf",
+    )
+    out = pymupdf.open(stream=result.data, filetype="pdf")
+    assert out.page_count == 3
+    out.close()
+
+
+def test_redact_apply_endpoint_enforces_max_source_pages(client: TestClient, tmp_path, monkeypatch):
+    pdf_bytes = open(_multipage_pdf(tmp_path / "three_ep.pdf", 3), "rb").read()
+    one_redaction = json.dumps([{"page": 0, "x0": 0.1, "y0": 0.1, "x1": 0.2, "y1": 0.2}])
+
+    monkeypatch.setattr(settings, "max_source_pages", 2)
+    response = client.post(
+        "/api/v1/redact/apply",
+        files={"file": ("oversized.pdf", pdf_bytes, "application/pdf")},
+        data={"redactions": one_redaction},
+    )
+    assert response.status_code == 400
+    assert response.json().get("code") == "SOURCE_BUDGET_EXCEEDED"
+
+    monkeypatch.setattr(settings, "max_source_pages", 3)
+    response = client.post(
+        "/api/v1/redact/apply",
+        files={"file": ("within.pdf", pdf_bytes, "application/pdf")},
+        data={"redactions": one_redaction},
+    )
+    assert response.status_code == 200, response.text
+
+    monkeypatch.setattr(settings, "max_source_pages", 0)
+    response = client.post(
+        "/api/v1/redact/apply",
+        files={"file": ("unlimited.pdf", pdf_bytes, "application/pdf")},
+        data={"redactions": one_redaction},
+    )
+    assert response.status_code == 200, response.text
+
+
 def test_redact_endpoints(client: TestClient, tmp_path):
     source = _pdf(tmp_path / "endpoint.pdf")
 

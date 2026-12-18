@@ -28,7 +28,7 @@ export interface WatermarkSettingsProps {
   settings: UseWatermarkSettingsReturn
   headerLabel: string
   headerClassName?: string
-  colorOptions: WatermarkColorOption[]
+  colorOptions: readonly WatermarkColorOption[]
   colorGroupClassName?: string
   colorSwatchClassName?: string
   textPlaceholder: string

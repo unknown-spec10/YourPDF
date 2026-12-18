@@ -17,7 +17,8 @@ vi.mock('@/lib/pdfjs', async (importOriginal) => {
 })
 
 import PdfThumbnailCanvas from '../PdfThumbnailCanvas'
-import { usePdfPageCanvas, useViewportVisibility } from '../usePdfPageCanvas'
+import { RESIZE_DEBOUNCE_MS, usePdfPageCanvas, useViewportVisibility } from '../usePdfPageCanvas'
+import { placeSheetCells, type NupOrder } from '@/lib/nupLayout'
 
 interface ControlledIORecord {
   callback: IntersectionObserverCallback
@@ -653,6 +654,154 @@ describe('usePdfPageCanvas', () => {
     unmount()
     expect(cancel).toHaveBeenCalledTimes(1)
     expect(resizeRecords[0].disconnect).toHaveBeenCalledTimes(1)
+  })
+
+  it('applies initial non-zero measurement immediately and collapses a burst of 5+ quantized ResizeObserver updates into one settled render', async () => {
+    vi.useFakeTimers()
+    try {
+      const { page } = makeFakePage({ width: 200, height: 400 })
+      const { doc } = makeFakeDoc(4, page)
+      const cancel = vi.fn()
+      pdfjsMocks.renderPdfPageToCanvas.mockImplementation(
+        () => ({ promise: Promise.resolve(), cancel }) as unknown as RenderTask,
+      )
+
+      const { getByTestId, unmount } = render(<CanvasHarness doc={doc} page={1} />)
+      const frame = getByTestId('frame')
+
+      // Initial non-zero measurement renders immediately without waiting for the debounce window.
+      triggerResize([[frame, 104, 200]])
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(pdfjsMocks.renderPdfPageToCanvas).toHaveBeenCalledTimes(1)
+      expect(frame.dataset.rendered).toBe('true')
+
+      // Send a burst of 6 quantized ResizeObserver updates within the debounce window.
+      const burstSizes: Array<[number, number]> = [
+        [112, 200],
+        [120, 208],
+        [128, 216],
+        [136, 224],
+        [144, 232],
+        [160, 240],
+      ]
+      for (const [w, h] of burstSizes) {
+        triggerResize([[frame, w, h]])
+        act(() => {
+          vi.advanceTimersByTime(Math.floor(RESIZE_DEBOUNCE_MS / 3))
+        })
+      }
+
+      // Still inside the trailing debounce window -> no intermediate renders triggered.
+      expect(pdfjsMocks.renderPdfPageToCanvas).toHaveBeenCalledTimes(1)
+      expect(cancel).not.toHaveBeenCalled()
+
+      // Advance past the debounce delay -> exactly one settled render runs at the final size (160x240).
+      await act(async () => {
+        vi.advanceTimersByTime(RESIZE_DEBOUNCE_MS)
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(pdfjsMocks.renderPdfPageToCanvas).toHaveBeenCalledTimes(2)
+      const lastViewport = pdfjsMocks.renderPdfPageToCanvas.mock.calls[1][2] as PageViewport
+      expect(lastViewport.scale).toBe(Math.min(160 / 200, 240 / 400))
+
+      // Queue another resize and unmount before debounce expires -> pending timer is cancelled cleanly.
+      triggerResize([[frame, 200, 320]])
+      unmount()
+      act(() => {
+        vi.advanceTimersByTime(RESIZE_DEBOUNCE_MS * 2)
+      })
+      expect(pdfjsMocks.renderPdfPageToCanvas).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('bounds 16-up sheet renders to 0 on reading-order toggle and 1 settled pass per cell on orientation resize burst', async () => {
+    vi.useFakeTimers()
+    try {
+      const { page } = makeFakePage({ width: 200, height: 280 })
+      const { doc } = makeFakeDoc(16, page)
+      pdfjsMocks.renderPdfPageToCanvas.mockImplementation(
+        () => ({ promise: Promise.resolve(), cancel: vi.fn() }) as unknown as RenderTask,
+      )
+
+      const sheetPages = Array.from({ length: 16 }, (_, i) => i + 1)
+
+      function SixteenUpHarness({ order }: { order: NupOrder }) {
+        const placed = placeSheetCells(sheetPages, 4, 4, order)
+        return (
+          <div data-testid="sheet-grid">
+            {placed.map((cell) => (
+              <div
+                key={`1-page-${cell.pageNum}-${cell.occurrence}`}
+                data-cell-page={cell.pageNum}
+                style={{ gridColumn: cell.gridColumn, gridRow: cell.gridRow }}
+              >
+                <PdfThumbnailCanvas
+                  doc={doc}
+                  page={cell.pageNum!}
+                  title={`Page ${cell.pageNum}`}
+                  eager
+                />
+              </div>
+            ))}
+          </div>
+        )
+      }
+
+      const { container, rerender } = render(<SixteenUpHarness order="ltr" />)
+      const frames = Array.from(
+        container.querySelectorAll('[data-cell-page] > div'),
+      ) as HTMLElement[]
+      expect(frames).toHaveLength(16)
+
+      // Initial non-zero layout triggers 16 renders synchronously (1 per tile).
+      triggerResize(frames.map((frame) => [frame, 96, 136]))
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(pdfjsMocks.renderPdfPageToCanvas).toHaveBeenCalledTimes(16)
+
+      // Toggling reading order ltr -> rtl -> ttb -> ltr triggers 0 additional renders.
+      rerender(<SixteenUpHarness order="rtl" />)
+      rerender(<SixteenUpHarness order="ttb" />)
+      rerender(<SixteenUpHarness order="ltr" />)
+      await act(async () => {
+        vi.advanceTimersByTime(RESIZE_DEBOUNCE_MS * 2)
+        await Promise.resolve()
+      })
+      expect(pdfjsMocks.renderPdfPageToCanvas).toHaveBeenCalledTimes(16)
+
+      // Simulating a multi-step orientation resize burst across all 16 cells collapses into 1 settled pass (16 renders).
+      const orientationSteps: Array<[number, number]> = [
+        [104, 128],
+        [112, 120],
+        [120, 112],
+        [128, 104],
+        [144, 96],
+      ]
+      for (const [w, h] of orientationSteps) {
+        triggerResize(frames.map((frame) => [frame, w, h]))
+        act(() => {
+          vi.advanceTimersByTime(20)
+        })
+      }
+      expect(pdfjsMocks.renderPdfPageToCanvas).toHaveBeenCalledTimes(16)
+
+      await act(async () => {
+        vi.advanceTimersByTime(RESIZE_DEBOUNCE_MS)
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(pdfjsMocks.renderPdfPageToCanvas).toHaveBeenCalledTimes(32)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

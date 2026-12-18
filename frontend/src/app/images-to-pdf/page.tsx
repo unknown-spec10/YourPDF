@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useState } from 'react'
-import { FileImage, GripVertical } from 'lucide-react'
+import { FileImage, GripVertical, RotateCcw, RotateCw } from 'lucide-react'
 import OrderedListToolbar, { compareFileNames } from '@/components/tool/OrderedListToolbar'
 import ReorderControls from '@/components/tool/ReorderControls'
 import ToolShell from '@/components/tool/ToolShell'
@@ -18,21 +18,40 @@ import { IMAGES_TO_PDF_ACCEPT } from '@/lib/uploads'
 type PageSize = 'fit' | 'a4' | 'letter'
 type Orientation = 'auto' | 'portrait' | 'landscape'
 type Margin = 'none' | 'small' | 'large'
+type ImageRotation = 0 | 90 | 180 | 270
 
 interface ImagesToPdfJobArgs {
   files: File[]
   pageSize: PageSize
   orientation: Orientation
   margin: Margin
+  rotations: ImageRotation[]
 }
 
-const imagesToPdfSubmitter = ({ files, pageSize, orientation, margin }: ImagesToPdfJobArgs) =>
+const ROTATE_BUTTON_CLASS =
+  'h-7 w-7 flex items-center justify-center rounded-lg border border-border text-muted hover:bg-background hover:text-foreground transition-all cursor-pointer'
+
+const ROTATE_BUTTON_ACTIVE_CLASS =
+  'h-7 w-7 flex items-center justify-center rounded-lg border border-accent-border bg-accent-subtle text-accent-text hover:bg-accent-subtle/80 transition-all cursor-pointer'
+
+function stepRotation(current: ImageRotation, delta: 90 | -90): ImageRotation {
+  return ((((current + delta) % 360) + 360) % 360) as ImageRotation
+}
+
+const imagesToPdfSubmitter = ({
+  files,
+  pageSize,
+  orientation,
+  margin,
+  rotations,
+}: ImagesToPdfJobArgs) =>
   submitJob(
     '/api/v1/images-to-pdf',
     buildMultiFileFormData(files, {
       page_size: pageSize,
       orientation,
       margin,
+      rotations: JSON.stringify(rotations),
     }),
   )
 
@@ -51,6 +70,7 @@ export default function ImagesToPdfPage() {
   const [pageSize, setPageSize] = useState<PageSize>('fit')
   const [orientation, setOrientation] = useState<Orientation>('auto')
   const [margin, setMargin] = useState<Margin>('none')
+  const [rotationsByKey, setRotationsByKey] = useState<Record<string, ImageRotation>>({})
   const [failedPreviews, setFailedPreviews] = useState<Record<string, true>>({})
   const [formError, setFormError] = useState<string | null>(null)
   const previewUrls = useObjectUrlMap(files, (_, index) => fileEntries[index]?.key ?? String(index))
@@ -64,6 +84,38 @@ export default function ImagesToPdfPage() {
     sortFilesBy((a, b) => compareFileNames(b.name, a.name))
   }, [sortFilesBy])
 
+  const handleRotate = useCallback((key: string, delta: 90 | -90) => {
+    setRotationsByKey((prev) => {
+      const nextAngle = stepRotation(prev[key] ?? 0, delta)
+      if (nextAngle === 0) {
+        if (!(key in prev)) return prev
+        const next = { ...prev }
+        delete next[key]
+        return next
+      }
+      return { ...prev, [key]: nextAngle }
+    })
+  }, [])
+
+  const handleRemoveFile = useCallback(
+    (index: number, key: string) => {
+      removeFile(index)
+      setRotationsByKey((prev) => {
+        if (!(key in prev)) return prev
+        const next = { ...prev }
+        delete next[key]
+        return next
+      })
+      setFailedPreviews((prev) => {
+        if (!(key in prev)) return prev
+        const next = { ...prev }
+        delete next[key]
+        return next
+      })
+    },
+    [removeFile],
+  )
+
   const job = useFileJob<ImagesToPdfJobArgs>(imagesToPdfSubmitter)
 
   const handleSubmit = async () => {
@@ -72,11 +124,13 @@ export default function ImagesToPdfPage() {
       setFormError('Please select at least 1 image file.')
       return
     }
-    await job.submit({ files, pageSize, orientation, margin })
+    const rotations: ImageRotation[] = fileEntries.map(({ key }) => rotationsByKey[key] ?? 0)
+    await job.submit({ files, pageSize, orientation, margin, rotations })
   }
 
   const handleReset = () => {
     resetFiles()
+    setRotationsByKey({})
     setFailedPreviews({})
     setFormError(null)
     job.reset()
@@ -180,6 +234,7 @@ export default function ImagesToPdfPage() {
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3">
                   {fileEntries.map(({ key, item: file }, index) => {
                     const url = previewUrls[key]
+                    const rotation = rotationsByKey[key] ?? 0
                     const isDragging = dragIndex === index
                     const isDragTarget = dragOverIndex === index
                     return (
@@ -187,63 +242,97 @@ export default function ImagesToPdfPage() {
                         key={key}
                         {...getItemProps(index)}
                         data-testid={`image-order-card-${index}`}
-                        className={`relative aspect-[3/4] min-w-0 p-2 rounded-lg border bg-background flex flex-col transition-colors select-none ${
+                        className={`relative aspect-[3/4] min-w-0 p-2 rounded-lg border flex flex-col transition-colors select-none ${
                           isDragTarget
-                            ? 'border-accent ring-2 ring-accent/25'
-                            : 'border-border hover:bg-surface-2/40'
+                            ? 'bg-background border-accent ring-2 ring-accent/25'
+                            : rotation !== 0
+                              ? 'bg-accent-subtle border-accent-border'
+                              : 'bg-background border-border hover:bg-surface-2/40'
                         } ${isDragging ? 'opacity-60 cursor-grabbing' : 'cursor-grab'}`}
                       >
-                        <div className="flex items-center gap-1 text-[10px] font-semibold text-muted uppercase tracking-wide mb-1 min-w-0">
-                          <span
-                            aria-hidden="true"
-                            className={`shrink-0 transition-colors ${
-                              isDragTarget || isDragging
-                                ? 'text-accent cursor-grabbing'
-                                : 'text-muted/70 cursor-grab'
-                            }`}
-                          >
-                            <GripVertical className="h-3.5 w-3.5" aria-hidden="true" />
-                          </span>
-                          <span className="truncate">Page {index + 1}</span>
-                        </div>
-                      <div className="relative w-full flex-1 min-h-0 rounded border border-card-border bg-surface overflow-hidden mb-1.5">
-                        {url && !failedPreviews[key] ? (
-                          <img
-                            src={url}
-                            alt={`Page ${index + 1} — ${file.name}`}
-                            loading="lazy"
-                            onError={() => setFailedPreviews((prev) => ({ ...prev, [key]: true }))}
-                            className="absolute inset-0 h-full w-full object-cover"
-                          />
-                        ) : failedPreviews[key] ? (
-                          <div className="w-full h-full flex flex-col items-center justify-center gap-1 text-muted">
-                            <FileImage className="h-6 w-6 opacity-60" aria-hidden="true" />
-                            <span className="font-mono text-[10px] uppercase">
-                              {file.name.split('.').pop() || 'IMG'}
+                        <div className="flex items-center justify-between gap-1 text-[10px] font-semibold text-muted uppercase tracking-wide mb-1 min-w-0">
+                          <div className="flex items-center gap-1 min-w-0">
+                            <span
+                              aria-hidden="true"
+                              className={`shrink-0 transition-colors ${
+                                isDragTarget || isDragging
+                                  ? 'text-accent cursor-grabbing'
+                                  : 'text-muted/70 cursor-grab'
+                              }`}
+                            >
+                              <GripVertical className="h-3.5 w-3.5" aria-hidden="true" />
                             </span>
+                            <span className="truncate">Page {index + 1}</span>
                           </div>
-                        ) : (
-                          <div className="w-full h-full flex items-center justify-center text-[10px] text-muted">
-                            Loading…
-                          </div>
-                        )}
-                      </div>
-                      <div className="min-w-0 px-0.5">
-                        <p className="truncate text-[10px] font-semibold text-muted">{file.name}</p>
-                        <p className="font-mono text-[10px] tabular-nums text-muted">{formatBytes(file.size)}</p>
-                      </div>
-                      <ReorderControls
-                        index={index}
-                        count={fileEntries.length}
-                        onMoveUp={() => moveFileUp(index)}
-                        onMoveDown={() => moveFileDown(index)}
-                        onRemove={() => removeFile(index)}
-                        moveUpLabel={`Move ${file.name} up`}
-                        moveDownLabel={`Move ${file.name} down`}
-                        removeLabel={`Remove ${file.name}`}
-                        removeTitle="Remove image"
-                        className="mt-1.5 justify-center"
-                      />
+                          {rotation !== 0 ? (
+                            <span
+                              data-testid={`image-rotation-badge-${index}`}
+                              className="shrink-0 rounded border border-accent-border bg-accent-subtle px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-accent-text normal-case tracking-normal leading-none"
+                            >
+                              {rotation}°
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="relative w-full flex-1 min-h-0 rounded border border-card-border bg-surface overflow-hidden mb-1.5 flex items-center justify-center">
+                          {url && !failedPreviews[key] ? (
+                            <img
+                              src={url}
+                              alt={`Page ${index + 1} — ${file.name}`}
+                              loading="lazy"
+                              onError={() => setFailedPreviews((prev) => ({ ...prev, [key]: true }))}
+                              style={rotation !== 0 ? { transform: `rotate(${rotation}deg)` } : undefined}
+                              className="h-full w-full object-contain transition-transform duration-150"
+                            />
+                          ) : failedPreviews[key] ? (
+                            <div className="w-full h-full flex flex-col items-center justify-center gap-1 text-muted">
+                              <FileImage className="h-6 w-6 opacity-60" aria-hidden="true" />
+                              <span className="font-mono text-[10px] uppercase">
+                                {file.name.split('.').pop() || 'IMG'}
+                              </span>
+                            </div>
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center text-[10px] text-muted">
+                              Loading…
+                            </div>
+                          )}
+                        </div>
+                        <div className="min-w-0 px-0.5">
+                          <p className="truncate text-[10px] font-semibold text-muted">{file.name}</p>
+                          <p className="font-mono text-[10px] tabular-nums text-muted">{formatBytes(file.size)}</p>
+                        </div>
+                        <div className="mt-1.5 flex flex-wrap items-center justify-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleRotate(key, -90)}
+                            className={ROTATE_BUTTON_CLASS}
+                            aria-label={`Rotate ${file.name} counter-clockwise`}
+                            title="Rotate counter-clockwise"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRotate(key, 90)}
+                            className={
+                              rotation !== 0 ? ROTATE_BUTTON_ACTIVE_CLASS : ROTATE_BUTTON_CLASS
+                            }
+                            aria-label={`Rotate ${file.name} clockwise`}
+                            title="Rotate clockwise"
+                          >
+                            <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                          <ReorderControls
+                            index={index}
+                            count={fileEntries.length}
+                            onMoveUp={() => moveFileUp(index)}
+                            onMoveDown={() => moveFileDown(index)}
+                            onRemove={() => handleRemoveFile(index, key)}
+                            moveUpLabel={`Move ${file.name} up`}
+                            moveDownLabel={`Move ${file.name} down`}
+                            removeLabel={`Remove ${file.name}`}
+                            removeTitle="Remove image"
+                          />
+                        </div>
                       </div>
                     )
                   })}

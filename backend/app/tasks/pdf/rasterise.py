@@ -356,14 +356,36 @@ def _has_valid_passthrough_trailer(path: str, img_format: str) -> bool:
     return True
 
 
-def _prepare_image_for_img2pdf(path: str, tmp_dir: str) -> tuple[str, bool]:
+_VALID_IMAGE_ROTATIONS = {0, 90, 180, 270}
+_CLOCKWISE_ROTATION_TRANSPOSE = {
+    90: Image.Transpose.ROTATE_270,
+    180: Image.Transpose.ROTATE_180,
+    270: Image.Transpose.ROTATE_90,
+}
+
+
+def _validate_image_rotation(rotation: int) -> int:
+    if (
+        isinstance(rotation, bool)
+        or not isinstance(rotation, int)
+        or rotation not in _VALID_IMAGE_ROTATIONS
+    ):
+        raise InvalidRequest(
+            "Invalid rotation angle. Each rotation must be 0, 90, 180, or 270 degrees."
+        )
+    return rotation
+
+
+def _prepare_image_for_img2pdf(path: str, tmp_dir: str, rotation: int = 0) -> tuple[str, bool]:
     """Return ``(ready_path, was_normalized)`` for ``img2pdf.convert``.
 
-    Opaque RGB or grayscale JPEG and PNG files are passed straight through without decoding or
-    re-encoding after verifying their end-of-stream trailer marker. Other supported raster
-    formats (WebP, BMP, TIFF, GIF, HEIC, AVIF) and images with alpha transparency are normalized
-    via Pillow with ``MAX_IMAGE_DIMENSION`` enforced before decode.
+    Opaque RGB or grayscale JPEG and PNG files with ``rotation == 0`` are passed straight through
+    without decoding or re-encoding after verifying their end-of-stream trailer marker. Other
+    supported raster formats (WebP, BMP, TIFF, GIF, HEIC, AVIF), images with alpha transparency,
+    and any rotated image are normalized via Pillow with ``MAX_IMAGE_DIMENSION`` enforced before
+    decode.
     """
+    rotation = _validate_image_rotation(rotation)
     norm_path: str | None = None
     try:
         with Image.open(path) as img:
@@ -383,7 +405,8 @@ def _prepare_image_for_img2pdf(path: str, tmp_dir: str) -> tuple[str, bool]:
             is_animated = getattr(img, "is_animated", False)
             has_transparency = img.mode in _ALPHA_MODES or "transparency" in img.info
             if (
-                img.format in _DIRECT_IMG2PDF_FORMATS
+                rotation == 0
+                and img.format in _DIRECT_IMG2PDF_FORMATS
                 and img.mode in _DIRECT_IMG2PDF_MODES
                 and not has_transparency
                 and not is_animated
@@ -403,6 +426,11 @@ def _prepare_image_for_img2pdf(path: str, tmp_dir: str) -> tuple[str, bool]:
                     if transposed is not working:
                         owned.append(transposed)
                         working = transposed
+
+                if rotation != 0:
+                    rotated = working.transpose(_CLOCKWISE_ROTATION_TRANSPOSE[rotation])
+                    owned.append(rotated)
+                    working = rotated
 
                 if working.width > MAX_IMAGE_DIMENSION or working.height > MAX_IMAGE_DIMENSION:
                     raise InvalidRequest(
@@ -449,6 +477,7 @@ def images_to_pdf_task(
     page_size: str = "fit",
     orientation: str = "auto",
     margin: str = "none",
+    rotations: list[int] | None = None,
 ) -> FileArtifact:
     """Compile images into a single PDF and return a file-backed artifact."""
     logger.info(
@@ -468,15 +497,26 @@ def images_to_pdf_task(
     keep_output = False
 
     try:
+        if rotations is None:
+            effective_rotations = [0] * len(resolved_paths)
+        else:
+            if len(rotations) != len(resolved_paths):
+                raise InvalidRequest(
+                    f"Rotations length ({len(rotations)}) must match the number of uploaded files ({len(resolved_paths)})."
+                )
+            effective_rotations = [_validate_image_rotation(angle) for angle in rotations]
+
         layout_fun = _build_images_to_pdf_layout(page_size, orientation, margin)
 
-        valid_paths = [fp for fp in resolved_paths if os.path.exists(fp)]
-        if not valid_paths:
+        valid_items = [
+            (fp, rot) for fp, rot in zip(resolved_paths, effective_rotations) if os.path.exists(fp)
+        ]
+        if not valid_items:
             raise InvalidRequest("No valid image files exist to compile.")
 
         prepared_paths: list[str] = []
-        for fp in valid_paths:
-            ready_path, was_normalized = _prepare_image_for_img2pdf(fp, tmp_dir)
+        for fp, rot in valid_items:
+            ready_path, was_normalized = _prepare_image_for_img2pdf(fp, tmp_dir, rotation=rot)
             if was_normalized:
                 normalized_paths.append(ready_path)
             prepared_paths.append(ready_path)

@@ -845,12 +845,47 @@ def pdf_to_images(
     return file_response(artifact)
 
 
+_VALID_IMAGE_ROTATIONS = {0, 90, 180, 270}
+
+
+def _parse_image_rotations(rotations: str | None, expected_count: int) -> list[int]:
+    if rotations is None:
+        return [0] * expected_count
+    try:
+        parsed = json.loads(rotations)
+    except json.JSONDecodeError as exc:
+        raise InvalidRequest(
+            "Invalid rotations. Provide a JSON array of clockwise degrees (0, 90, 180, or 270)."
+        ) from exc
+    if not isinstance(parsed, list):
+        raise InvalidRequest(
+            "Invalid rotations. Provide a JSON array of clockwise degrees (0, 90, 180, or 270)."
+        )
+    if len(parsed) != expected_count:
+        raise InvalidRequest(
+            f"Rotations length ({len(parsed)}) must match the number of uploaded files ({expected_count})."
+        )
+    result: list[int] = []
+    for angle in parsed:
+        if (
+            isinstance(angle, bool)
+            or not isinstance(angle, int)
+            or angle not in _VALID_IMAGE_ROTATIONS
+        ):
+            raise InvalidRequest(
+                "Invalid rotation angle. Each rotation must be 0, 90, 180, or 270 degrees."
+            )
+        result.append(angle)
+    return result
+
+
 @router.post("/images-to-pdf")
 def images_to_pdf(
     files: list[UploadFile] = File(...),
     page_size: str = Form("fit"),
     orientation: str = Form("auto"),
     margin: str = Form("none"),
+    rotations: str | None = Form(None),
 ):
     page_size_norm = page_size.strip().lower()
     validate_choice(
@@ -870,6 +905,7 @@ def images_to_pdf(
         {"none", "small", "large"},
         "Invalid margin. Choose none, small, or large.",
     )
+    parsed_rotations = _parse_image_rotations(rotations, len(files))
 
     for file in files:
         validate_file_size(file)
@@ -908,6 +944,7 @@ def images_to_pdf(
         page_size=page_size_norm,
         orientation=orientation_norm,
         margin=margin_norm,
+        rotations=parsed_rotations,
     )
     return file_response(artifact)
 

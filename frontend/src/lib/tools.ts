@@ -1,4 +1,5 @@
 import type { ComponentType } from 'react'
+import { AGGREGATE_TOOL_HREFS } from '@/lib/toolRoutes'
 import {
   AlignLeft,
   Crop,
@@ -793,7 +794,6 @@ export {
   resolveReturnTool,
   type ToolRouteSummary,
 } from '@/lib/toolRoutes'
-import { AGGREGATE_TOOL_HREFS } from '@/lib/toolRoutes'
 
 export interface ToolSection {
   tone: ToolTone

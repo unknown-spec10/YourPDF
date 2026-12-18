@@ -57,13 +57,22 @@ import { isZipBlob } from '@/lib/zipBlob'
 
 const PdfPreviewModal = dynamic(() => import('@/components/PdfPreviewModal'), {
   ssr: false,
-  loading: () => null,
+  loading: () => (
+    <div
+      role="status"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+    >
+      <div className="rounded-xl border border-card-border bg-surface px-4 py-3 text-sm text-muted shadow-lg">
+        Loading PDF preview…
+      </div>
+    </div>
+  ),
 })
 
 const InlinePdfUnlockCard = dynamic(() => import('@/components/pdf/InlinePdfUnlockCard'), {
   ssr: false,
   loading: () => (
-    <div className="w-full max-w-md rounded-xl border border-card-border bg-surface p-4 text-center text-sm text-muted">
+    <div role="status" className="w-full max-w-md rounded-xl border border-card-border bg-surface p-4 text-center text-sm text-muted">
       Loading unlock form…
     </div>
   ),
@@ -72,7 +81,7 @@ const InlinePdfUnlockCard = dynamic(() => import('@/components/pdf/InlinePdfUnlo
 const ResultCompare = dynamic(() => import('@/components/compare/ResultCompare'), {
   ssr: false,
   loading: () => (
-    <div className="w-full rounded-xl border border-card-border bg-surface p-6 text-center text-sm text-muted">
+    <div role="status" className="w-full rounded-xl border border-card-border bg-surface p-6 text-center text-sm text-muted">
       Loading comparison…
     </div>
   ),
@@ -81,7 +90,7 @@ const ResultCompare = dynamic(() => import('@/components/compare/ResultCompare')
 const BatchWorkspace = dynamic(() => import('@/components/tool/BatchWorkspace'), {
   ssr: false,
   loading: () => (
-    <div className="rounded-xl border border-card-border bg-surface p-6 text-center text-sm text-muted">
+    <div role="status" className="rounded-xl border border-card-border bg-surface p-6 text-center text-sm text-muted">
       Loading batch workspace…
     </div>
   ),
@@ -90,7 +99,7 @@ const BatchWorkspace = dynamic(() => import('@/components/tool/BatchWorkspace'),
 const ResultCompletionCard = dynamic(() => import('@/components/tool/ResultCompletionCard'), {
   ssr: false,
   loading: () => (
-    <div className="flex w-full flex-col items-center gap-3 py-8 text-center text-sm text-muted">
+    <div role="status" className="flex w-full flex-col items-center gap-3 py-8 text-center text-sm text-muted">
       Loading result…
     </div>
   ),
@@ -1843,7 +1852,14 @@ export default function ToolShell({
             )}
 
             {isDone && !doneContent && downloadUrl && (
-              <ResultCompletionCard
+              <div
+                ref={doneContentRef}
+                tabIndex={-1}
+                role="region"
+                aria-label={`${title}: ${doneTitle}`}
+                className="min-w-0 w-full focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+              >
+                <ResultCompletionCard
                 route={route}
                 title={doneTitle}
                 body={doneBody}
@@ -1900,7 +1916,8 @@ export default function ToolShell({
                 isZipResult={isZipResult}
                 busyChainTarget={effectiveChainBusy}
                 onChain={(href) => void chainTo(href)}
-              />
+                />
+              </div>
             )}
 
           </div>

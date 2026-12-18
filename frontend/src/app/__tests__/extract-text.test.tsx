@@ -184,7 +184,66 @@ describe('Extract Text page', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Run OCR first' }))
     await waitFor(() => {
       expect(mocks.stashFile).toHaveBeenCalledWith('/ocr', file)
-      expect(mocks.push).toHaveBeenCalledWith('/ocr')
+      expect(mocks.push).toHaveBeenCalledWith('/ocr?returnTo=%2Fextract-text')
     })
+  })
+
+  it('disables Run OCR first while stashing and shows a dismissible error on stash failure', async () => {
+    mocks.submitJob.mockResolvedValue(
+      jsonResponse({
+        text: 'No text could be extracted from this document.',
+      }),
+    )
+
+    let rejectStash!: (reason?: unknown) => void
+    mocks.stashFile.mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectStash = reject
+        }),
+    )
+
+    render(<ExtractTextPage />)
+    selectPdf('scanned-invoice.pdf')
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Extract Text' }))
+    await screen.findByText('No text found')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Run OCR first' }))
+
+    const busyBtn = await screen.findByRole('button', { name: 'Opening OCR PDF...' })
+    expect(busyBtn).toBeDisabled()
+
+    rejectStash(new Error('IndexedDB unavailable'))
+
+    const alertText = await screen.findByText(/Could not send this file to OCR PDF/i)
+    expect(alertText.closest('[role="alert"]')).toBeInTheDocument()
+    expect(mocks.push).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Run OCR first' })).not.toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss alert' }))
+    expect(screen.queryByText(/Could not send this file to OCR PDF/i)).not.toBeInTheDocument()
+  })
+
+  it('shows an inline error without stashing when the file exceeds MAX_FILE_SIZE_BYTES', async () => {
+    mocks.submitJob.mockResolvedValue(
+      jsonResponse({
+        text: 'No text could be extracted from this document.',
+      }),
+    )
+
+    render(<ExtractTextPage />)
+    const file = selectPdf('huge-scan.pdf')
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Extract Text' }))
+    await screen.findByText('No text found')
+
+    Object.defineProperty(file, 'size', { value: 31 * 1024 * 1024 })
+    fireEvent.click(screen.getByRole('button', { name: 'Run OCR first' }))
+
+    const alertText = await screen.findByText(/over the 30 MB handoff limit/i)
+    expect(alertText.closest('[role="alert"]')).toBeInTheDocument()
+    expect(mocks.stashFile).not.toHaveBeenCalled()
+    expect(mocks.push).not.toHaveBeenCalled()
   })
 })

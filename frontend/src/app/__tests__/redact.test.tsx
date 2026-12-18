@@ -275,7 +275,7 @@ describe('Redact page', () => {
     expect(screen.getByRole('button', { name: /Apply Redaction/ })).toBeDisabled()
   })
 
-  it('detects PII, exposes masked matches, and hands scanned pages to OCR', async () => {
+  it('detects PII, exposes masked matches, and confirms before discarding boxes on OCR handoff', async () => {
     render(<RedactPage />)
     const file = selectFile()
     await screen.findByRole('button', { name: /Apply Redaction/ })
@@ -285,9 +285,118 @@ describe('Redact page', () => {
     expect(screen.getByText(/1\/500 boxes/)).toBeInTheDocument()
     expect(screen.getByText(/Pages 2 are scanned/)).toBeInTheDocument()
 
+    // With 1 unsaved box, clicking Run OCR first opens ConfirmDialog
     fireEvent.click(screen.getByRole('button', { name: /Run OCR first/ }))
+    expect(
+      await screen.findByRole('heading', { name: 'Open OCR PDF and discard redactions?' }),
+    ).toBeInTheDocument()
+    expect(mocks.stashFile).not.toHaveBeenCalled()
+    expect(mocks.push).not.toHaveBeenCalled()
+
+    // Cancelling preserves the box and does not navigate
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+    expect(
+      screen.queryByRole('heading', { name: 'Open OCR PDF and discard redactions?' }),
+    ).not.toBeInTheDocument()
+    expect(screen.getByText(/1\/500 boxes/)).toBeInTheDocument()
+    expect(mocks.stashFile).not.toHaveBeenCalled()
+    expect(mocks.push).not.toHaveBeenCalled()
+
+    // Confirming stashes and navigates with ?returnTo=%2Fredact
+    fireEvent.click(screen.getByRole('button', { name: /Run OCR first/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard and open OCR' }))
     await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledWith('/ocr', file))
-    expect(mocks.push).toHaveBeenCalledWith('/ocr')
+    expect(mocks.push).toHaveBeenCalledWith('/ocr?returnTo=%2Fredact')
+  })
+
+  it('navigates immediately to /ocr?returnTo=%2Fredact when zero redaction boxes exist', async () => {
+    mocks.submitJob.mockResolvedValueOnce(
+      jsonResponse({
+        page_count: 1,
+        scanned_pages: [0],
+        truncated: false,
+        matches: [],
+      }),
+    )
+
+    render(<RedactPage />)
+    const file = selectFile()
+    await screen.findByRole('button', { name: /Apply Redaction/ })
+
+    fireEvent.click(screen.getByRole('button', { name: /Scan for sensitive info/ }))
+    expect(await screen.findByText(/Pages 1 are scanned/)).toBeInTheDocument()
+    expect(screen.getByText(/0\/500 boxes/)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /Run OCR first/ }))
+    expect(
+      screen.queryByRole('heading', { name: 'Open OCR PDF and discard redactions?' }),
+    ).not.toBeInTheDocument()
+    await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledWith('/ocr', file))
+    expect(mocks.push).toHaveBeenCalledWith('/ocr?returnTo=%2Fredact')
+  })
+
+  it('disables Run OCR first while busy and shows dismissible inline error on stash failure or oversize files', async () => {
+    mocks.submitJob.mockResolvedValueOnce(
+      jsonResponse({
+        page_count: 1,
+        scanned_pages: [0],
+        truncated: false,
+        matches: [],
+      }),
+    )
+
+    let rejectStash!: (reason?: unknown) => void
+    mocks.stashFile.mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectStash = reject
+        }),
+    )
+
+    render(<RedactPage />)
+    selectFile()
+    await screen.findByRole('button', { name: /Apply Redaction/ })
+
+    fireEvent.click(screen.getByRole('button', { name: /Scan for sensitive info/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /Run OCR first/ }))
+
+    const busyBtn = await screen.findByRole('button', { name: /Opening OCR PDF.../ })
+    expect(busyBtn).toBeDisabled()
+
+    rejectStash(new Error('IndexedDB unavailable'))
+
+    const alertText = await screen.findByText(/Could not send this file to OCR PDF/i)
+    expect(alertText.closest('[role="alert"]')).toBeInTheDocument()
+    expect(mocks.push).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss alert' }))
+    expect(screen.queryByText(/Could not send this file to OCR PDF/i)).not.toBeInTheDocument()
+  })
+
+  it('blocks oversize files during OCR handoff in True Redact with an inline error', async () => {
+    mocks.submitJob.mockResolvedValueOnce(
+      jsonResponse({
+        page_count: 1,
+        scanned_pages: [0],
+        truncated: false,
+        matches: [],
+      }),
+    )
+
+    render(<RedactPage />)
+    const file = selectFile()
+    await screen.findByRole('button', { name: /Apply Redaction/ })
+
+    fireEvent.click(screen.getByRole('button', { name: /Scan for sensitive info/ }))
+    await screen.findByRole('button', { name: /Run OCR first/ })
+
+    Object.defineProperty(file, 'size', { value: 31 * 1024 * 1024 })
+    fireEvent.click(screen.getByRole('button', { name: /Run OCR first/ }))
+
+    const alertText = await screen.findByText(/over the 30 MB handoff limit/i)
+    expect(alertText.closest('[role="alert"]')).toBeInTheDocument()
+    expect(mocks.stashFile).not.toHaveBeenCalled()
+    expect(mocks.push).not.toHaveBeenCalled()
   })
 
   it('adds a focused redaction box, moves and resizes it via keyboard and sidebar controls, supports undo/redo, and deletes with Delete', async () => {

@@ -139,7 +139,7 @@ describe('PDF to Markdown page', () => {
     fireEvent.click(screen.getByRole('button', { name: /Run OCR first/i }))
 
     await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledWith('/ocr', file))
-    expect(mocks.push).toHaveBeenCalledWith('/ocr')
+    expect(mocks.push).toHaveBeenCalledWith('/ocr?returnTo=%2Fpdf-to-markdown')
   })
 
   it('warns about legacy Indic fonts and hands the file to OCR', async () => {
@@ -163,7 +163,75 @@ describe('PDF to Markdown page', () => {
     fireEvent.click(screen.getByRole('button', { name: /Open OCR PDF/i }))
 
     await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledWith('/ocr', file))
-    expect(mocks.push).toHaveBeenCalledWith('/ocr')
+    expect(mocks.push).toHaveBeenCalledWith('/ocr?returnTo=%2Fpdf-to-markdown')
+  })
+
+  it('disables OCR handoff buttons while busy and shows a dismissible error on failure or oversize files', async () => {
+    mocks.submitJob.mockResolvedValue(
+      jsonResponse({
+        markdown: '',
+        page_count: 1,
+        word_count: 0,
+        scanned_pages: [0],
+        warnings: ['SCANNED_PAGES', 'LEGACY_INDIC_FONT'],
+      }),
+    )
+
+    let rejectStash!: (reason?: unknown) => void
+    mocks.stashFile.mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectStash = reject
+        }),
+    )
+
+    render(<PdfToMarkdownPage />)
+    selectFile()
+    fireEvent.click(await screen.findByRole('button', { name: 'Convert to Markdown' }))
+
+    await screen.findByRole('button', { name: /Run OCR first/i })
+    fireEvent.click(screen.getByRole('button', { name: /Run OCR first/i }))
+
+    const busyButtons = await screen.findAllByRole('button', { name: /Opening OCR PDF.../i })
+    expect(busyButtons).toHaveLength(2)
+    for (const btn of busyButtons) {
+      expect(btn).toBeDisabled()
+    }
+
+    rejectStash(new Error('quota exceeded'))
+
+    const alertText = await screen.findByText(/Could not send this file to OCR PDF/i)
+    expect(alertText.closest('[role="alert"]')).toBeInTheDocument()
+    expect(mocks.push).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss alert' }))
+    expect(screen.queryByText(/Could not send this file to OCR PDF/i)).not.toBeInTheDocument()
+  })
+
+  it('blocks oversize files during OCR handoff with an inline error', async () => {
+    mocks.submitJob.mockResolvedValue(
+      jsonResponse({
+        markdown: '',
+        page_count: 1,
+        word_count: 0,
+        scanned_pages: [0],
+        warnings: ['SCANNED_PAGES'],
+      }),
+    )
+
+    render(<PdfToMarkdownPage />)
+    const file = selectFile()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Convert to Markdown' }))
+    await screen.findByRole('button', { name: /Run OCR first/i })
+
+    Object.defineProperty(file, 'size', { value: 31 * 1024 * 1024 })
+    fireEvent.click(screen.getByRole('button', { name: /Run OCR first/i }))
+
+    const alertText = await screen.findByText(/over the 30 MB handoff limit/i)
+    expect(alertText.closest('[role="alert"]')).toBeInTheDocument()
+    expect(mocks.stashFile).not.toHaveBeenCalled()
+    expect(mocks.push).not.toHaveBeenCalled()
   })
 
   it('renders plain-language warning pill and notes from warning_details without raw codes', async () => {

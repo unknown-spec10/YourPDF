@@ -42,8 +42,6 @@ export interface ImageConversionSettingsProps {
   pageCount?: number | null
   /** Whether page counting is currently in flight. */
   countingPages?: boolean
-  /** Whether the current page selection exceeds MAX_RENDER_PAGES. */
-  overBudget?: boolean
   /** Inline validation error for the pages input (syntax, bounds, or page cap). */
   pagesError?: string | null
   /** Initial disclosure state. Defaults to true. */
@@ -66,7 +64,6 @@ export default function ImageConversionSettings({
   mediumDpiTarget = 'documents',
   pageCount = null,
   countingPages = false,
-  overBudget = false,
   pagesError = null,
   defaultOpen = true,
 }: ImageConversionSettingsProps) {
@@ -77,11 +74,6 @@ export default function ImageConversionSettings({
 
   const isExtractMode = mode === 'extract'
   const showQuality = format === 'jpg' || format === 'webp'
-  const effectivePagesError =
-    pagesError ??
-    (overBudget
-      ? `This PDF has ${pageCount} pages. Pick a range of ${MAX_RENDER_PAGES} or fewer.`
-      : null)
 
   return (
     <div>
@@ -178,19 +170,17 @@ export default function ImageConversionSettings({
               onChange={(event) => onPagesChange(event.target.value)}
               placeholder="all"
               aria-label={`${unitLabel} to render`}
-              aria-invalid={Boolean(effectivePagesError) || undefined}
-              aria-describedby={
-                effectivePagesError ? `${pagesErrorId} ${pagesHintId}` : pagesHintId
-              }
+              aria-invalid={Boolean(pagesError) || undefined}
+              aria-describedby={pagesError ? `${pagesErrorId} ${pagesHintId}` : pagesHintId}
               className={`h-10 w-full rounded-lg border bg-transparent px-3 font-mono text-[13px] outline-none transition-colors ${
-                effectivePagesError
+                pagesError
                   ? 'border-danger focus:border-danger'
                   : 'border-input-border focus:border-accent'
               }`}
             />
-            {effectivePagesError && (
+            {pagesError && (
               <span id={pagesErrorId} role="alert" className="text-xs font-semibold text-danger">
-                {effectivePagesError}
+                {pagesError}
               </span>
             )}
             <span id={pagesHintId} className="text-xs text-muted leading-relaxed">

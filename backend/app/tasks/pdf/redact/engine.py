@@ -230,6 +230,7 @@ def apply_redactions(
 
     doc = _open_unlocked(input_path)
     try:
+        validate_source_pages(doc.page_count, limit=max_pages)
         signatures_invalidated = has_digital_signature_pymupdf(doc, input_path)
         for page_index, items in pages.items():
             if page_index < 0 or page_index >= doc.page_count:

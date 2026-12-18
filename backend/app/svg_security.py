@@ -35,8 +35,11 @@ def _is_safe_svg_href(value: str) -> bool:
     return stripped.startswith("#") or stripped.lower().startswith("data:")
 
 
-def validate_svg_security(svg_data: bytes | str) -> None:
+def validate_svg_security(svg_data: bytes | str) -> etree._Element:
     """Parse SVG XML safely and reject internal DTD subsets and external href references.
+
+    Returns the parsed root ``<svg>`` element so callers can inspect its attributes without
+    parsing the document a second time.
 
     Raises ``InvalidRequest`` (HTTP 400) if the SVG is malformed XML, declares a DTD
     internal subset (``<!ENTITY`` surface; a bare ``PUBLIC``/``SYSTEM`` doctype with no
@@ -78,3 +81,5 @@ def validate_svg_security(svg_data: bytes | str) -> None:
             if _xml_localname(attr_name).lower() == "href":
                 if not _is_safe_svg_href(attr_val or ""):
                     raise InvalidRequest(SVG_EXTERNAL_REF_DETAIL)
+
+    return root

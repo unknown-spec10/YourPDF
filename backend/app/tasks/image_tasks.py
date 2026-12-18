@@ -1447,8 +1447,8 @@ def convert_image_task(
                 # skyscraper even under a small render_width — both sides are capped.
                 from app.svg_size import svg_intrinsic_size, svg_render_dimensions
 
-                validate_svg_security(raw_svg)
-                intrinsic = svg_intrinsic_size(svg_text)
+                svg_root = validate_svg_security(raw_svg)
+                intrinsic = svg_intrinsic_size(svg_root)
                 render_dims = svg_render_dimensions(intrinsic, render_width)
                 if render_dims is None:
                     raise InvalidRequest(

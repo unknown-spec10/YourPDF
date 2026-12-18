@@ -5,16 +5,15 @@ Imported only in the isolated child worker process (`pdf_edit_worker.py`) and te
 
 from __future__ import annotations
 
-import io
 import logging
 from typing import Any
 
 import pymupdf
-from PIL import Image
 
 from app.errors import InvalidRequest
 from app.limits import validate_source_pages
 from app.pdf_signatures import has_digital_signature_pymupdf
+from app.tasks.image_decode import decode_bounded_rgba_png
 from app.tasks.pdf.edit.spec import parse_hex_color
 from app.tasks.pdf.encrypted import EncryptedPdf, open_unlocked
 from app.tasks.pdf.pymupdf_io import save_document
@@ -248,6 +247,7 @@ def _insert_image_annotation(
     asset_path: str,
     *,
     opacity: float,
+    image_cache: dict[tuple[str, float], bytes] | None = None,
 ) -> None:
     # `insert_image` places the bitmap in unrotated page coordinates; a page /Rotate
     # applies its own rotation on top of that. Pre-rotate by the same clockwise angle so
@@ -263,16 +263,20 @@ def _insert_image_annotation(
         )
         return
 
-    with Image.open(asset_path) as raw_img:
-        rgba = raw_img.convert("RGBA")
-        alpha = rgba.getchannel("A")
-        scaled_alpha = alpha.point(lambda value: int(round(value * opacity)))
-        rgba.putalpha(scaled_alpha)
-        buf = io.BytesIO()
-        rgba.save(buf, format="PNG")
+    rounded_opacity = round(opacity, 3)
+    cache_key = (asset_path, rounded_opacity)
+    stream = image_cache.get(cache_key) if image_cache is not None else None
+    if stream is None:
+        stream, _, _ = decode_bounded_rgba_png(
+            asset_path,
+            opacity=rounded_opacity,
+            error_detail="Image annotation asset is invalid or unreadable.",
+        )
+        if image_cache is not None:
+            image_cache[cache_key] = stream
     page.insert_image(
         rect,
-        stream=buf.getvalue(),
+        stream=stream,
         keep_proportion=False,
         overlay=True,
         rotate=rotate,
@@ -284,6 +288,7 @@ def _apply_annotation(
     item: dict,
     *,
     asset_paths: list[str] | None = None,
+    image_cache: dict[tuple[str, float], bytes] | None = None,
 ) -> None:
     annot_type = item["type"]
     rgb = parse_hex_color(item["color"])
@@ -371,7 +376,13 @@ def _apply_annotation(
         ):
             raise InvalidRequest(f"Image annotation asset_index {asset_index} is out of range.")
         rect = _page_rect_from_normalized(item, page)
-        _insert_image_annotation(page, rect, assets[asset_index], opacity=opacity)
+        _insert_image_annotation(
+            page,
+            rect,
+            assets[asset_index],
+            opacity=opacity,
+            image_cache=image_cache,
+        )
         return
 
     raise InvalidRequest(f"Unsupported annotation type: {annot_type}")
@@ -458,9 +469,15 @@ def apply_edits(
                         forms_updated += 1
 
         annotations_applied = 0
+        image_cache: dict[tuple[str, float], bytes] = {}
         for item in annotations:
             page = doc[int(item["page"])]
-            _apply_annotation(page, item, asset_paths=resolved_assets)
+            _apply_annotation(
+                page,
+                item,
+                asset_paths=resolved_assets,
+                image_cache=image_cache,
+            )
             annotations_applied += 1
 
         if flatten_output:

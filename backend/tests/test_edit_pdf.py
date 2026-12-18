@@ -1263,3 +1263,206 @@ def test_apply_edits_uses_light_save_flags_and_preserves_updates(tmp_path, monke
         assert "Service Agreement" in text
     finally:
         baked_doc.close()
+
+
+def test_apply_edits_bounds_and_caches_semitransparent_image_decodes(tmp_path, monkeypatch):
+    from app.tasks.image_decode import DEFAULT_MAX_OVERLAY_DECODE_SIDE, decode_bounded_rgba_png
+    from app.tasks.pdf.edit import engine
+
+    src = tmp_path / "plain.pdf"
+    src.write_bytes(_make_plain_pdf())
+
+    large_img = tmp_path / "large.png"
+    Image.new("RGB", (3000, 1500), (200, 40, 40)).save(large_img, format="PNG")
+
+    decode_calls: list[tuple[str, float | None]] = []
+
+    def spy_decode(image_path: str, *args, **kwargs):
+        decode_calls.append((image_path, kwargs.get("opacity")))
+        return decode_bounded_rgba_png(image_path, *args, **kwargs)
+
+    monkeypatch.setattr(engine, "decode_bounded_rgba_png", spy_decode)
+
+    annotations = [
+        {
+            "type": "image",
+            "page": 0,
+            "color": "#000000",
+            "opacity": 0.5,
+            "x0": 0.1 + 0.05 * i,
+            "y0": 0.1,
+            "x1": 0.3 + 0.05 * i,
+            "y1": 0.3,
+            "asset_index": 0,
+        }
+        for i in range(5)
+    ]
+
+    out_bytes = engine.apply_edits(
+        str(src),
+        annotations=annotations,
+        form_updates=[],
+        asset_paths=[str(large_img)],
+    )
+    assert isinstance(out_bytes, bytes)
+    assert decode_calls == [(str(large_img), 0.5)]
+
+    out = pymupdf.open(stream=out_bytes, filetype="pdf")
+    try:
+        images = out[0].get_images(full=True)
+        assert len(images) >= 1
+        max_dim = max(max(im[2], im[3]) for im in images)
+        assert max_dim <= DEFAULT_MAX_OVERLAY_DECODE_SIDE
+        # Aspect ratio 2:1 preserved when downscaling 3000x1500 -> 2000x1000.
+        assert (images[0][2], images[0][3]) == (2000, 1000)
+    finally:
+        out.close()
+
+
+def test_apply_edits_cache_distinguishes_distinct_opacities_for_same_asset(tmp_path, monkeypatch):
+    from app.tasks.image_decode import decode_bounded_rgba_png
+    from app.tasks.pdf.edit import engine
+
+    src = tmp_path / "plain.pdf"
+    src.write_bytes(_make_plain_pdf())
+
+    img_path = tmp_path / "solid.png"
+    Image.new("RGB", (40, 40), (220, 30, 30)).save(img_path, format="PNG")
+
+    decode_calls: list[float | None] = []
+
+    def spy_decode(image_path: str, *args, **kwargs):
+        decode_calls.append(kwargs.get("opacity"))
+        return decode_bounded_rgba_png(image_path, *args, **kwargs)
+
+    monkeypatch.setattr(engine, "decode_bounded_rgba_png", spy_decode)
+
+    annotations = [
+        {
+            "type": "image",
+            "page": 0,
+            "color": "#000000",
+            "opacity": 0.25,
+            "x0": 0.1,
+            "y0": 0.1,
+            "x1": 0.3,
+            "y1": 0.3,
+            "asset_index": 0,
+        },
+        {
+            "type": "image",
+            "page": 0,
+            "color": "#000000",
+            "opacity": 0.25,
+            "x0": 0.1,
+            "y0": 0.4,
+            "x1": 0.3,
+            "y1": 0.6,
+            "asset_index": 0,
+        },
+        {
+            "type": "image",
+            "page": 0,
+            "color": "#000000",
+            "opacity": 0.75,
+            "x0": 0.5,
+            "y0": 0.1,
+            "x1": 0.7,
+            "y1": 0.3,
+            "asset_index": 0,
+        },
+    ]
+
+    out_bytes = engine.apply_edits(
+        str(src),
+        annotations=annotations,
+        form_updates=[],
+        asset_paths=[str(img_path)],
+    )
+    assert decode_calls == [0.25, 0.75]
+
+    out = pymupdf.open(stream=out_bytes, filetype="pdf")
+    try:
+        pix = out[0].get_pixmap(dpi=72)
+        rendered = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+        light_px = rendered.getpixel((int(rendered.width * 0.2), int(rendered.height * 0.2)))
+        dark_px = rendered.getpixel((int(rendered.width * 0.6), int(rendered.height * 0.2)))
+        # Higher opacity red blends further away from white (lower G/B channels).
+        assert dark_px[1] < light_px[1] - 40
+    finally:
+        out.close()
+
+
+def test_apply_edits_invalid_semitransparent_asset_raises_invalid_request(tmp_path):
+    from app.tasks.pdf.edit.engine import apply_edits
+
+    src = tmp_path / "plain.pdf"
+    src.write_bytes(_make_plain_pdf())
+    corrupt = tmp_path / "corrupt.png"
+    corrupt.write_bytes(b"not-a-valid-png")
+
+    with pytest.raises(InvalidRequest) as exc_info:
+        apply_edits(
+            str(src),
+            annotations=[
+                {
+                    "type": "image",
+                    "page": 0,
+                    "color": "#000000",
+                    "opacity": 0.5,
+                    "x0": 0.1,
+                    "y0": 0.1,
+                    "x1": 0.3,
+                    "y1": 0.3,
+                    "asset_index": 0,
+                }
+            ],
+            form_updates=[],
+            asset_paths=[str(corrupt)],
+        )
+    assert exc_info.value.http_status == 400
+
+
+def test_http_edit_apply_bounds_oversized_repeated_semitransparent_image(client):
+    pdf_bytes = _make_plain_pdf()
+    buf = io.BytesIO()
+    Image.new("RGB", (4000, 4000), (20, 90, 180)).save(buf, format="PNG")
+    large_png = buf.getvalue()
+
+    annots = [
+        {
+            "type": "image",
+            "page": 0,
+            "x0": 0.1,
+            "y0": 0.1,
+            "x1": 0.5,
+            "y1": 0.5,
+            "asset_index": 0,
+            "opacity": 0.5,
+            "color": "#000000",
+        }
+        for _ in range(15)
+    ]
+
+    resp = client.post(
+        "/api/edit/apply",
+        files=[
+            ("file", ("plain.pdf", pdf_bytes, "application/pdf")),
+            ("assets", ("large.png", large_png, "image/png")),
+        ],
+        data={
+            "annotations": json.dumps(annots),
+            "form_updates": "[]",
+            "flatten_output": "false",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+
+    out_doc = pymupdf.open(stream=resp.content, filetype="pdf")
+    try:
+        images = out_doc[0].get_images(full=True)
+        assert len(images) >= 1
+        max_dim = max(max(im[2], im[3]) for im in images)
+        assert max_dim <= 2000
+    finally:
+        out_doc.close()

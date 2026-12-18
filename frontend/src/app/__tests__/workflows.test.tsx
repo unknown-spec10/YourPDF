@@ -1821,4 +1821,74 @@ describe('Custom Workflows page', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Hide permissions password' }))
     expect(ownerInput.type).toBe('password')
   })
+
+  it('renders shared Opacity (%), Pages, and Rotation (°) fields consistently across watermark modes with mode-specific rotation fallbacks', async () => {
+    const payload = {
+      id: 'wm-shared-fields',
+      name: 'Shared Watermark Fields',
+      steps: [
+        {
+          tool: 'watermark',
+          options: { text: 'DRAFT', opacity: 0.3, pages: 'all' },
+        },
+        {
+          tool: 'watermark',
+          options: { watermark_mode: 'image', image_scale: 0.25, opacity: 0.3, pages: 'all' },
+        },
+      ],
+    }
+    const encoded = btoa(JSON.stringify(payload))
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '')
+    window.history.replaceState(null, '', `#r=${encoded}`)
+
+    try {
+      render(<WorkflowsPage />)
+
+      const opacityInputs = (await screen.findAllByLabelText('Opacity (%)')) as HTMLInputElement[]
+      const pagesInputs = screen.getAllByLabelText('Pages') as HTMLInputElement[]
+      const rotationInputs = screen.getAllByLabelText('Rotation (°)') as HTMLInputElement[]
+
+      expect(opacityInputs).toHaveLength(2)
+      expect(pagesInputs).toHaveLength(2)
+      expect(rotationInputs).toHaveLength(2)
+
+      // Both text (index 0) and image (index 1) modes share unified Opacity (%) styling and bounds
+      for (const opacityInput of opacityInputs) {
+        expect(opacityInput.className).toContain('font-mono')
+        expect(opacityInput).toHaveAttribute('min', '0')
+        expect(opacityInput).toHaveAttribute('max', '100')
+        expect(opacityInput.value).toBe('30')
+      }
+
+      // Both modes share unified Pages placeholder and styling
+      for (const pagesInput of pagesInputs) {
+        expect(pagesInput).toHaveAttribute('placeholder', 'all')
+        expect(pagesInput.className).toContain('font-mono')
+        expect(pagesInput.value).toBe('all')
+      }
+
+      // Undefined rotation falls back to 45 in text mode and 0 in image mode
+      expect(rotationInputs[0].value).toBe('45')
+      expect(rotationInputs[1].value).toBe('0')
+
+      // Updating shared fields works in both modes
+      fireEvent.change(opacityInputs[0], { target: { value: '60' } })
+      fireEvent.change(pagesInputs[0], { target: { value: '1-2' } })
+      fireEvent.change(rotationInputs[0], { target: { value: '15' } })
+      expect(opacityInputs[0].value).toBe('60')
+      expect(pagesInputs[0].value).toBe('1-2')
+      expect(rotationInputs[0].value).toBe('15')
+
+      fireEvent.change(opacityInputs[1], { target: { value: '80' } })
+      fireEvent.change(pagesInputs[1], { target: { value: '3' } })
+      fireEvent.change(rotationInputs[1], { target: { value: '-30' } })
+      expect(opacityInputs[1].value).toBe('80')
+      expect(pagesInputs[1].value).toBe('3')
+      expect(rotationInputs[1].value).toBe('-30')
+    } finally {
+      window.history.replaceState(null, '', window.location.pathname)
+    }
+  })
 })

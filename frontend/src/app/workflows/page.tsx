@@ -1322,6 +1322,80 @@ function StepOptions({
       onAssetChange(picked)
     }
 
+    const opacityField = (
+      <FormField
+        label="Opacity (%)"
+        error={fieldErrors.opacity}
+        className="flex flex-col gap-1 min-w-0"
+        labelClassName="text-[10px] text-muted"
+        errorClassName={STEP_ERROR_CLASS}
+      >
+        {(fieldProps) => (
+          <input
+            {...fieldProps}
+            type="number"
+            min={0}
+            max={100}
+            step={5}
+            value={opacityDecimalToPercent(step.options.opacity)}
+            onChange={(event) =>
+              onChange('opacity', opacityPercentToDecimal(event.target.value))
+            }
+            className={`h-7 w-full rounded-md border bg-background px-1.5 font-mono text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors.opacity))}`}
+          />
+        )}
+      </FormField>
+    )
+
+    const pagesField = (
+      <FormField
+        label="Pages"
+        error={fieldErrors.pages}
+        className="flex flex-col gap-1 min-w-0"
+        labelClassName="text-[10px] text-muted"
+        errorClassName={STEP_ERROR_CLASS}
+      >
+        {(fieldProps) => (
+          <input
+            {...fieldProps}
+            value={String(step.options.pages ?? 'all')}
+            onChange={(event) => onChange('pages', event.target.value)}
+            placeholder="all"
+            className={`h-7 w-full rounded-md border bg-background px-1.5 font-mono text-[10px] ${controlBorderClass(Boolean(fieldErrors.pages))}`}
+          />
+        )}
+      </FormField>
+    )
+
+    const rotationField = (
+      <FormField
+        label="Rotation (°)"
+        error={fieldErrors.rotation}
+        className="flex flex-col gap-1 min-w-0"
+        labelClassName="text-[10px] text-muted"
+        errorClassName={STEP_ERROR_CLASS}
+      >
+        {(fieldProps) => (
+          <input
+            {...fieldProps}
+            type="number"
+            min={WATERMARK_ROTATION_MIN}
+            max={WATERMARK_ROTATION_MAX}
+            step={1}
+            value={
+              step.options.rotation === undefined
+                ? isImageMode
+                  ? '0'
+                  : '45'
+                : String(step.options.rotation)
+            }
+            onChange={(event) => onChange('rotation', event.target.value)}
+            className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors.rotation))}`}
+          />
+        )}
+      </FormField>
+    )
+
     return (
       <div className="flex flex-col gap-1.5">
         <div
@@ -1403,66 +1477,10 @@ function StepOptions({
                   />
                 )}
               </FormField>
-              <FormField
-                label="Opacity (%)"
-                error={fieldErrors.opacity}
-                className="flex flex-col gap-1 min-w-0"
-                labelClassName="text-[10px] text-muted"
-                errorClassName={STEP_ERROR_CLASS}
-              >
-                {(fieldProps) => (
-                  <input
-                    {...fieldProps}
-                    type="number"
-                    min={0}
-                    max={100}
-                    step={5}
-                    value={opacityDecimalToPercent(step.options.opacity)}
-                    onChange={(event) =>
-                      onChange('opacity', opacityPercentToDecimal(event.target.value))
-                    }
-                    className={`h-7 w-full rounded-md border bg-background px-1.5 font-mono text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors.opacity))}`}
-                  />
-                )}
-              </FormField>
-              <FormField
-                label="Pages"
-                error={fieldErrors.pages}
-                className="flex flex-col gap-1 min-w-0"
-                labelClassName="text-[10px] text-muted"
-                errorClassName={STEP_ERROR_CLASS}
-              >
-                {(fieldProps) => (
-                  <input
-                    {...fieldProps}
-                    value={String(step.options.pages ?? 'all')}
-                    onChange={(event) => onChange('pages', event.target.value)}
-                    placeholder="all"
-                    className={`h-7 w-full rounded-md border bg-background px-1.5 font-mono text-[10px] ${controlBorderClass(Boolean(fieldErrors.pages))}`}
-                  />
-                )}
-              </FormField>
+              {opacityField}
+              {pagesField}
             </div>
-            <FormField
-              label="Rotation (°)"
-              error={fieldErrors.rotation}
-              className="flex flex-col gap-1 min-w-0"
-              labelClassName="text-[10px] text-muted"
-              errorClassName={STEP_ERROR_CLASS}
-            >
-              {(fieldProps) => (
-                <input
-                  {...fieldProps}
-                  type="number"
-                  min={WATERMARK_ROTATION_MIN}
-                  max={WATERMARK_ROTATION_MAX}
-                  step={1}
-                  value={step.options.rotation === undefined ? '0' : String(step.options.rotation)}
-                  onChange={(event) => onChange('rotation', event.target.value)}
-                  className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors.rotation))}`}
-                />
-              )}
-            </FormField>
+            {rotationField}
           </>
         ) : (
           <>
@@ -1484,45 +1502,8 @@ function StepOptions({
               )}
             </FormField>
             <div className="grid grid-cols-2 gap-1.5">
-              <FormField
-                label="Opacity (%)"
-                error={fieldErrors.opacity}
-                className="flex flex-col gap-1 min-w-0"
-                labelClassName="text-[10px] text-muted"
-                errorClassName={STEP_ERROR_CLASS}
-              >
-                {(fieldProps) => (
-                  <input
-                    {...fieldProps}
-                    type="number"
-                    min={0}
-                    max={100}
-                    step={5}
-                    value={opacityDecimalToPercent(step.options.opacity)}
-                    onChange={(event) =>
-                      onChange('opacity', opacityPercentToDecimal(event.target.value))
-                    }
-                    className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors.opacity))}`}
-                  />
-                )}
-              </FormField>
-              <FormField
-                label="Pages"
-                error={fieldErrors.pages}
-                className="flex flex-col gap-1 min-w-0"
-                labelClassName="text-[10px] text-muted"
-                errorClassName={STEP_ERROR_CLASS}
-              >
-                {(fieldProps) => (
-                  <input
-                    {...fieldProps}
-                    value={String(step.options.pages ?? 'all')}
-                    onChange={(event) => onChange('pages', event.target.value)}
-                    placeholder="pages: all"
-                    className={`h-7 w-full rounded-md border bg-background px-1.5 font-mono text-[10px] ${controlBorderClass(Boolean(fieldErrors.pages))}`}
-                  />
-                )}
-              </FormField>
+              {opacityField}
+              {pagesField}
             </div>
             <div className="grid grid-cols-2 gap-1.5">
               <FormField
@@ -1548,26 +1529,7 @@ function StepOptions({
                   </select>
                 )}
               </FormField>
-              <FormField
-                label="Rotation (°)"
-                error={fieldErrors.rotation}
-                className="flex flex-col gap-1 min-w-0"
-                labelClassName="text-[10px] text-muted"
-                errorClassName={STEP_ERROR_CLASS}
-              >
-                {(fieldProps) => (
-                  <input
-                    {...fieldProps}
-                    type="number"
-                    min={WATERMARK_ROTATION_MIN}
-                    max={WATERMARK_ROTATION_MAX}
-                    step={1}
-                    value={step.options.rotation === undefined ? '45' : String(step.options.rotation)}
-                    onChange={(event) => onChange('rotation', event.target.value)}
-                    className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors.rotation))}`}
-                  />
-                )}
-              </FormField>
+              {rotationField}
             </div>
             <div className="grid grid-cols-2 gap-1.5">
               <FormField

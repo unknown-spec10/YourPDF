@@ -1,5 +1,20 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
+
+const batchPartsMocks = vi.hoisted(() => ({
+  push: vi.fn(),
+  submitJob: vi.fn(),
+}))
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: batchPartsMocks.push }),
+  usePathname: () => '/compress',
+}))
+
+vi.mock('@/lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api')>()
+  return { ...actual, submitJob: batchPartsMocks.submitJob }
+})
 
 import { BatchItemRow, BatchToolbar } from '../BatchParts'
 import type { BatchItem } from '@/hooks/useBatchJob'
@@ -671,5 +686,151 @@ describe('BatchItemRow OCR handoff', () => {
     fireEvent.click(screen.getByRole('button', { name: /Run OCR PDF/i }))
     fireEvent.click(screen.getByRole('button', { name: 'Open OCR PDF' }))
     expect(onOcr).toHaveBeenCalledWith(scannedDoneItem)
+  })
+})
+
+describe('BatchItemRow inline unlock', () => {
+  const lockedFile = new File(['%PDF-1.4 locked'], 'Payroll_Confidential.pdf', {
+    type: 'application/pdf',
+  })
+
+  it('shows Password-protected badge and collapsed Unlock toggle upfront, expands inline card, and calls onInlineUnlock', async () => {
+    batchPartsMocks.submitJob.mockReset()
+    batchPartsMocks.submitJob.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => 'application/pdf' },
+      blob: async () => new Blob(['%PDF-1.4 unlocked'], { type: 'application/pdf' }),
+      json: async () => ({}),
+    })
+
+    const onInlineUnlock = vi.fn()
+    const onRemove = vi.fn()
+    const queuedItem: BatchItem = {
+      id: 'row-locked-1',
+      file: lockedFile,
+      status: 'queued',
+    }
+
+    render(
+      <ul>
+        <BatchItemRow
+          item={queuedItem}
+          route="/compress"
+          isEncrypted
+          unlockActionVerb="compressing"
+          onRemove={onRemove}
+          onInlineUnlock={onInlineUnlock}
+        />
+      </ul>,
+    )
+
+    // Collapsed by default: single-line density with Password-protected badge and Unlock toggle.
+    expect(screen.getByText('Password-protected')).toBeInTheDocument()
+    expect(screen.queryByTestId('inline-pdf-unlock-card')).toBeNull()
+
+    const toggle = screen.getByRole('button', { name: /Unlock Payroll_Confidential\.pdf/i })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(toggle)
+
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByTestId('inline-pdf-unlock-card')).toBeInTheDocument()
+    expect(
+      screen.getByText(/Enter the password to unlock and continue compressing in place\./i),
+    ).toBeInTheDocument()
+
+    const input = screen.getByLabelText('PDF password')
+    fireEvent.change(input, { target: { value: 'unlock-secret' } })
+    fireEvent.click(screen.getByRole('button', { name: /Unlock & continue/i }))
+
+    await waitFor(() => expect(onInlineUnlock).toHaveBeenCalledTimes(1))
+    const [calledItem, unlockedFile] = onInlineUnlock.mock.calls[0] as [BatchItem, File]
+    expect(calledItem).toBe(queuedItem)
+    expect(unlockedFile.name).toBe('Payroll_Confidential.pdf')
+  })
+
+  it('auto-opens InlinePdfUnlockCard on ENCRYPTED_PDF error, guards Open Unlock PDF fallback, and supports Remove file', () => {
+    const onUnlock = vi.fn()
+    const onRemove = vi.fn()
+    const errorItem: BatchItem = {
+      id: 'row-locked-err',
+      file: lockedFile,
+      status: 'error',
+      error: 'Unlock this PDF before compressing it.',
+      errorCode: 'ENCRYPTED_PDF',
+    }
+
+    render(
+      <ul>
+        <BatchItemRow
+          item={errorItem}
+          route="/compress"
+          undownloadedDoneCount={2}
+          unlockActionVerb="compressing"
+          onRemove={onRemove}
+          onUnlock={onUnlock}
+          onInlineUnlock={vi.fn()}
+        />
+      </ul>,
+    )
+
+    expect(screen.getByTestId('inline-pdf-unlock-card')).toBeInTheDocument()
+    // Secondary Open Unlock PDF fallback is guarded by the undownloaded results warning.
+    fireEvent.click(screen.getByRole('button', { name: 'Open Unlock PDF' }))
+    expect(onUnlock).not.toHaveBeenCalled()
+    expect(
+      screen.getByText(/2 finished files have not been downloaded yet\. Leave this queue to unlock\?/i),
+    ).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stay' }))
+    expect(
+      screen.queryByText(/2 finished files have not been downloaded yet/i),
+    ).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Unlock PDF' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open Unlock PDF' }))
+    expect(onUnlock).toHaveBeenCalledWith(errorItem)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+    expect(onRemove).toHaveBeenCalledWith('row-locked-err')
+  })
+
+  it('disables inline unlock controls while batch is running and hides inline unlock on /unlock', () => {
+    const errorItem: BatchItem = {
+      id: 'row-locked-running',
+      file: lockedFile,
+      status: 'error',
+      error: 'Unlock this PDF before compressing it.',
+      errorCode: 'ENCRYPTED_PDF',
+    }
+
+    const { rerender } = render(
+      <ul>
+        <BatchItemRow
+          item={errorItem}
+          route="/compress"
+          recoveryDisabled
+          onRemove={vi.fn()}
+          onInlineUnlock={vi.fn()}
+        />
+      </ul>,
+    )
+
+    expect(screen.getByLabelText('PDF password')).toBeDisabled()
+    expect(screen.getByRole('button', { name: /Unlock & continue/i })).toBeDisabled()
+
+    rerender(
+      <ul>
+        <BatchItemRow
+          item={errorItem}
+          route="/unlock"
+          isEncrypted
+          onRemove={vi.fn()}
+          onInlineUnlock={vi.fn()}
+        />
+      </ul>,
+    )
+    expect(screen.queryByTestId('inline-pdf-unlock-card')).toBeNull()
+    expect(screen.queryByText('Password-protected')).toBeNull()
   })
 })

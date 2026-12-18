@@ -30,6 +30,7 @@ const mockPdfDoc = {
 
 vi.mock('@/components/pdf/usePdfDocument', () => ({
   usePdfDocument: (source: unknown) => mocks.usePdfDocument(source),
+  usePdfEncryptedFiles: () => new Set<File>(),
 }))
 
 vi.mock('@/components/pdf/PdfPagePreview', () => ({

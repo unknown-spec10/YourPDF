@@ -3852,6 +3852,8 @@ export default function WorkflowsPage() {
         onClear={requestClearBatch}
         onRemove={batchJob.removeFile}
         route="/workflows"
+        inlineUnlockEnabled={!unlockFirst}
+        unlockActionVerb="running this workflow"
         chainableTools={batchChainTools}
         busyChainAllTarget={busyChainAllTarget}
         onChainAll={(href) => void handleBatchChainAll(doneBatchItems, href)}

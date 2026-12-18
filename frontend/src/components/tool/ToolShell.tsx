@@ -1387,6 +1387,8 @@ export default function ToolShell({
               accept={replaceAccept}
               zipName={batchZipName}
               route={route}
+              inlineUnlockEnabled={!isUnlockRoute && isPdfTool}
+              unlockActionVerb={resolvedUnlockActionVerb}
               busyChainKey={effectiveChainBusy}
               busyRecoveryItemId={recovery.busyItemId}
               chainError={effectiveBatchChainError}

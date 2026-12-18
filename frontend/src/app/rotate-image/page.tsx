@@ -99,6 +99,7 @@ export default function RotateImagePage() {
   const job = useFileJob<RotateImageArgs>(rotateImageSubmitter)
 
   const hasTransform = angle !== 0 || flipHorizontal || flipVertical
+  const hasUnsavedChanges = Boolean(file) && !job.isDone && hasTransform
   const isCustomAngle = angle % 90 !== 0
   const transformSummary = formatTransformSummary(angle, flipHorizontal, flipVertical)
   const isJpegSingleFile = file !== null && isOpaqueImageFile(file)
@@ -191,6 +192,7 @@ export default function RotateImagePage() {
       }}
       onReset={handleReset}
       onRetry={job.reset}
+      hasUnsavedChanges={hasUnsavedChanges}
       fileMeta={transformSummary}
       job={job}
       onSubmit={handleSubmit}

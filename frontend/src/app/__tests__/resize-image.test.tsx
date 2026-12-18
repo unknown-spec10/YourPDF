@@ -31,6 +31,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
 })
 
 import ResizeImagePage from '../resize-image/page'
+import { useAppStore } from '@/lib/store'
 
 function imageResponse() {
   return {
@@ -70,11 +71,13 @@ describe('ResizeImagePage', () => {
     mocks.takeFile.mockResolvedValue(null)
     mocks.stashFile.mockResolvedValue(undefined)
     mocks.clearHandoff.mockResolvedValue(undefined)
+    useAppStore.getState().clearDirtyWorkspace()
     URL.createObjectURL = vi.fn(() => 'blob:resize-preview')
     URL.revokeObjectURL = vi.fn()
   })
 
   afterEach(() => {
+    useAppStore.getState().clearDirtyWorkspace()
     URL.createObjectURL = originalCreate
     URL.revokeObjectURL = originalRevoke
     vi.unstubAllGlobals()
@@ -201,5 +204,51 @@ describe('ResizeImagePage', () => {
     expect(screen.getByText(/between 1 and 8000 px/i)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Resize image' })).toBeDisabled()
     expect(mocks.submitJob).not.toHaveBeenCalled()
+  })
+
+  it('registers dirty state on modified resize inputs, guards reset, and clears on reset or completion', async () => {
+    mocks.submitJob.mockResolvedValue(imageResponse())
+    render(<ResizeImagePage />)
+    await uploadAndLoadImage(1200, 800)
+
+    // Clean default settings -> not dirty
+    expect(useAppStore.getState().dirtyWorkspace).toBeNull()
+
+    // Modifying doNotEnlarge marks workspace dirty; restoring clears it
+    const noEnlargeCheckbox = screen.getByLabelText('Do not enlarge if smaller')
+    fireEvent.click(noEnlargeCheckbox)
+    expect(useAppStore.getState().dirtyWorkspace).toMatchObject({
+      route: '/resize-image',
+      toolTitle: 'Resize Image',
+      reason: 'edits',
+      fileName: 'product-hero.jpg',
+    })
+    fireEvent.click(noEnlargeCheckbox)
+    expect(useAppStore.getState().dirtyWorkspace).toBeNull()
+
+    // Switching to percentage mode marks workspace dirty and guards Remove file
+    fireEvent.click(screen.getByRole('button', { name: /By percentage/i }))
+    expect(useAppStore.getState().dirtyWorkspace?.route).toBe('/resize-image')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+    expect(useAppStore.getState().dirtyWorkspace?.route).toBe('/resize-image')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and remove' }))
+    expect(await screen.findByRole('button', { name: /drop/i })).toBeInTheDocument()
+    expect(useAppStore.getState().dirtyWorkspace).toBeNull()
+
+    // Re-upload starts clean (mode reset to pixels), editing width marks dirty, completing clears it
+    await uploadAndLoadImage(1200, 800)
+    expect(useAppStore.getState().dirtyWorkspace).toBeNull()
+
+    fireEvent.change(screen.getByLabelText('Width (px)'), { target: { value: '600' } })
+    expect(useAppStore.getState().dirtyWorkspace?.route).toBe('/resize-image')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Resize image' }))
+    expect(await screen.findByText('Resizing complete')).toBeInTheDocument()
+    expect(useAppStore.getState().dirtyWorkspace).toBeNull()
   })
 })

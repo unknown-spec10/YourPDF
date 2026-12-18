@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({ submitJob: vi.fn() }))
 
@@ -22,10 +22,12 @@ vi.mock('@/components/pdf/PdfFirstPage', () => ({
 }))
 
 import ProtectPage from '../protect/page'
+import { useAppStore } from '@/lib/store'
 
 describe('Protect PDF page', () => {
   beforeEach(() => {
     mocks.submitJob.mockReset()
+    useAppStore.getState().clearDirtyWorkspace()
     URL.createObjectURL = vi.fn(() => 'blob:mock')
     URL.revokeObjectURL = vi.fn()
     mocks.submitJob.mockResolvedValue({
@@ -42,6 +44,10 @@ describe('Protect PDF page', () => {
       blob: async () => new Blob(['%PDF'], { type: 'application/pdf' }),
       json: async () => ({}),
     })
+  })
+
+  afterEach(() => {
+    useAppStore.getState().clearDirtyWorkspace()
   })
 
   function uploadFiles(names: string[]) {
@@ -286,5 +292,63 @@ describe('Protect PDF page', () => {
     uploadFiles(['fresh.pdf'])
 
     expect(await screen.findByLabelText('Choose open password')).toHaveAttribute('type', 'password')
+  })
+
+  it('registers dirty state on password or permission edits, guards reset, and clears on reset or completion', async () => {
+    render(<ProtectPage />)
+    uploadFiles(['contract.pdf'])
+
+    const openInput = await screen.findByLabelText('Choose open password')
+    const confirmInput = screen.getByLabelText('Confirm open password')
+
+    // Clean defaults -> not dirty
+    expect(useAppStore.getState().dirtyWorkspace).toBeNull()
+
+    // Restricting a permission marks dirty; re-checking clears it
+    fireEvent.click(screen.getByRole('button', { name: 'Advanced permissions' }))
+    const printCheckbox = screen.getByLabelText('Allow printing')
+    fireEvent.click(printCheckbox)
+    expect(useAppStore.getState().dirtyWorkspace).toMatchObject({
+      route: '/protect',
+      toolTitle: 'Protect PDF',
+      reason: 'edits',
+      fileName: 'contract.pdf',
+    })
+    fireEvent.click(printCheckbox)
+    expect(useAppStore.getState().dirtyWorkspace).toBeNull()
+
+    // Typing into confirm open password alone also marks dirty; clearing resets it
+    fireEvent.change(confirmInput, { target: { value: 'open-val-0' } })
+    expect(useAppStore.getState().dirtyWorkspace?.route).toBe('/protect')
+    fireEvent.change(confirmInput, { target: { value: '' } })
+    expect(useAppStore.getState().dirtyWorkspace).toBeNull()
+
+    // Typing a password marks dirty and guards Remove file
+    fireEvent.change(openInput, { target: { value: 'open-val-1' } })
+    expect(useAppStore.getState().dirtyWorkspace?.route).toBe('/protect')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+    expect(useAppStore.getState().dirtyWorkspace?.route).toBe('/protect')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and remove' }))
+    expect(await screen.findByRole('button', { name: /drop/i })).toBeInTheDocument()
+    expect(useAppStore.getState().dirtyWorkspace).toBeNull()
+
+    // Re-load, set matching open password, and complete job -> dirty state clears
+    uploadFiles(['contract.pdf'])
+    fireEvent.change(await screen.findByLabelText('Choose open password'), {
+      target: { value: 'open-val-2' },
+    })
+    fireEvent.change(screen.getByLabelText('Confirm open password'), {
+      target: { value: 'open-val-2' },
+    })
+    expect(useAppStore.getState().dirtyWorkspace?.route).toBe('/protect')
+
+    fireEvent.click(screen.getByRole('button', { name: /Encrypt PDF/ }))
+    expect(await screen.findByText('PDF Encrypted!')).toBeInTheDocument()
+    expect(useAppStore.getState().dirtyWorkspace).toBeNull()
   })
 })

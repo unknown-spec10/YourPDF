@@ -191,6 +191,14 @@ export default function ProtectPage() {
   }
 
   const hasPermissionsProtection = hasOwnerPassword || hasRestrictions
+  const hasUnsavedChanges =
+    Boolean(file) &&
+    !job.isDone &&
+    (password.length > 0 ||
+      confirmPassword.length > 0 ||
+      ownerPassword.length > 0 ||
+      confirmOwnerPassword.length > 0 ||
+      hasRestrictions)
 
   const fileMeta = isInputEncrypted
     ? 'Already password-protected'
@@ -253,6 +261,7 @@ export default function ProtectPage() {
         }}
         onReset={handleReset}
         onRetry={job.reset}
+        hasUnsavedChanges={hasUnsavedChanges}
         fileMeta={fileMeta}
         job={job}
         onSubmit={handleSubmit}

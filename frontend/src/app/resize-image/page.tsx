@@ -206,6 +206,7 @@ export default function ResizeImagePage() {
   const handleReset = () => {
     setFile(null)
     setSourceDims(null)
+    setMode('pixels')
     job.reset()
     setWidth('')
     setHeight('')
@@ -271,6 +272,15 @@ export default function ResizeImagePage() {
       ? `${percentageInput || '0'}%`
       : undefined
 
+  const hasResizeChanges =
+    mode !== 'pixels' ||
+    width !== '' ||
+    height !== '' ||
+    !maintainAspect ||
+    !doNotEnlarge ||
+    percentageInput !== '50'
+  const hasUnsavedChanges = Boolean(file) && !job.isDone && hasResizeChanges
+
   return (
     <ToolShell
       icon={<Maximize className="h-5 w-5" />}
@@ -302,6 +312,7 @@ export default function ResizeImagePage() {
       }}
       onReset={handleReset}
       onRetry={job.reset}
+      hasUnsavedChanges={hasUnsavedChanges}
       fileMeta={fileMeta}
       job={job}
       onSubmit={handleSubmit}

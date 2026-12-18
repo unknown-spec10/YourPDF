@@ -29,6 +29,7 @@ vi.mock('@/components/compare/PdfBeforeAfter', () => ({
   ),
 }))
 
+import { BATCH_CONCURRENCY } from '@/lib/limits'
 import CompressPage from '../compress/page'
 
 function makeOkResponse(extraHeaders: Record<string, string> = {}) {
@@ -168,5 +169,64 @@ describe('Compress PDF page', () => {
     fireEvent.click(screen.getByRole('button', { name: /Compress PDF/ }))
 
     expect(await screen.findByTestId('mock-pdf-before-after')).toBeInTheDocument()
+  })
+
+  it('caps in-flight batch /api/v1/compress requests at BATCH_CONCURRENCY', async () => {
+    let inFlight = 0
+    let maxInFlight = 0
+    const pending: Array<() => void> = []
+
+    const fetchMock = vi.fn((url: string | URL | Request) => {
+      if (!String(url).includes('/api/v1/compress')) {
+        return Promise.resolve(makeOkResponse())
+      }
+      inFlight += 1
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      return new Promise((resolve) => {
+        pending.push(() => {
+          inFlight -= 1
+          resolve(makeOkResponse())
+        })
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    try {
+      render(<CompressPage />)
+      uploadFiles(['one.pdf', 'two.pdf', 'three.pdf', 'four.pdf'])
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Process 4 files' }))
+
+      // Wait until the initial worker pool has dispatched its requests.
+      await waitFor(() => {
+        expect(pending.length).toBeGreaterThanOrEqual(BATCH_CONCURRENCY)
+      })
+      // Flush microtasks so any extra worker beyond BATCH_CONCURRENCY would also have fired.
+      await Promise.resolve()
+      expect(maxInFlight).toBe(BATCH_CONCURRENCY)
+
+      // Drain all 4 files one by one while verifying concurrency never exceeds BATCH_CONCURRENCY.
+      let completed = 0
+      while (completed < 4) {
+        await waitFor(() => {
+          expect(pending.length).toBeGreaterThan(0)
+        })
+        expect(inFlight).toBeLessThanOrEqual(BATCH_CONCURRENCY)
+        const finish = pending.shift()!
+        finish()
+        completed += 1
+      }
+
+      await waitFor(() => {
+        const compressCalls = fetchMock.mock.calls.filter(([url]) =>
+          String(url).includes('/api/v1/compress'),
+        )
+        expect(compressCalls).toHaveLength(4)
+        expect(inFlight).toBe(0)
+      })
+      expect(maxInFlight).toBe(BATCH_CONCURRENCY)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

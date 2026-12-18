@@ -16,7 +16,7 @@ import {
 } from '@/lib/compressionPresets'
 import { formatBytes } from '@/lib/format'
 import { outputFileName } from '@/lib/filenames'
-import { LIGHT_BATCH_CONCURRENCY, TARGET_KB_MAX, TARGET_KB_MIN } from '@/lib/limits'
+import { BATCH_CONCURRENCY, TARGET_KB_MAX, TARGET_KB_MIN } from '@/lib/limits'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 
 // The comparison slider pulls in PDF.js, so it is fetched when the result appears, not when
@@ -113,7 +113,7 @@ export default function CompressPage() {
                 ? { file: forFile, targetKb: targetKbValue, grayscale, linearize }
                 : { file: forFile, quality: preset.pdfLevel, grayscale, linearize },
             ),
-          concurrency: LIGHT_BATCH_CONCURRENCY,
+          concurrency: BATCH_CONCURRENCY,
           operation: 'compressed',
         }}
         onReset={handleReset}

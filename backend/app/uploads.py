@@ -24,24 +24,34 @@ def _close_upload(file: UploadFile) -> None:
         file.file.close()
 
 
+def _write_upload(file: UploadFile, tmp_dir: str, extension: str, prefix: str) -> tuple[str, str]:
+    """Copy a single upload stream into ``tmp_dir`` and close the spooled file."""
+    filename = f"{prefix}_{uuid.uuid4()}{extension}"
+    host_file_path = os.path.join(tmp_dir, filename)
+    try:
+        try:
+            with open(host_file_path, "wb") as f:
+                shutil.copyfileobj(file.file, f)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.remove(host_file_path)
+            raise
+    finally:
+        _close_upload(file)
+    return filename, os.path.join("tmp", filename)
+
+
 def save_upload_file(file: UploadFile, extension: str, prefix: str = "upload") -> str:
     """Persist a single upload and return its ``tmp/...`` relative path."""
     tmp_dir = get_tmp_dir()
-    filename = f"{prefix}_{uuid.uuid4()}{extension}"
-    host_file_path = os.path.join(tmp_dir, filename)
-
     try:
-        with open(host_file_path, "wb") as f:
-            shutil.copyfileobj(file.file, f)
+        _, rel_path = _write_upload(file, tmp_dir, extension, prefix)
     except OSError:
         # Fixed copy, full traceback in the log: the raw OSError text contains the server
         # path and bypasses the unhandled-500 handler that scrubs detail and adds the id.
         logger.exception("Failed to save uploaded file")
         raise DomainError("Could not store the upload. Try again.", status_code=500)
-    finally:
-        _close_upload(file)
-
-    return os.path.join("tmp", filename)
+    return rel_path
 
 
 def save_multi_upload(
@@ -57,14 +67,8 @@ def save_multi_upload(
     try:
         for file in files:
             ext = os.path.splitext(file.filename.lower())[1] if preserve_extension else extension
-            filename = f"{prefix}_{uuid.uuid4()}{ext}"
-            host_file_path = os.path.join(tmp_dir, filename)
-            try:
-                with open(host_file_path, "wb") as f:
-                    shutil.copyfileobj(file.file, f)
-            finally:
-                _close_upload(file)
-            saved_paths.append(os.path.join("tmp", filename))
+            _, rel_path = _write_upload(file, tmp_dir, ext, prefix)
+            saved_paths.append(rel_path)
     except Exception:
         # Roll back against the *tmp root*, not the backend root: with YOURPDF_TMP set the two
         # differ, and the old code left the partial uploads behind.
@@ -80,20 +84,5 @@ def save_multi_upload(
 
 def save_uploaded_image(file: UploadFile, prefix: str = "image_upload") -> tuple[str, str]:
     ext = os.path.splitext(file.filename.lower())[1]
-    tmp_dir = get_tmp_dir()
-
-    filename = f"{prefix}_{uuid.uuid4()}{ext}"
-    host_file_path = os.path.join(tmp_dir, filename)
-
-    try:
-        with open(host_file_path, "wb") as f:
-            shutil.copyfileobj(file.file, f)
-    except OSError:
-        # Fixed copy, full traceback in the log: the raw OSError text contains the server
-        # path and bypasses the unhandled-500 handler that scrubs detail and adds the id.
-        logger.exception("Failed to save uploaded file")
-        raise DomainError("Could not store the upload. Try again.", status_code=500)
-    finally:
-        _close_upload(file)
-
-    return filename, os.path.join("tmp", filename)
+    rel_path = save_upload_file(file, ext, prefix=prefix)
+    return os.path.basename(rel_path), rel_path

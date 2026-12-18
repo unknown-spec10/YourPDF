@@ -512,6 +512,7 @@ function StepOptions({
   onChange,
   ocrLanguages,
   maxOcrLanguages,
+  ocrLanguagesResolved,
   assetFile,
   onAssetChange,
 }: {
@@ -520,6 +521,7 @@ function StepOptions({
   onChange: (key: string, value: WorkflowOptionValue | undefined) => void
   ocrLanguages: readonly OcrLanguageOption[]
   maxOcrLanguages: number
+  ocrLanguagesResolved: boolean
   assetFile?: File
   onAssetChange: (file: File | null, errorMessage?: string) => void
 }) {
@@ -2268,6 +2270,7 @@ function StepOptions({
             inputId={`workflow-ocr-lang-${step.id}`}
             ariaLabel="OCR language"
             compact
+            disabled={!ocrLanguagesResolved}
           />
         </div>
         <FormField
@@ -2607,8 +2610,14 @@ function recipeSignature(recipeName: string, recipeSteps: WorkflowStep[]): strin
 }
 
 export default function WorkflowsPage() {
-  const { languages: ocrLanguages, maxLanguages: maxOcrLanguages } = useOcrLanguages()
   const [steps, setSteps] = useState<WorkflowStep[]>([])
+  const {
+    languages: ocrLanguages,
+    maxLanguages: maxOcrLanguages,
+    resolved: ocrLanguagesResolved,
+  } = useOcrLanguages({
+    enabled: steps.some((step) => step.tool === 'ocr'),
+  })
   const [stepAssets, setStepAssets] = useState<Record<string, File>>({})
   const [name, setName] = useState('')
   const [savedBaseline, setSavedBaseline] = useState<string>(() => recipeSignature('', []))
@@ -3774,6 +3783,7 @@ export default function WorkflowsPage() {
                   }
                   ocrLanguages={ocrLanguages}
                   maxOcrLanguages={maxOcrLanguages}
+                  ocrLanguagesResolved={ocrLanguagesResolved}
                 />
               </div>
             </div>

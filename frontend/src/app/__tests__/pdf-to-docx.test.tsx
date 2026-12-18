@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
   push: vi.fn(),
-  takeFile: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
 }))
@@ -17,11 +16,7 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
   stashFiles: vi.fn().mockResolvedValue(undefined),
-  takeFile: mocks.takeFile,
-  takeFiles: async (path: string) => {
-    const file = await mocks.takeFile(path)
-    return file ? [file] : []
-  },
+  takeFiles: vi.fn().mockResolvedValue([]),
   clearHandoff: mocks.clearHandoff,
 }))
 
@@ -34,6 +29,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
   return { ...actual, submitJob: mocks.submitJob }
 })
 
+import { resetOcrLanguagesCache } from '@/lib/ocr'
 import PdfToDocxPage from '../pdf-to-docx/page'
 
 function docxResponse() {
@@ -91,8 +87,8 @@ describe('PDF to Word OCR controls', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    resetOcrLanguagesCache()
     fetchMock = mockFetch()
-    mocks.takeFile.mockResolvedValue(null)
     mocks.submitJob.mockResolvedValue(docxResponse())
     URL.createObjectURL = vi.fn(() => 'blob:scan')
     URL.revokeObjectURL = vi.fn()
@@ -107,7 +103,7 @@ describe('PDF to Word OCR controls', () => {
     selectFiles(['scan.pdf'])
 
     await screen.findByText('scan.pdf')
-    expect(screen.getByText('3 languages installed on server')).toBeInTheDocument()
+    expect(await screen.findByText('3 languages installed on server')).toBeInTheDocument()
     expect(
       screen.getByText('Text preview appears after conversion alongside your Word download.'),
     ).toBeInTheDocument()
@@ -132,6 +128,7 @@ describe('PDF to Word OCR controls', () => {
   it('submits multi-language selection, Always OCR mode, and disabled scan cleanup', async () => {
     render(<PdfToDocxPage />)
     selectFiles(['scan.pdf'])
+    await screen.findByText('3 languages installed on server')
 
     const search = await screen.findByLabelText('Document language')
     fireEvent.focus(search)
@@ -156,6 +153,7 @@ describe('PDF to Word OCR controls', () => {
     selectFiles(['scan.pdf'])
 
     await screen.findByText('scan.pdf')
+    await screen.findByText('3 languages installed on server')
     // Clear English first so we verify No OCR still allows submitting with zero languages
     fireEvent.click(screen.getByRole('button', { name: 'Remove English' }))
     expect(screen.getByRole('button', { name: 'Convert to Word' })).toBeDisabled()
@@ -179,6 +177,11 @@ describe('PDF to Word OCR controls', () => {
   it('forwards language, ocr_mode, and preprocess in batch mode', async () => {
     render(<PdfToDocxPage />)
     selectFiles(['one.pdf', 'two.pdf'])
+    // Batch mode activates the deferred server-language fetch too.
+    await screen.findByText('3 languages installed on server')
+    expect(
+      fetchMock.mock.calls.filter(([url]) => String(url).includes('/api/v1/ocr/languages')),
+    ).toHaveLength(1)
 
     const search = await screen.findByLabelText('Document language')
     fireEvent.focus(search)
@@ -206,5 +209,20 @@ describe('PDF to Word OCR controls', () => {
       expect(form.get('ocr_mode')).toBe('always')
       expect(form.get('preprocess')).toBe('false')
     }
+  })
+
+  it('defers fetching /api/v1/ocr/languages until a file is selected', async () => {
+    render(<PdfToDocxPage />)
+
+    expect(
+      fetchMock.mock.calls.filter(([url]) => String(url).includes('/api/v1/ocr/languages')),
+    ).toHaveLength(0)
+
+    selectFiles(['scan.pdf'])
+
+    expect(await screen.findByText('3 languages installed on server')).toBeInTheDocument()
+    expect(
+      fetchMock.mock.calls.filter(([url]) => String(url).includes('/api/v1/ocr/languages')),
+    ).toHaveLength(1)
   })
 })

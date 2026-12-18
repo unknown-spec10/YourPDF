@@ -227,6 +227,73 @@ def test_uploads_close_spooled_file_immediately(tmp_path: Path, monkeypatch):
     Path(p4).unlink(missing_ok=True)
 
 
+def test_save_uploaded_image_scrubs_oserror_and_closes_upload(tmp_path: Path, monkeypatch):
+    import shutil
+
+    from app.errors import DomainError
+
+    monkeypatch.setattr("app.uploads.ensure_tmp_dir", lambda: str(tmp_path))
+
+    def broken_copy(src, dst, length=0):
+        raise OSError("No space left on device: /var/secret/tmp/image.png")
+
+    monkeypatch.setattr(shutil, "copyfileobj", broken_copy)
+
+    buf = io.BytesIO(b"\x89PNG\r\n\x1a\nfake")
+    up = UploadFile(file=buf, filename="Photo.PNG")
+    with pytest.raises(DomainError) as exc_info:
+        save_uploaded_image(up, "test")
+
+    assert exc_info.value.http_status == 500
+    assert exc_info.value.detail == "Could not store the upload. Try again."
+    assert "/var/secret" not in exc_info.value.detail
+    assert buf.closed
+
+
+@pytest.mark.parametrize(
+    "exc_factory",
+    [
+        lambda: OSError("No space left on device: /var/secret/tmp/second.pdf"),
+        lambda: RuntimeError("unexpected stream error"),
+    ],
+)
+def test_save_multi_upload_rolls_back_partial_files_and_closes_uploads(
+    tmp_path: Path, monkeypatch, exc_factory
+):
+    import shutil
+
+    from app.errors import DomainError
+
+    monkeypatch.setattr("app.uploads.ensure_tmp_dir", lambda: str(tmp_path))
+
+    real_copyfileobj = shutil.copyfileobj
+    written_paths: list[Path] = []
+
+    def fail_on_second(src, dst, length=0):
+        written_paths.append(Path(dst.name))
+        if len(written_paths) == 2:
+            raise exc_factory()
+        return real_copyfileobj(src, dst)
+
+    monkeypatch.setattr(shutil, "copyfileobj", fail_on_second)
+
+    buf1 = io.BytesIO(b"%PDF-1.4\nfirst")
+    buf2 = io.BytesIO(b"%PDF-1.4\nsecond")
+    up1 = UploadFile(file=buf1, filename="first.pdf")
+    up2 = UploadFile(file=buf2, filename="second.pdf")
+
+    with pytest.raises(DomainError) as exc_info:
+        save_multi_upload([up1, up2], ".pdf")
+
+    assert exc_info.value.http_status == 500
+    assert exc_info.value.detail == "Could not store the uploads. Try again."
+    assert "/var/secret" not in exc_info.value.detail
+    assert buf1.closed
+    assert buf2.closed
+    assert len(written_paths) == 2
+    assert not written_paths[0].exists()
+
+
 def test_worker_runner_hands_off_artifact_paths_without_read_bytes(tmp_path: Path, monkeypatch):
     """run_json_worker returns file_paths and transfers work_dir ownership without calling read_bytes."""
     worker_file = tmp_path / "dummy_stream_worker.py"

@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
   push: vi.fn(),
-  takeFile: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
   pageCountState: {
@@ -30,11 +29,7 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
   stashFiles: vi.fn().mockResolvedValue(undefined),
-  takeFile: mocks.takeFile,
-  takeFiles: async (path: string) => {
-    const file = await mocks.takeFile(path)
-    return file ? [file] : []
-  },
+  takeFiles: vi.fn().mockResolvedValue([]),
   clearHandoff: mocks.clearHandoff,
 }))
 
@@ -114,7 +109,6 @@ describe('PDF to Excel OCR controls', () => {
     vi.clearAllMocks()
     resetOcrLanguagesCache()
     fetchMock = mockFetch()
-    mocks.takeFile.mockResolvedValue(null)
     mocks.submitJob.mockResolvedValue(xlsxResponse())
     mocks.pageCountState = {
       pageCount: 12,

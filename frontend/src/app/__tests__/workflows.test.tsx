@@ -4,7 +4,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   submitJob: vi.fn(),
-  takeFile: vi.fn(),
   takeFiles: vi.fn(),
   stashFile: vi.fn(),
   stashFiles: vi.fn(),
@@ -40,13 +39,7 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
   stashFiles: mocks.stashFiles,
-  takeFile: mocks.takeFile,
-  takeFiles: async (path: string) => {
-    const multi = await mocks.takeFiles(path)
-    if (Array.isArray(multi)) return multi
-    const file = await mocks.takeFile(path)
-    return file ? [file] : []
-  },
+  takeFiles: mocks.takeFiles,
   clearHandoff: mocks.clearHandoff,
 }))
 
@@ -95,8 +88,7 @@ describe('Custom Workflows page', () => {
     vi.clearAllMocks()
     resetOcrLanguagesCache()
     window.localStorage.clear()
-    mocks.takeFile.mockResolvedValue(null)
-    mocks.takeFiles.mockResolvedValue(undefined)
+    mocks.takeFiles.mockResolvedValue([])
     mocks.stashFiles.mockResolvedValue(undefined)
     mocks.submitJob.mockResolvedValue(pdfResponse())
     mocks.failZip = false

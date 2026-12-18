@@ -35,9 +35,9 @@ export const MAX_SPLIT_RANGES = 200
 /** Merge plan budgets, mirrored from backend/app/limits.py (MAX_MERGE_PLAN_*). */
 export const MAX_MERGE_PLAN_BLOCKS = 200
 export const MAX_MERGE_PLAN_PAGES = 3000
-/** Heavy tools (OCR, PDF→Markdown, LibreOffice, WeasyPrint) keep two workers. */
+/** Heavy tools (Compress, OCR, PDF→Markdown, LibreOffice, WeasyPrint) keep two workers. */
 export const BATCH_CONCURRENCY = 2
-/** Compress/Rotate/Protect/Watermark are cheap enough for three. */
+/** Light in-process tools (Rotate/Protect/Watermark/Image) are cheap enough for three. */
 export const LIGHT_BATCH_CONCURRENCY = 3
 
 

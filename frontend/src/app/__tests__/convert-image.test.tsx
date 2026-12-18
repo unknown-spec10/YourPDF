@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
   push: vi.fn(),
-  takeFile: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
 }))
@@ -17,11 +16,7 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
   stashFiles: vi.fn().mockResolvedValue(undefined),
-  takeFile: mocks.takeFile,
-  takeFiles: async (path: string) => {
-    const file = await mocks.takeFile(path)
-    return file ? [file] : []
-  },
+  takeFiles: vi.fn().mockResolvedValue([]),
   clearHandoff: mocks.clearHandoff,
 }))
 
@@ -58,7 +53,6 @@ function makeResponse(contentType: string, filename: string, byteLength: number)
 describe('ConvertImagePage validation, preview fallback, and completion copy', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mocks.takeFile.mockResolvedValue(null)
     URL.createObjectURL = vi.fn(() => 'blob:convert-preview')
     URL.revokeObjectURL = vi.fn()
   })

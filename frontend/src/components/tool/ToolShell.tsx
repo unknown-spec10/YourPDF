@@ -6,7 +6,6 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { Accept } from 'react-dropzone'
 import {
   AlertTriangle,
-  Eye,
   FileText,
   Lock,
   Plus,
@@ -2037,19 +2036,6 @@ export function ToolShellResetButton({
       }}
     >
       {children}
-    </button>
-  )
-}
-
-/** Internal "Preview PDF" action rendered by ToolShell in the success state. */
-function PreviewAction({ onClick }: { onClick: () => void }) {
-  return (
-    <button
-      onClick={onClick}
-      className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-border px-6 text-sm font-semibold hover:bg-surface-2 transition-colors cursor-pointer"
-    >
-      <Eye className="h-4 w-4" />
-      <span>Preview PDF</span>
     </button>
   )
 }

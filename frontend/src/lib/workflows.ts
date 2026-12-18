@@ -14,6 +14,10 @@ import {
   NUP_ORIENTATION_OPTIONS,
   NUP_PAGES_PER_SHEET_OPTIONS,
   NUP_PAPER_SIZE_OPTIONS,
+  resolveNupSheetGeometry,
+  type NupOrientation,
+  type NupPagesPerSheet,
+  type NupPaperSize,
 } from '@/lib/nupLayout'
 import { parsePageSpec } from '@/lib/pageRanges'
 import { normalizeHexColor } from '@/lib/watermarkTypography'
@@ -920,6 +924,42 @@ function validateStepFields(
         }
       }
     }
+    if (
+      !errors.pages_per_sheet &&
+      !errors.paper_size &&
+      !errors.orientation &&
+      !errors.margin &&
+      !errors.spacing
+    ) {
+      const paperSize = (
+        step.options.paper_size !== undefined
+          ? String(step.options.paper_size).trim().toLowerCase()
+          : 'a4'
+      ) as NupPaperSize
+      if (paperSize !== 'auto') {
+        const pagesPerSheet = (
+          step.options.pages_per_sheet !== undefined ? Number(step.options.pages_per_sheet) : 4
+        ) as NupPagesPerSheet
+        const orientation = (
+          step.options.orientation !== undefined
+            ? String(step.options.orientation).trim().toLowerCase()
+            : 'auto'
+        ) as NupOrientation
+        const margin = step.options.margin !== undefined ? Number(step.options.margin) : 18
+        const spacing = step.options.spacing !== undefined ? Number(step.options.spacing) : 12
+        const geometry = resolveNupSheetGeometry({
+          pagesPerSheet,
+          paperSize,
+          orientation,
+          margin,
+          spacing,
+        })
+        if (!geometry.valid) {
+          errors.margin =
+            'Margins and spacing leave no space for pages on the sheet. Reduce margins or spacing, or choose a larger paper size.'
+        }
+      }
+    }
   }
 
   return errors
@@ -1268,10 +1308,6 @@ export function decodeWorkflowHashResult(
   } catch {
     return { recipe: null, error: 'Invalid shared workflow link.' }
   }
-}
-
-export function decodeWorkflowHash(value: string): WorkflowRecipe | null {
-  return decodeWorkflowHashResult(value).recipe
 }
 
 export function workflowShareUrl(recipe: WorkflowRecipe, origin?: string): string {

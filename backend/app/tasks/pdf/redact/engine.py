@@ -115,9 +115,11 @@ def detect_pii(
             # Dense pages are disproportionately expensive in rawdict. Span boxes still
             # give correct line-level redaction rectangles after normalization.
             if len(plain) > 4000:
-                flat = pii.flatten_dict(page.get_text("dict"))
+                dict_flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+                flat = pii.flatten_dict(page.get_text("dict", flags=dict_flags))
             else:
-                flat = pii.flatten_rawdict(page.get_text("rawdict"))
+                rawdict_flags = pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+                flat = pii.flatten_rawdict(page.get_text("rawdict", flags=rawdict_flags))
             if budget_exhausted():
                 truncated = True
                 timed_out = True
@@ -230,6 +232,7 @@ def apply_redactions(
 
     doc = _open_unlocked(input_path)
     try:
+        validate_source_pages(doc.page_count, limit=max_pages)
         signatures_invalidated = has_digital_signature_pymupdf(doc, input_path)
         for page_index, items in pages.items():
             if page_index < 0 or page_index >= doc.page_count:

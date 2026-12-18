@@ -34,7 +34,7 @@ import {
   NUP_PAPER_SIZE_OPTIONS,
   borderColorHex,
   computeNupCellRects,
-  orderSheetCells,
+  placeSheetCells,
   resolveNupSheetGeometry,
   type NupBorderColor,
   type NupOrder,
@@ -217,8 +217,13 @@ export default function NupPage() {
   const activeSheetCells = useMemo(() => {
     const start = (clampedSheet - 1) * pagesPerSheet
     const slice = selectedPages.slice(start, start + pagesPerSheet)
-    return orderSheetCells(slice, geometry.cols, geometry.rows, order)
+    return placeSheetCells(slice, geometry.cols, geometry.rows, order)
   }, [clampedSheet, pagesPerSheet, selectedPages, geometry.cols, geometry.rows, order])
+
+  const placedCellByIndex = useMemo(
+    () => new Map(activeSheetCells.map((cell) => [cell.cellIdx, cell])),
+    [activeSheetCells],
+  )
 
   const geometryError =
     !parsedMargin.error && !parsedSpacing.error && !geometry.valid
@@ -632,7 +637,7 @@ export default function NupPage() {
             <div className="flex items-center justify-center rounded-xl border border-border bg-background p-4 sm:p-6 min-h-[360px]">
               <div
                 data-testid="nup-sheet-preview"
-                className="relative w-full overflow-hidden bg-white rounded-md shadow-lg transition-all"
+                className="relative w-full overflow-hidden bg-white rounded-md shadow-lg"
                 style={{
                   maxWidth: geometry.isLandscape ? '620px' : '420px',
                   aspectRatio: `${geometry.sheetWidth} / ${geometry.sheetHeight}`,
@@ -657,16 +662,21 @@ export default function NupPage() {
                   <>
                     <div data-testid="nup-sheet-grid" className="relative h-full w-full">
                       {cellRects.map((rect) => {
-                        const pageNum = activeSheetCells[rect.index] ?? null
+                        const cell = placedCellByIndex.get(rect.index)
+                        const pageNum = cell?.pageNum ?? null
                         return (
                           <div
-                            key={`${clampedSheet}-${rect.index}-${pageNum ?? 'empty'}`}
+                            key={
+                              pageNum !== null
+                                ? `${clampedSheet}-page-${pageNum}-${cell?.occurrence ?? 0}`
+                                : `${clampedSheet}-empty-${rect.index}`
+                            }
                             data-testid={
                               pageNum !== null
                                 ? `nup-cell-page-${pageNum}`
                                 : `nup-cell-empty-${rect.index}`
                             }
-                            className="absolute flex items-center justify-center overflow-hidden bg-neutral-50"
+                            className="absolute flex items-center justify-center overflow-hidden rounded-[2px] bg-neutral-50"
                             style={{
                               left: `${rect.leftPct}%`,
                               top: `${rect.topPct}%`,
@@ -765,7 +775,7 @@ export default function NupPage() {
                         })}
 
                       {cellRects.map((rect) => {
-                        const pageNum = activeSheetCells[rect.index] ?? null
+                        const pageNum = placedCellByIndex.get(rect.index)?.pageNum ?? null
                         const showBorder = border && pageNum !== null
                         return (
                           <rect

@@ -1310,10 +1310,6 @@ export function decodeWorkflowHashResult(
   }
 }
 
-export function decodeWorkflowHash(value: string): WorkflowRecipe | null {
-  return decodeWorkflowHashResult(value).recipe
-}
-
 export function workflowShareUrl(recipe: WorkflowRecipe, origin?: string): string {
   const base =
     origin ??

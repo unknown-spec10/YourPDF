@@ -8,11 +8,9 @@ back as a ``Response``. ``extract_text`` is the exception: with
 with JSON.
 """
 
-import json
 import logging
 import math
 import os
-import re
 import uuid
 
 from pypdf import PdfReader, PdfWriter, Transformation
@@ -31,6 +29,7 @@ from app.tasks.common import (
 from app.tasks.pdf.encrypted import require_pypdf_unlocked
 from app.tasks.pdf.pages_spec import (
     parse_organize_plan,
+    parse_page_rotations,
     parse_page_selection,
     validate_crop_bounds as validate_crop_bounds,
 )
@@ -40,8 +39,6 @@ logger = logging.getLogger(__name__)
 # Default A4 page size in PDF points (210mm x 297mm) when no adjacent page exists.
 _A4_WIDTH_PT = 595.276
 _A4_HEIGHT_PT = 841.89
-
-_ASCII_DIGITS_RE = re.compile(r"[0-9]+")
 
 
 def _validate_scalar_rotation(rotation: float) -> float:
@@ -55,75 +52,6 @@ def _validate_scalar_rotation(rotation: float) -> float:
     if rot == 0 or rot % 360 == 0:
         raise InvalidRequest("Rotation angle must be non-zero (360° and -360° are no-ops).")
     return rot
-
-
-def _parse_page_rotations(
-    raw: str | dict | None,
-    total_pages: int,
-) -> dict[int, float] | None:
-    """Parse ``page_rotations`` into a 1-based page -> angle map.
-
-    Accepts a JSON object string (or already-decoded dict) mapping 1-based ASCII page numbers
-    to finite angles strictly in ``(-360, 360)``. Rejects malformed JSON, empty objects,
-    out-of-range pages, non-finite or out-of-range angles, and all-zero maps with
-    ``InvalidRequest`` (400).
-    """
-    if raw is None:
-        return None
-    if isinstance(raw, str):
-        if not raw.strip():
-            return None
-        try:
-            parsed = json.loads(raw)
-        except Exception:
-            raise InvalidRequest(
-                "Invalid page_rotations: must be a JSON object mapping page numbers to angles."
-            )
-    else:
-        parsed = raw
-
-    if not isinstance(parsed, dict) or len(parsed) == 0:
-        raise InvalidRequest(
-            "Invalid page_rotations: must be a non-empty JSON object mapping page numbers to angles."
-        )
-
-    result: dict[int, float] = {}
-    for key, val in parsed.items():
-        if isinstance(key, bool):
-            raise InvalidRequest(
-                f"Invalid page number {key!r} in page_rotations: must be a 1-based integer."
-            )
-        if isinstance(key, int):
-            page_num = key
-        elif isinstance(key, str) and _ASCII_DIGITS_RE.fullmatch(key):
-            page_num = int(key)
-        else:
-            raise InvalidRequest(
-                f"Invalid page number {key!r} in page_rotations: must be a 1-based integer."
-            )
-
-        if page_num < 1 or page_num > total_pages:
-            raise InvalidRequest(f"Page {page_num} out of range: file has {total_pages} pages.")
-
-        if isinstance(val, bool) or not isinstance(val, (int, float)):
-            raise InvalidRequest(
-                f"Invalid rotation angle for page {page_num}: must be a finite number."
-            )
-        angle = float(val)
-        if not math.isfinite(angle):
-            raise InvalidRequest(
-                f"Invalid rotation angle for page {page_num}: must be a finite number."
-            )
-        if angle <= -360 or angle >= 360:
-            raise InvalidRequest(
-                f"Invalid rotation angle {val} for page {page_num}: must be between -360 and 360 degrees."
-            )
-        result[page_num] = angle
-
-    if all(angle == 0 for angle in result.values()):
-        raise InvalidRequest("At least one page must have a non-zero rotation angle.")
-
-    return result
 
 
 def rotate_pdf_task(
@@ -165,7 +93,7 @@ def rotate_pdf_task(
         )
         total_pages = len(reader.pages)
         validate_source_pages(total_pages)
-        page_map = _parse_page_rotations(page_rotations, total_pages)
+        page_map = parse_page_rotations(page_rotations, total_pages)
         if rotation is None and page_map is None:
             raise InvalidRequest("Provide a rotation angle or per-page rotations.")
         signatures_invalidated = has_digital_signature_reader(reader, file_path)

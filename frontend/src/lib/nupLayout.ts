@@ -170,6 +170,33 @@ export function resolveNupSheetGeometry({
   }
 }
 
+export interface NupPlacedCell {
+  pageNum: number | null
+  /** 0-based row-major slot index (`row * cols + col`). */
+  cellIdx: number
+  /** 1-based CSS Grid column (`col + 1`). */
+  gridColumn: number
+  /** 1-based CSS Grid row (`row + 1`). */
+  gridRow: number
+  /** 0-based occurrence index of `pageNum` within the sheet slice (0 for empty cells). */
+  occurrence: number
+}
+
+function sheetSlotCoords(
+  slotIndex: number,
+  cols: number,
+  rows: number,
+  order: NupOrder,
+): { col: number; row: number } {
+  if (order === 'ltr') {
+    return { col: slotIndex % cols, row: Math.floor(slotIndex / cols) }
+  }
+  if (order === 'rtl') {
+    return { col: cols - 1 - (slotIndex % cols), row: Math.floor(slotIndex / cols) }
+  }
+  return { col: Math.floor(slotIndex / rows), row: slotIndex % rows }
+}
+
 /**
  * Compute exact PDF point coordinates and normalized sheet percentages for every cell
  * in row-major order, matching `backend/app/tasks/pdf/nup.py` (`x0 = margin + col * (cell_w + spacing)`
@@ -230,22 +257,59 @@ export function orderSheetCells(
   const grid: Array<number | null> = Array.from({ length: totalSlots }, () => null)
 
   for (let slotIndex = 0; slotIndex < Math.min(sheetPages.length, totalSlots); slotIndex += 1) {
-    let col: number
-    let row: number
-    if (order === 'ltr') {
-      col = slotIndex % cols
-      row = Math.floor(slotIndex / cols)
-    } else if (order === 'rtl') {
-      col = cols - 1 - (slotIndex % cols)
-      row = Math.floor(slotIndex / cols)
-    } else {
-      col = Math.floor(slotIndex / rows)
-      row = slotIndex % rows
-    }
+    const { col, row } = sheetSlotCoords(slotIndex, cols, rows, order)
     grid[row * cols + col] = sheetPages[slotIndex]
   }
 
   return grid
+}
+
+/**
+ * Compute explicit 1-based CSS Grid coordinates for a sheet's pages (in stable slice order)
+ * plus any remaining empty slots, matching `orderSheetCells` placement across reading orders.
+ */
+export function placeSheetCells(
+  sheetPages: readonly number[],
+  cols: number,
+  rows: number,
+  order: NupOrder,
+): NupPlacedCell[] {
+  const totalSlots = cols * rows
+  const placed: NupPlacedCell[] = []
+  const occupied = new Set<number>()
+  const seenCounts = new Map<number, number>()
+
+  for (let slotIndex = 0; slotIndex < Math.min(sheetPages.length, totalSlots); slotIndex += 1) {
+    const pageNum = sheetPages[slotIndex]
+    const occurrence = seenCounts.get(pageNum) ?? 0
+    seenCounts.set(pageNum, occurrence + 1)
+
+    const { col, row } = sheetSlotCoords(slotIndex, cols, rows, order)
+    const cellIdx = row * cols + col
+    occupied.add(cellIdx)
+    placed.push({
+      pageNum,
+      cellIdx,
+      gridColumn: col + 1,
+      gridRow: row + 1,
+      occurrence,
+    })
+  }
+
+  for (let cellIdx = 0; cellIdx < totalSlots; cellIdx += 1) {
+    if (occupied.has(cellIdx)) continue
+    const col = cellIdx % cols
+    const row = Math.floor(cellIdx / cols)
+    placed.push({
+      pageNum: null,
+      cellIdx,
+      gridColumn: col + 1,
+      gridRow: row + 1,
+      occurrence: 0,
+    })
+  }
+
+  return placed
 }
 
 export function borderColorHex(color: NupBorderColor): string {

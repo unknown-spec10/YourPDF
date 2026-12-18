@@ -190,6 +190,27 @@ def _transform_gs_args(
     return args
 
 
+def _build_gs_pdfwrite_cmd(
+    file_path: str,
+    output_path: str,
+    preset: str,
+    extra_args: list[str],
+) -> list[str]:
+    return [
+        _resolve_ghostscript_binary(),
+        "-dSAFER",
+        "-sDEVICE=pdfwrite",
+        "-dCompatibilityLevel=1.4",
+        f"-dPDFSETTINGS={preset}",
+        *extra_args,
+        "-dNOPAUSE",
+        "-dQUIET",
+        "-dBATCH",
+        f"-sOutputFile={output_path}",
+        file_path,
+    ]
+
+
 def _gs_command(
     file_path: str,
     output_path: str,
@@ -200,36 +221,23 @@ def _gs_command(
     grayscale: bool = False,
     linearize: bool = False,
 ) -> list[str]:
-    args = [
-        _resolve_ghostscript_binary(),
-        "-sDEVICE=pdfwrite",
-        "-dCompatibilityLevel=1.4",
-        f"-dPDFSETTINGS={preset}",
-        *_downsample_args(resolution, jpeg=True),
-    ]
+    extra_args = _downsample_args(resolution, jpeg=True)
     if force_reencode:
         # Modern Ghostscript passes existing JPEGs through unless downsampling actually fires;
         # the 1.5x default threshold can leave two DPI rungs byte-identical. Force a re-encode
         # on the lower rungs once that is observed.
-        args += [
+        extra_args += [
             "-dColorImageDownsampleThreshold=1.0",
             "-dGrayImageDownsampleThreshold=1.0",
             "-dMonoImageDownsampleThreshold=1.0",
             "-dPassThroughJPEGImages=false",
         ]
-    args += _transform_gs_args(
+    extra_args += _transform_gs_args(
         grayscale=grayscale,
         linearize=linearize,
         include_passthrough=not force_reencode,
     )
-    args += [
-        "-dNOPAUSE",
-        "-dQUIET",
-        "-dBATCH",
-        f"-sOutputFile={output_path}",
-        file_path,
-    ]
-    return args
+    return _build_gs_pdfwrite_cmd(file_path, output_path, preset, extra_args)
 
 
 def _target_attempt(
@@ -992,19 +1000,15 @@ def compress_pdf_task(
         )
         cleanup_paths(output_path)
 
-    gs_cmd = [
-        _resolve_ghostscript_binary(),
-        "-sDEVICE=pdfwrite",
-        "-dCompatibilityLevel=1.4",
-        f"-dPDFSETTINGS={preset}",
-        *_downsample_args(resolution, jpeg),
-        *_transform_gs_args(grayscale=grayscale, linearize=linearize),
-        "-dNOPAUSE",
-        "-dQUIET",
-        "-dBATCH",
-        f"-sOutputFile={output_path}",
+    gs_cmd = _build_gs_pdfwrite_cmd(
         file_path,
-    ]
+        output_path,
+        preset,
+        [
+            *_downsample_args(resolution, jpeg),
+            *_transform_gs_args(grayscale=grayscale, linearize=linearize),
+        ],
+    )
 
     try:
         logger.info("Running command: %s", " ".join(gs_cmd))

@@ -356,7 +356,7 @@ def _has_valid_passthrough_trailer(path: str, img_format: str) -> bool:
     return True
 
 
-_VALID_IMAGE_ROTATIONS = {0, 90, 180, 270}
+VALID_IMAGE_ROTATIONS = frozenset({0, 90, 180, 270})
 _CLOCKWISE_ROTATION_TRANSPOSE = {
     90: Image.Transpose.ROTATE_270,
     180: Image.Transpose.ROTATE_180,
@@ -364,11 +364,11 @@ _CLOCKWISE_ROTATION_TRANSPOSE = {
 }
 
 
-def _validate_image_rotation(rotation: int) -> int:
+def validate_image_rotation(rotation: object) -> int:
     if (
         isinstance(rotation, bool)
         or not isinstance(rotation, int)
-        or rotation not in _VALID_IMAGE_ROTATIONS
+        or rotation not in VALID_IMAGE_ROTATIONS
     ):
         raise InvalidRequest(
             "Invalid rotation angle. Each rotation must be 0, 90, 180, or 270 degrees."
@@ -385,7 +385,7 @@ def _prepare_image_for_img2pdf(path: str, tmp_dir: str, rotation: int = 0) -> tu
     and any rotated image are normalized via Pillow with ``MAX_IMAGE_DIMENSION`` enforced before
     decode.
     """
-    rotation = _validate_image_rotation(rotation)
+    rotation = validate_image_rotation(rotation)
     norm_path: str | None = None
     try:
         with Image.open(path) as img:
@@ -504,7 +504,7 @@ def images_to_pdf_task(
                 raise InvalidRequest(
                     f"Rotations length ({len(rotations)}) must match the number of uploaded files ({len(resolved_paths)})."
                 )
-            effective_rotations = [_validate_image_rotation(angle) for angle in rotations]
+            effective_rotations = [validate_image_rotation(angle) for angle in rotations]
 
         layout_fun = _build_images_to_pdf_layout(page_size, orientation, margin)
 

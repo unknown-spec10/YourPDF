@@ -170,10 +170,13 @@ describe('Images to PDF page layout settings and multi-format submission', () =>
 
     fireEvent.click(rotateSecondCw)
     expect(secondImg).toHaveStyle({ transform: 'rotate(90deg)' })
+    expect(secondImg.style.maxWidth).toBe('100cqh')
+    expect(secondImg.style.maxHeight).toBe('100cqw')
     expect(screen.getByTestId('image-rotation-badge-1')).toHaveTextContent('90°')
 
     fireEvent.click(rotateSecondCw)
     expect(secondImg).toHaveStyle({ transform: 'rotate(180deg)' })
+    expect(secondImg.style.maxWidth).toBe('')
     expect(screen.getByTestId('image-rotation-badge-1')).toHaveTextContent('180°')
 
     fireEvent.click(rotateSecondCcw)

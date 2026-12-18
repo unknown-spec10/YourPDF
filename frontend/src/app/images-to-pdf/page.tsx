@@ -273,15 +273,33 @@ export default function ImagesToPdfPage() {
                             </span>
                           ) : null}
                         </div>
-                        <div className="relative w-full flex-1 min-h-0 rounded border border-card-border bg-surface overflow-hidden mb-1.5 flex items-center justify-center">
+                        <div className="relative w-full flex-1 min-h-0 rounded border border-card-border bg-surface overflow-hidden mb-1.5 flex items-center justify-center [container-type:size]">
                           {url && !failedPreviews[key] ? (
                             <img
                               src={url}
                               alt={`Page ${index + 1} — ${file.name}`}
                               loading="lazy"
                               onError={() => setFailedPreviews((prev) => ({ ...prev, [key]: true }))}
-                              style={rotation !== 0 ? { transform: `rotate(${rotation}deg)` } : undefined}
-                              className="h-full w-full object-contain transition-transform duration-150"
+                              style={
+                                rotation !== 0
+                                  ? {
+                                      transform: `rotate(${rotation}deg)`,
+                                      ...(rotation === 90 || rotation === 270
+                                        ? {
+                                            width: 'auto',
+                                            height: 'auto',
+                                            maxWidth: '100cqh',
+                                            maxHeight: '100cqw',
+                                          }
+                                        : {}),
+                                    }
+                                  : undefined
+                              }
+                              className={
+                                rotation === 90 || rotation === 270
+                                  ? 'object-contain transition-transform duration-150'
+                                  : 'h-full w-full object-contain transition-transform duration-150'
+                              }
                             />
                           ) : failedPreviews[key] ? (
                             <div className="w-full h-full flex flex-col items-center justify-center gap-1 text-muted">

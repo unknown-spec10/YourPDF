@@ -845,9 +845,6 @@ def pdf_to_images(
     return file_response(artifact)
 
 
-_VALID_IMAGE_ROTATIONS = {0, 90, 180, 270}
-
-
 def _parse_image_rotations(rotations: str | None, expected_count: int) -> list[int]:
     if rotations is None:
         return [0] * expected_count
@@ -865,18 +862,9 @@ def _parse_image_rotations(rotations: str | None, expected_count: int) -> list[i
         raise InvalidRequest(
             f"Rotations length ({len(parsed)}) must match the number of uploaded files ({expected_count})."
         )
-    result: list[int] = []
-    for angle in parsed:
-        if (
-            isinstance(angle, bool)
-            or not isinstance(angle, int)
-            or angle not in _VALID_IMAGE_ROTATIONS
-        ):
-            raise InvalidRequest(
-                "Invalid rotation angle. Each rotation must be 0, 90, 180, or 270 degrees."
-            )
-        result.append(angle)
-    return result
+    from app.tasks.pdf.rasterise import validate_image_rotation
+
+    return [validate_image_rotation(angle) for angle in parsed]
 
 
 @router.post("/images-to-pdf")

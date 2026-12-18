@@ -574,15 +574,6 @@ export function usePdfPageCountsWithStatus(
   return { counts, encryptedKeys }
 }
 
-/**
- * Shared ref-counted page-count hook for multi-file workspaces (e.g. `/merge`).
- */
-export function usePdfPageCounts(
-  entries: ReadonlyArray<PdfPageCountEntry>,
-): Record<string, number> {
-  return usePdfPageCountsWithStatus(entries).counts
-}
-
 export interface CachedPdfDocument {
   doc: PDFDocumentProxy | null
   pageCount: number

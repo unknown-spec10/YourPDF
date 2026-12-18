@@ -5,7 +5,6 @@ const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
   fetchServerPdfPageCount: vi.fn(),
   getDocument: vi.fn(),
-  takeFile: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
   push: vi.fn(),
@@ -25,11 +24,7 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
   stashFiles: vi.fn().mockResolvedValue(undefined),
-  takeFile: mocks.takeFile,
-  takeFiles: async (path: string) => {
-    const file = await mocks.takeFile(path)
-    return file ? [file] : []
-  },
+  takeFiles: vi.fn().mockResolvedValue([]),
   clearHandoff: mocks.clearHandoff,
 }))
 
@@ -117,7 +112,6 @@ describe('Multi-file reorder controls and reset behavior', () => {
     vi.clearAllMocks()
     window.localStorage.clear()
     mocks.usePathname.mockReturnValue('/images-to-pdf')
-    mocks.takeFile.mockResolvedValue(null)
     mocks.fetchServerPdfPageCount.mockResolvedValue(null)
     mockDocPages(4)
     urlCounter = 0

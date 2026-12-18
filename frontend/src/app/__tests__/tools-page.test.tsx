@@ -12,7 +12,6 @@ const handoffMocks = vi.hoisted(() => ({
 vi.mock('@/lib/handoff', () => ({
   stashFile: handoffMocks.stashFile,
   stashFiles: handoffMocks.stashFiles,
-  takeFile: vi.fn().mockResolvedValue(null),
   takeFiles: vi.fn().mockResolvedValue([]),
   clearHandoff: vi.fn().mockResolvedValue(undefined),
 }))

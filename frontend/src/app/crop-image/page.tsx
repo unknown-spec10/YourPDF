@@ -431,6 +431,47 @@ export default function CropImagePage() {
       doneTitle="Cropping complete"
       doneBody="Your cropped image is ready. Preview it below, then download."
       mobileLayout="canvas-first"
+      mobileSettingsLabel="Crop settings"
+      mobileQuickBar={
+        <div
+          data-testid="crop-image-mobile-quick-bar"
+          className="flex flex-wrap items-center justify-between gap-2 py-0.5"
+        >
+          <div
+            role="group"
+            aria-label="Crop presets"
+            className="flex flex-wrap items-center gap-1.5"
+          >
+            {CROP_PRESETS.map(({ id, label }) => {
+              const isActive = hasDimensions && activePreset === id
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  disabled={!hasDimensions}
+                  aria-pressed={isActive}
+                  onClick={() => handlePresetClick(id)}
+                  className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-40 ${
+                    isActive
+                      ? 'border-accent bg-accent/15 text-accent-text'
+                      : 'border-border bg-surface text-muted hover:border-accent/50 hover:text-foreground'
+                  }`}
+                >
+                  {label}
+                </button>
+              )
+            })}
+          </div>
+          <span
+            data-testid="crop-image-mobile-dimensions"
+            className="font-mono text-xs tabular-nums text-muted"
+          >
+            {hasDimensions && pixelRect.width && pixelRect.height
+              ? `${pixelRect.width} × ${pixelRect.height} px`
+              : '—'}
+          </span>
+        </div>
+      }
       downloadLabel="Download image"
       doneCompare={
         file && job.resultBlob ? (

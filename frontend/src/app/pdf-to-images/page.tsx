@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import { Image as ImageIcon } from 'lucide-react'
 import ToolShell from '@/components/tool/ToolShell'
 import ImageConversionSettings, {
@@ -12,11 +12,10 @@ import ImageResultGallery from '@/components/tool/ImageResultGallery'
 import { useFileJob } from '@/hooks/useFileJob'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
 import { BATCH_CONCURRENCY, MAX_RENDER_PAGES, MAX_SOURCE_PAGES } from '@/lib/limits'
-import { parsePageSpec } from '@/lib/pageRanges'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
-import { usePdfPageCount } from '@/components/pdf/usePdfDocument'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
+import { usePdfPageRange } from '@/hooks/usePdfPageRange'
 import { formatPages } from '@/lib/format'
 
 type PdfToImagesArgs = {
@@ -51,36 +50,15 @@ export default function PdfToImagesPage() {
   const [pages, setPages] = useState<string>('all')
 
   const fileUrl = useObjectUrl(file)
-  const { pageCount, loading: hookCountingPages } = usePdfPageCount(fileUrl, file)
-  const countingPages = Boolean(file) && (!fileUrl || hookCountingPages)
+  const { pageCount, countingPages, effectivePages, pagesError } = usePdfPageRange({
+    file,
+    fileUrl,
+    pages,
+    allowOpenStart: true,
+    maxPages: mode === 'pages' ? MAX_RENDER_PAGES : MAX_SOURCE_PAGES,
+  })
 
   const job = useFileJob<PdfToImagesArgs>(pdfToImagesSubmitter)
-
-  const effectivePages = pages.trim() || 'all'
-  const parsedPages = useMemo(
-    () =>
-      parsePageSpec(effectivePages, countingPages ? null : pageCount, {
-        allowOpenStart: true,
-      }),
-    [effectivePages, countingPages, pageCount],
-  )
-
-  const overRenderBudget =
-    mode === 'pages' && parsedPages.valid && parsedPages.pages.length > MAX_RENDER_PAGES
-  const overSourceBudget =
-    mode === 'extract' && parsedPages.valid && parsedPages.pages.length > MAX_SOURCE_PAGES
-
-  const pagesError = !parsedPages.valid
-    ? parsedPages.error
-    : overRenderBudget
-      ? effectivePages.toLowerCase() === 'all' && pageCount !== null
-        ? `This PDF has ${pageCount} pages. Pick a range of ${MAX_RENDER_PAGES} or fewer.`
-        : `Selected ${parsedPages.pages.length} pages. Pick a range of ${MAX_RENDER_PAGES} or fewer.`
-      : overSourceBudget
-        ? effectivePages.toLowerCase() === 'all' && pageCount !== null
-          ? `This PDF has ${pageCount} pages. Pick a range of ${MAX_SOURCE_PAGES} or fewer.`
-          : `Selected ${parsedPages.pages.length} pages. Pick a range of ${MAX_SOURCE_PAGES} or fewer.`
-        : null
 
   const handleSubmit = async () => {
     if (!file || pagesError) return
@@ -180,7 +158,6 @@ export default function PdfToImagesPage() {
           onPagesChange={setPages}
           pageCount={pageCount}
           countingPages={countingPages}
-          overBudget={overRenderBudget}
           pagesError={pagesError}
         />
       }

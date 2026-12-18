@@ -541,12 +541,13 @@ def test_nup_endpoint_sets_signatures_invalidated_header(client):
 def test_workflow_engine_nup_runs_directly_without_spawning_nested_worker(
     tmp_path: Path, monkeypatch
 ):
-    from app.workers import runner as worker_runner
+    from app.tasks.pdf.nup import task as nup_task_module
 
     def _forbid_worker(*args, **kwargs):
         raise AssertionError("workflow_engine must not spawn a nested worker for nup")
 
-    monkeypatch.setattr(worker_runner, "run_json_worker", _forbid_worker)
+    monkeypatch.setattr(nup_task_module, "run_json_worker", _forbid_worker)
+    monkeypatch.setattr(nup_task_module, "run_worker_session", _forbid_worker)
 
     src = tmp_path / "deck.pdf"
     src.write_bytes(_make_numbered_pdf(4))
@@ -583,12 +584,90 @@ def test_nup_endpoint_does_not_import_pymupdf_in_parent_process(tmp_path: Path):
         "from fastapi.testclient import TestClient\n"
         "from app.main import app\n"
         "client = TestClient(app)\n"
-        f"data = open({str(src)!r}, 'rb').read()\n"
+        f"from pathlib import Path\n"
+        f"data = Path({str(src)!r}).read_bytes()\n"
         "for route in ('/api/nup', '/api/v1/nup'):\n"
         "    resp = client.post(route, files={'file': ('s.pdf', data, 'application/pdf')}, data={'pages_per_sheet': '4'})\n"
         "    assert resp.status_code == 200, resp.text\n"
         "assert 'pymupdf' not in sys.modules, 'pymupdf was imported in parent process'\n"
         "assert 'fitz' not in sys.modules, 'fitz was imported in parent process'\n"
     )
-    proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+    proc = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=60
+    )
     assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+
+
+def test_workflow_endpoint_rejects_invalid_nup_geometry_before_execution(client, monkeypatch):
+    import app.routers.pdf as pdf_router
+
+    called = False
+
+    def _fail_if_called(*args, **kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("workflow worker should not be invoked for invalid N-up geometry")
+
+    monkeypatch.setattr(pdf_router, "workflow_task", _fail_if_called)
+
+    pdf_bytes = _make_numbered_pdf(4)
+    steps = json.dumps(
+        [
+            {
+                "tool": "nup",
+                "options": {
+                    "pages_per_sheet": 4,
+                    "paper_size": "a4",
+                    "margin": 250,
+                    "spacing": 100,
+                },
+            }
+        ]
+    )
+    response = client.post(
+        "/api/v1/workflow/run",
+        files=[("files", ("slides.pdf", pdf_bytes, "application/pdf"))],
+        data={"steps": steps},
+    )
+    assert response.status_code == 400
+    assert "no space for pages" in response.text.lower()
+    assert not called
+
+
+def test_nup_corrupt_pdf_returns_422(client):
+    response = client.post(
+        "/api/v1/nup",
+        files={"file": ("broken.pdf", b"%PDF-1.4\nnot-a-valid-pdf-stream", "application/pdf")},
+        data={"pages_per_sheet": "4"},
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["code"] == "CORRUPT_PDF"
+
+
+def test_nup_engine_enforces_max_pages(tmp_path: Path):
+    from app.limits import SourceBudgetExceeded
+    from app.tasks.pdf.nup.engine import nup_pdf
+
+    src = tmp_path / "three.pdf"
+    src.write_bytes(_make_numbered_pdf(3))
+    with pytest.raises(SourceBudgetExceeded):
+        nup_pdf(str(src), pages_per_sheet=2, max_pages=2)
+
+
+def test_nup_task_cleans_up_input_on_worker_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from app.tasks.pdf.nup import task as nup_task_module
+    from app.workers.runner import WorkerTimeout
+
+    input_file = tmp_path / "slow.pdf"
+    input_file.write_bytes(_make_numbered_pdf(4))
+
+    def _timeout_worker(*args, **kwargs):
+        raise WorkerTimeout("The N-up worker timed out.")
+
+    monkeypatch.setattr(nup_task_module, "run_json_worker", _timeout_worker)
+    with pytest.raises(WorkerTimeout):
+        nup_pdf_task(str(input_file), pages_per_sheet=4)
+
+    assert not input_file.exists()

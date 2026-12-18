@@ -1,4 +1,5 @@
 import type { ComponentType } from 'react'
+import { AGGREGATE_TOOL_HREFS } from '@/lib/toolRoutes'
 import {
   AlignLeft,
   Crop,
@@ -784,62 +785,43 @@ export const TOOLS: Tool[] = [...PDF_TOOLS, ...IMAGE_TOOLS, ...OFFICE_TOOLS]
  */
 export const SEARCHABLE_TOOLS: Tool[] = [...TOOLS, WORKFLOWS_CHAIN_TOOL]
 
-/** Normalize an internal route by stripping trailing slashes (e.g. `/compress/` -> `/compress`). */
-export function normalizeToolRoute(route: string): string {
-  return route.trim().replace(/\/+$/, '') || '/'
-}
-
-/**
- * Validate a `returnTo` route against the known internal tool catalog, excluding `excludeRoute`
- * (defaults to `/unlock`). Rejects external URLs, protocol-relative paths, query strings,
- * hashes, and unknown routes to prevent open redirects.
- */
-export function resolveReturnTool(
-  returnTo: string | null | undefined,
-  excludeRoute = '/unlock',
-): Tool | null {
-  if (!returnTo) return null
-  const trimmed = returnTo.trim()
-  if (
-    !trimmed.startsWith('/') ||
-    trimmed.startsWith('//') ||
-    trimmed.includes('?') ||
-    trimmed.includes('#') ||
-    trimmed.includes('\\')
-  ) {
-    return null
-  }
-  const normalized = normalizeToolRoute(trimmed)
-  if (normalized === normalizeToolRoute(excludeRoute)) return null
-  if (normalized === WORKFLOWS_CHAIN_TOOL.href) return WORKFLOWS_CHAIN_TOOL
-  return TOOLS.find((tool) => tool.href === normalized) ?? null
-}
-
-/** Build the `/unlock` handoff URL, attaching `returnTo` only for valid internal tool routes. */
-export function buildUnlockHandoffHref(returnToRoute: string): string {
-  const tool = resolveReturnTool(returnToRoute, '/unlock')
-  if (!tool) return '/unlock'
-  return `/unlock?returnTo=${encodeURIComponent(tool.href)}`
-}
-
-/** Build the `/repair` handoff URL, attaching `returnTo` only for valid internal tool routes. */
-export function buildRepairHandoffHref(returnToRoute: string): string {
-  const tool = resolveReturnTool(returnToRoute, '/repair')
-  if (!tool) return '/repair'
-  return `/repair?returnTo=${encodeURIComponent(tool.href)}`
-}
-
-/** Build the `/ocr` handoff URL, attaching `returnTo` only for valid internal tool routes. */
-export function buildOcrHandoffHref(returnToRoute: string): string {
-  const tool = resolveReturnTool(returnToRoute, '/ocr')
-  if (!tool) return '/ocr'
-  return `/ocr?returnTo=${encodeURIComponent(tool.href)}`
-}
+export {
+  AGGREGATE_TOOL_HREFS,
+  buildOcrHandoffHref,
+  buildRepairHandoffHref,
+  buildUnlockHandoffHref,
+  normalizeToolRoute,
+  resolveReturnTool,
+  type ToolRouteSummary,
+} from '@/lib/toolRoutes'
 
 export interface ToolSection {
   tone: ToolTone
   label: string
   tools: Tool[]
+}
+
+export type CatalogView = 'all' | ToolSuite
+
+export type SuiteDisplayMode = 'flat' | 'grouped'
+
+export interface SuiteLayout<T extends CatalogView = CatalogView> {
+  id: T
+  label: string
+  displayMode: SuiteDisplayMode
+  tools: Tool[]
+  sections: ToolSection[]
+}
+
+/**
+ * Shared presentation mode per catalog view across `/tools`, desktop Tools menu,
+ * and mobile drawer. Large/combined views group by task tone; smaller suites stay flat.
+ */
+export const SUITE_DISPLAY_MODE: Record<CatalogView, SuiteDisplayMode> = {
+  all: 'grouped',
+  pdf: 'grouped',
+  image: 'flat',
+  office: 'flat',
 }
 
 /**
@@ -870,6 +852,36 @@ export function groupToolsByTone(tools: Tool[]): ToolSection[] {
     tools: tools.filter((tool) => tool.tone === tone),
   })).filter((section) => section.tools.length > 0)
 }
+
+function buildSuiteLayout<T extends CatalogView>(id: T, label: string, tools: Tool[]): SuiteLayout<T> {
+  const displayMode = SUITE_DISPLAY_MODE[id]
+  return {
+    id,
+    label,
+    displayMode,
+    tools,
+    sections: displayMode === 'grouped' ? groupToolsByTone(tools) : [],
+  }
+}
+
+const SUITE_LAYOUTS: { [K in CatalogView]: SuiteLayout<K> } = {
+  all: buildSuiteLayout('all', 'All', TOOLS),
+  pdf: buildSuiteLayout('pdf', SUITE_LABELS.pdf, PDF_TOOLS),
+  image: buildSuiteLayout('image', SUITE_LABELS.image, IMAGE_TOOLS),
+  office: buildSuiteLayout('office', SUITE_LABELS.office, OFFICE_TOOLS),
+}
+
+/** Return the shared layout metadata (display mode, ordered tools, and tone sections) for a catalog view. */
+export function getSuiteLayout<T extends CatalogView>(view: T): SuiteLayout<T> {
+  return SUITE_LAYOUTS[view]
+}
+
+/** Ordered per-suite layout definitions shared by navigation menus. */
+export const TOOL_SUITE_LAYOUTS: readonly SuiteLayout<ToolSuite>[] = [
+  SUITE_LAYOUTS.pdf,
+  SUITE_LAYOUTS.image,
+  SUITE_LAYOUTS.office,
+]
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
@@ -973,21 +985,6 @@ export function getChainableTools({
     all: compatible,
   }
 }
-
-/**
- * Tools whose backend endpoint enforces the 30 MB aggregate upload cap
- * (`validate_total_size`): merge, images-to-pdf, office merges, sign, compare, workflows.
- * Batch chaining must not silently truncate file sets over the cap for these targets.
- */
-export const AGGREGATE_TOOL_HREFS: ReadonlySet<string> = new Set([
-  '/merge',
-  '/images-to-pdf',
-  '/merge-docx',
-  '/merge-pptx',
-  '/sign',
-  '/compare',
-  '/workflows',
-])
 
 /**
  * Return compatible multi-file next-step tools for a set of files (such as completed batch

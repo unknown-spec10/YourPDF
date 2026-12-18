@@ -8,7 +8,6 @@ vi.mock('next/navigation', () => ({
 }))
 
 vi.mock('@/lib/handoff', () => ({
-  takeFile: vi.fn().mockResolvedValue(null),
   stashFile: vi.fn().mockResolvedValue(undefined),
   clearHandoff: vi.fn().mockResolvedValue(undefined),
   stashFiles: vi.fn().mockResolvedValue(undefined),

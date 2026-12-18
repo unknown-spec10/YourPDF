@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
   push: vi.fn(),
-  takeFile: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
   pathname: '/docx-to-pdf',
@@ -18,11 +17,7 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
   stashFiles: vi.fn().mockResolvedValue(undefined),
-  takeFile: mocks.takeFile,
-  takeFiles: async (path: string) => {
-    const file = await mocks.takeFile(path)
-    return file ? [file] : []
-  },
+  takeFiles: vi.fn().mockResolvedValue([]),
   clearHandoff: mocks.clearHandoff,
 }))
 
@@ -99,7 +94,6 @@ describe('OfficeToPdfPage routes', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.pathname = '/docx-to-pdf'
-    mocks.takeFile.mockResolvedValue(null)
     mocks.stashFile.mockResolvedValue(undefined)
     mocks.clearHandoff.mockResolvedValue(undefined)
     URL.createObjectURL = vi.fn(() => 'blob:office-pdf')
@@ -143,20 +137,20 @@ describe('OfficeToPdfPage routes', () => {
     ).toBeInTheDocument()
     expect(screen.getByText('Download PDF')).toBeInTheDocument()
 
-    const modal = screen.getByTestId('pdf-preview-modal')
-    expect(modal).toHaveAttribute('data-open', 'false')
+    expect(screen.queryByTestId('pdf-preview-modal')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /preview/i }))
+    const modal = await screen.findByTestId('pdf-preview-modal')
+    expect(modal).toHaveAttribute('data-open', 'true')
     expect(modal).toHaveAttribute('data-url', 'blob:office-pdf')
     expect(modal).toHaveAttribute('data-filename', 'converted_report.pdf')
 
-    fireEvent.click(screen.getByRole('button', { name: /preview/i }))
-    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'true')
-
     fireEvent.click(screen.getByRole('button', { name: 'Close modal' }))
-    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'false')
+    expect(screen.queryByTestId('pdf-preview-modal')).not.toBeInTheDocument()
 
     // Re-open modal before resetting to verify reset closes modal and clears job/file
     fireEvent.click(screen.getByRole('button', { name: /preview/i }))
-    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'true')
+    expect(await screen.findByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'true')
 
     fireEvent.click(screen.getByRole('button', { name: /start over|process another|another file/i }))
     await screen.findByRole('button', { name: /drop/i })
@@ -198,12 +192,12 @@ describe('OfficeToPdfPage routes', () => {
     ).toBeInTheDocument()
     expect(screen.getByText('Download PDF')).toBeInTheDocument()
 
-    const modal = screen.getByTestId('pdf-preview-modal')
-    expect(modal).toHaveAttribute('data-open', 'false')
-    expect(modal).toHaveAttribute('data-filename', 'converted_deck.pdf')
+    expect(screen.queryByTestId('pdf-preview-modal')).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: /preview/i }))
-    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'true')
+    const modal = await screen.findByTestId('pdf-preview-modal')
+    expect(modal).toHaveAttribute('data-open', 'true')
+    expect(modal).toHaveAttribute('data-filename', 'converted_deck.pdf')
 
     fireEvent.click(screen.getByRole('button', { name: /start over|process another|another file/i }))
     await screen.findByRole('button', { name: /drop/i })

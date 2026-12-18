@@ -59,17 +59,17 @@ import { detailToMessage, messageForStatus, useFileJob } from '@/hooks/useFileJo
 import { API_URL, apiKeyHeaders, buildSingleFileFormData, submitJob } from '@/lib/api'
 import {
   COLOR_PRESETS,
-  EMPTY_PAGE_OVERLAYS,
   MAX_EDIT_ASSETS,
   MAX_EDIT_IMAGE_BYTES,
   STROKE_WIDTH_PRESETS,
   TOOL_LABELS,
-  buildEditPageOverlays,
   collectOrderedImageAssets,
   computeClampedPopoverPosition,
   createDefaultToolStyles,
+  createEditPageOverlayCache,
   createInitialEditHistory,
   editHistoryReducer,
+  findUnreferencedImageAssetIds,
   getAnnotationBounds,
   getAnnotationLabel,
   getChangedFormUpdates,
@@ -134,6 +134,20 @@ function editTextLayerAriaLabel(pageNumber: number): string {
   return `Selectable text on page ${pageNumber}. Select text and press Enter to highlight.`
 }
 
+interface DragDomTarget {
+  element: HTMLElement
+  initialTransform: string
+  initialLeft: string
+  initialTop: string
+  initialWidth: string
+  initialHeight: string
+}
+
+interface DragSvgTarget {
+  element: SVGElement
+  initialTransform: string
+}
+
 interface ActivePointerDrag {
   kind: 'move' | RectCorner
   id: string
@@ -143,8 +157,15 @@ interface ActivePointerDrag {
   pageWidth: number
   pageHeight: number
   startAnnotation: AnnotationItem
+  startBounds: NormalizedRect
   gestureId: number
   moved: boolean
+  domTargets: DragDomTarget[]
+  svgTargets: DragSvgTarget[]
+  lastDx: number
+  lastDy: number
+  lastRect: NormalizedRect | null
+  rafId: number | null
 }
 
 function cornerHandlePositionClass(rect: NormalizedRect, corner: RectCorner): string {
@@ -437,6 +458,13 @@ export default function EditPdfPage() {
   const imageInputRef = useRef<HTMLInputElement | null>(null)
   const replaceImageTargetIdRef = useRef<string | null>(null)
   const assetStoreRef = useRef<Map<string, { file: File; url: string }>>(new Map())
+  const prevAssetGcHistoryRef = useRef<{
+    presentAnnotations: readonly AnnotationItem[]
+    pastFirstAnnotations: readonly AnnotationItem[] | null
+    pastLength: number
+    futureLength: number
+    assetCount: number
+  } | null>(null)
   const workspaceGenerationRef = useRef(0)
   const activePageRef = useRef(0)
 
@@ -627,27 +655,86 @@ export default function EditPdfPage() {
       URL.revokeObjectURL(entry.url)
     }
     assetStoreRef.current.clear()
+    prevAssetGcHistoryRef.current = null
   }, [])
+
+  const restoreDragPreview = useCallback((active: ActivePointerDrag) => {
+    if (active.rafId !== null) {
+      window.cancelAnimationFrame(active.rafId)
+      active.rafId = null
+    }
+    for (const target of active.domTargets) {
+      target.element.style.transform = target.initialTransform
+      target.element.style.left = target.initialLeft
+      target.element.style.top = target.initialTop
+      target.element.style.width = target.initialWidth
+      target.element.style.height = target.initialHeight
+    }
+    for (const target of active.svgTargets) {
+      target.element.style.transform = target.initialTransform
+    }
+  }, [])
+
+  const cancelActiveDrag = useCallback(() => {
+    const active = dragRef.current
+    if (!active) return
+    restoreDragPreview(active)
+    dragRef.current = null
+  }, [restoreDragPreview])
 
   // Revoke object URLs for image assets no longer referenced anywhere in undo/redo history.
   useEffect(() => {
-    const referencedIds = new Set<string>()
-    const collectFrom = (items: readonly AnnotationItem[]) => {
-      for (const item of items) {
-        if (item.type === 'image') referencedIds.add(item.assetId)
-      }
+    if (assetStoreRef.current.size === 0) {
+      prevAssetGcHistoryRef.current = null
+      return
     }
-    collectFrom(history.present.annotations)
-    for (const snap of history.past) collectFrom(snap.annotations)
-    for (const snap of history.future) collectFrom(snap.annotations)
 
-    for (const [assetId, entry] of assetStoreRef.current.entries()) {
-      if (!referencedIds.has(assetId)) {
+    const prev = prevAssetGcHistoryRef.current
+    const pastFirstAnnotations = history.past[0]?.annotations ?? null
+    if (
+      prev !== null &&
+      prev.assetCount === assetStoreRef.current.size &&
+      prev.presentAnnotations === history.present.annotations &&
+      history.future.length === 0 &&
+      history.past.length >= prev.pastLength &&
+      (prev.pastLength === 0 || pastFirstAnnotations === prev.pastFirstAnnotations)
+    ) {
+      prevAssetGcHistoryRef.current = {
+        presentAnnotations: history.present.annotations,
+        pastFirstAnnotations,
+        pastLength: history.past.length,
+        futureLength: history.future.length,
+        assetCount: assetStoreRef.current.size,
+      }
+      return
+    }
+
+    const unreferencedIds = findUnreferencedImageAssetIds(
+      assetStoreRef.current.keys(),
+      history.present.annotations,
+      history.past,
+      history.future,
+    )
+
+    for (const assetId of unreferencedIds) {
+      const entry = assetStoreRef.current.get(assetId)
+      if (entry) {
         URL.revokeObjectURL(entry.url)
         assetStoreRef.current.delete(assetId)
       }
     }
-  }, [history])
+
+    prevAssetGcHistoryRef.current =
+      assetStoreRef.current.size === 0
+        ? null
+        : {
+            presentAnnotations: history.present.annotations,
+            pastFirstAnnotations,
+            pastLength: history.past.length,
+            futureLength: history.future.length,
+            assetCount: assetStoreRef.current.size,
+          }
+  }, [history.present.annotations, history.past, history.future])
 
   useEffect(() => {
     if (!file) {
@@ -684,6 +771,7 @@ export default function EditPdfPage() {
 
   useEffect(() => {
     return () => {
+      cancelActiveDrag()
       inspectAbortRef.current?.abort()
       workspaceGenerationRef.current += 1
       replaceImageTargetIdRef.current = null
@@ -693,10 +781,11 @@ export default function EditPdfPage() {
       }
       revokeAllAssetUrls()
     }
-  }, [revokeAllAssetUrls])
+  }, [cancelActiveDrag, revokeAllAssetUrls])
 
   const handleFileAccepted = useCallback(
     (nextFile: File) => {
+      cancelActiveDrag()
       inspectAbortRef.current?.abort()
       workspaceGenerationRef.current += 1
       replaceImageTargetIdRef.current = null
@@ -715,10 +804,11 @@ export default function EditPdfPage() {
       setValidationError(null)
       dispatch({ type: 'reset-all' })
     },
-    [job, revokeAllAssetUrls],
+    [cancelActiveDrag, job, revokeAllAssetUrls],
   )
 
   const handleReset = useCallback(() => {
+    cancelActiveDrag()
     inspectAbortRef.current?.abort()
     workspaceGenerationRef.current += 1
     replaceImageTargetIdRef.current = null
@@ -737,7 +827,7 @@ export default function EditPdfPage() {
     setValidationError(null)
     setFlattenOutput(false)
     dispatch({ type: 'reset-all' })
-  }, [job, revokeAllAssetUrls])
+  }, [cancelActiveDrag, job, revokeAllAssetUrls])
 
   // Global Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z undo/redo shortcuts outside text inputs.
   useEffect(() => {
@@ -764,6 +854,7 @@ export default function EditPdfPage() {
     (mode: EditWorkspaceMode) => {
       setWorkspaceMode(mode)
       if (mode === 'forms') {
+        cancelActiveDrag()
         dispatch({ type: 'select', id: null })
         setOpenNoteId(null)
         setEditingTextId(null)
@@ -772,7 +863,7 @@ export default function EditPdfPage() {
         announce('Switched to Annotate mode.')
       }
     },
-    [announce],
+    [announce, cancelActiveDrag],
   )
 
   const selectTool = useCallback(
@@ -1175,6 +1266,48 @@ export default function EditPdfPage() {
     [handleAnnotationKeyDown],
   )
 
+  const applyDragPreview = useCallback((active: ActivePointerDrag) => {
+    if (active.kind === 'move') {
+      const dxPx = active.lastDx * active.pageWidth
+      const dyPx = active.lastDy * active.pageHeight
+      const domTransform = `translate3d(${dxPx}px, ${dyPx}px, 0)`
+      for (const target of active.domTargets) {
+        target.element.style.transform = target.initialTransform
+          ? `${domTransform} ${target.initialTransform}`
+          : domTransform
+      }
+      if (active.svgTargets.length > 0) {
+        const svgTransform = `translate3d(${active.lastDx * 100}px, ${active.lastDy * 100}px, 0)`
+        for (const target of active.svgTargets) {
+          target.element.style.transform = target.initialTransform
+            ? `${svgTransform} ${target.initialTransform}`
+            : svgTransform
+        }
+      }
+      return
+    }
+    const nextRect = active.lastRect
+    if (!nextRect) return
+    const target = active.domTargets[0]
+    if (!target) return
+    target.element.style.left = `${nextRect.x0 * 100}%`
+    target.element.style.top = `${nextRect.y0 * 100}%`
+    target.element.style.width = `${(nextRect.x1 - nextRect.x0) * 100}%`
+    target.element.style.height = `${(nextRect.y1 - nextRect.y0) * 100}%`
+  }, [])
+
+  const scheduleDragPreview = useCallback(
+    (active: ActivePointerDrag) => {
+      if (active.rafId !== null) return
+      active.rafId = window.requestAnimationFrame(() => {
+        active.rafId = null
+        if (dragRef.current !== active) return
+        applyDragPreview(active)
+      })
+    },
+    [applyDragPreview],
+  )
+
   const startAnnotationPointerGesture = useCallback(
     (
       event: ReactPointerEvent<HTMLElement>,
@@ -1186,6 +1319,7 @@ export default function EditPdfPage() {
       if (event.button !== 0) return
       event.preventDefault()
       event.stopPropagation()
+      cancelActiveDrag()
       if (ann.type === 'sticky_note') {
         suppressPinClickIdRef.current = null
         if (pinClickSuppressTimerRef.current !== null) {
@@ -1197,6 +1331,76 @@ export default function EditPdfPage() {
       setActivePage(ann.page)
       setEditingTextId((curr) => (curr === ann.id ? curr : null))
       event.currentTarget.setPointerCapture?.(event.pointerId)
+
+      const domElements: HTMLElement[] = []
+      if (kind !== 'move') {
+        if (event.currentTarget.parentElement instanceof HTMLElement) {
+          domElements.push(event.currentTarget.parentElement)
+        }
+      } else if (ann.type === 'highlight') {
+        const groupEl = event.currentTarget.parentElement
+        if (groupEl) {
+          for (const child of Array.from(groupEl.children)) {
+            if (child instanceof HTMLElement) domElements.push(child)
+          }
+        }
+        if (domElements.length === 0) domElements.push(event.currentTarget)
+      } else if (ann.type === 'sticky_note') {
+        if (event.currentTarget.parentElement instanceof HTMLElement) {
+          domElements.push(event.currentTarget.parentElement)
+        } else {
+          domElements.push(event.currentTarget)
+        }
+      } else {
+        domElements.push(event.currentTarget)
+      }
+
+      const domTargets: DragDomTarget[] = domElements.map((element) => ({
+        element,
+        initialTransform: element.style.transform,
+        initialLeft: element.style.left,
+        initialTop: element.style.top,
+        initialWidth: element.style.width,
+        initialHeight: element.style.height,
+      }))
+      if (
+        kind === 'move' &&
+        ann.type === 'sticky_note' &&
+        selectionStateRef.current.openNoteId === ann.id
+      ) {
+        const popoverEl = document.querySelector<HTMLElement>(
+          '[data-testid="sticky-note-popover"]',
+        )
+        if (popoverEl) {
+          domTargets.push({
+            element: popoverEl,
+            initialTransform: popoverEl.style.transform,
+            initialLeft: popoverEl.style.left,
+            initialTop: popoverEl.style.top,
+            initialWidth: popoverEl.style.width,
+            initialHeight: popoverEl.style.height,
+          })
+        }
+      }
+
+      const svgTargets: DragSvgTarget[] = []
+      if (kind === 'move' && (ann.type === 'arrow' || ann.type === 'ink')) {
+        const overlayRoot = event.currentTarget.closest('[data-edit-page-overlay="true"]')
+        if (overlayRoot) {
+          for (const el of Array.from(overlayRoot.querySelectorAll('[data-annotation-svg-id]'))) {
+            if (
+              el instanceof SVGElement &&
+              el.getAttribute('data-annotation-svg-id') === ann.id
+            ) {
+              svgTargets.push({
+                element: el,
+                initialTransform: el.style.transform,
+              })
+            }
+          }
+        }
+      }
+
       gestureCounterRef.current += 1
       dragRef.current = {
         kind,
@@ -1207,91 +1411,113 @@ export default function EditPdfPage() {
         pageWidth,
         pageHeight,
         startAnnotation: ann,
+        startBounds: getAnnotationBounds(ann),
         gestureId: gestureCounterRef.current,
         moved: false,
+        domTargets,
+        svgTargets,
+        lastDx: 0,
+        lastDy: 0,
+        lastRect: null,
+        rafId: null,
       }
     },
-    [],
+    [cancelActiveDrag],
   )
 
-  const moveAnnotationPointerGesture = useCallback((event: ReactPointerEvent<HTMLElement>) => {
-    const active = dragRef.current
-    if (!active || active.pointerId !== event.pointerId) return
-    event.preventDefault()
-    event.stopPropagation()
-    if (active.pageWidth <= 0 || active.pageHeight <= 0) return
+  const moveAnnotationPointerGesture = useCallback(
+    (event: ReactPointerEvent<HTMLElement>) => {
+      const active = dragRef.current
+      if (!active || active.pointerId !== event.pointerId) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (active.pageWidth <= 0 || active.pageHeight <= 0) return
 
-    const dxPx = event.clientX - active.startClientX
-    const dyPx = event.clientY - active.startClientY
-    if (!active.moved && Math.hypot(dxPx, dyPx) < 3) return
-    active.moved = true
+      const dxPx = event.clientX - active.startClientX
+      const dyPx = event.clientY - active.startClientY
+      if (!active.moved && Math.hypot(dxPx, dyPx) < 3) return
+      active.moved = true
 
-    const dx = dxPx / active.pageWidth
-    const dy = dyPx / active.pageHeight
+      const dx = dxPx / active.pageWidth
+      const dy = dyPx / active.pageHeight
 
-    if (active.kind === 'move') {
-      dispatch({
-        type: 'update-annotation',
-        id: active.id,
-        coalesceKey: `drag:${active.id}:${active.gestureId}`,
-        updater: () => moveAnnotationBy(active.startAnnotation, dx, dy),
-      })
-    } else if (
-      active.startAnnotation.type === 'rect' ||
-      active.startAnnotation.type === 'textbox' ||
-      active.startAnnotation.type === 'image'
-    ) {
-      const startRect: NormalizedRect = {
-        x0: active.startAnnotation.x0,
-        y0: active.startAnnotation.y0,
-        x1: active.startAnnotation.x1,
-        y1: active.startAnnotation.y1,
-      }
-      let nextRect = resizeNormalizedRectCorner(startRect, active.kind, dx, dy, MIN_RECT_SIZE)
-      if (
-        active.startAnnotation.type === 'image' &&
-        active.startAnnotation.lockAspectRatio !== false &&
-        active.startAnnotation.naturalWidth > 0 &&
-        active.startAnnotation.naturalHeight > 0
+      if (active.kind === 'move') {
+        active.lastDx = Math.max(-active.startBounds.x0, Math.min(1 - active.startBounds.x1, dx))
+        active.lastDy = Math.max(-active.startBounds.y0, Math.min(1 - active.startBounds.y1, dy))
+        scheduleDragPreview(active)
+      } else if (
+        active.startAnnotation.type === 'rect' ||
+        active.startAnnotation.type === 'textbox' ||
+        active.startAnnotation.type === 'image'
       ) {
-        const targetRatio =
-          active.startAnnotation.naturalWidth / active.startAnnotation.naturalHeight
-        const widthPx = (nextRect.x1 - nextRect.x0) * active.pageWidth
-        const desiredHeightNorm = widthPx / targetRatio / active.pageHeight
-        if (active.kind === 'nw' || active.kind === 'ne') {
-          nextRect = clampNormalizedRect(
-            { ...nextRect, y0: Math.max(0, nextRect.y1 - desiredHeightNorm) },
-            MIN_RECT_SIZE,
-          )
-        } else {
-          nextRect = clampNormalizedRect(
-            { ...nextRect, y1: Math.min(1, nextRect.y0 + desiredHeightNorm) },
-            MIN_RECT_SIZE,
-          )
+        const startRect: NormalizedRect = {
+          x0: active.startAnnotation.x0,
+          y0: active.startAnnotation.y0,
+          x1: active.startAnnotation.x1,
+          y1: active.startAnnotation.y1,
         }
+        let nextRect = resizeNormalizedRectCorner(startRect, active.kind, dx, dy, MIN_RECT_SIZE)
+        if (
+          active.startAnnotation.type === 'image' &&
+          active.startAnnotation.lockAspectRatio !== false &&
+          active.startAnnotation.naturalWidth > 0 &&
+          active.startAnnotation.naturalHeight > 0
+        ) {
+          const targetRatio =
+            active.startAnnotation.naturalWidth / active.startAnnotation.naturalHeight
+          const widthPx = (nextRect.x1 - nextRect.x0) * active.pageWidth
+          const desiredHeightNorm = widthPx / targetRatio / active.pageHeight
+          if (active.kind === 'nw' || active.kind === 'ne') {
+            nextRect = clampNormalizedRect(
+              { ...nextRect, y0: Math.max(0, nextRect.y1 - desiredHeightNorm) },
+              MIN_RECT_SIZE,
+            )
+          } else {
+            nextRect = clampNormalizedRect(
+              { ...nextRect, y1: Math.min(1, nextRect.y0 + desiredHeightNorm) },
+              MIN_RECT_SIZE,
+            )
+          }
+        }
+        active.lastRect = nextRect
+        scheduleDragPreview(active)
       }
-      dispatch({
-        type: 'update-annotation',
-        id: active.id,
-        coalesceKey: `resize:${active.id}:${active.kind}:${active.gestureId}`,
-        updater: (item) =>
-          item.type === 'rect' || item.type === 'textbox' || item.type === 'image'
-            ? { ...item, ...nextRect }
-            : item,
-      })
-    }
-  }, [])
+    },
+    [scheduleDragPreview],
+  )
 
   const endAnnotationPointerGesture = useCallback(
     (event: ReactPointerEvent<HTMLElement>) => {
       const active = dragRef.current
       if (!active || active.pointerId !== event.pointerId) return
+      restoreDragPreview(active)
       dragRef.current = null
       event.stopPropagation()
       if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
         event.currentTarget.releasePointerCapture?.(event.pointerId)
       }
       if (active.moved) {
+        if (active.kind === 'move') {
+          const committedDx = active.lastDx
+          const committedDy = active.lastDy
+          dispatch({
+            type: 'update-annotation',
+            id: active.id,
+            coalesceKey: `drag:${active.id}:${active.gestureId}`,
+            updater: () => moveAnnotationBy(active.startAnnotation, committedDx, committedDy),
+          })
+        } else if (active.lastRect) {
+          const committedRect = active.lastRect
+          dispatch({
+            type: 'update-annotation',
+            id: active.id,
+            coalesceKey: `resize:${active.id}:${active.kind}:${active.gestureId}`,
+            updater: (item) =>
+              item.type === 'rect' || item.type === 'textbox' || item.type === 'image'
+                ? { ...item, ...committedRect }
+                : item,
+          })
+        }
         if (active.startAnnotation.type === 'sticky_note') {
           suppressPinClickIdRef.current = active.id
           if (pinClickSuppressTimerRef.current !== null) {
@@ -1310,7 +1536,20 @@ export default function EditPdfPage() {
         )
       }
     },
-    [announce],
+    [announce, restoreDragPreview],
+  )
+
+  const cancelAnnotationPointerGesture = useCallback(
+    (event: ReactPointerEvent<HTMLElement>) => {
+      const active = dragRef.current
+      if (!active || active.pointerId !== event.pointerId) return
+      cancelActiveDrag()
+      event.stopPropagation()
+      if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+        event.currentTarget.releasePointerCapture?.(event.pointerId)
+      }
+    },
+    [cancelActiveDrag],
   )
   const handleSubmit = useCallback(async () => {
     if (!file) return
@@ -1352,51 +1591,10 @@ export default function EditPdfPage() {
   // Scope and structurally share overlays per page so React.memo(PdfPageCanvas) skips unaffected pages.
   const annotationsInteractive = workspaceMode === 'annotate'
   const formsInteractive = workspaceMode === 'forms'
-  const [overlayCache, setOverlayCache] = useState<{
-    annotations: AnnotationItem[]
-    formFields: AcroFormField[]
-    formValues: FormFieldValues
-    selectedId: string | null
-    openNoteId: string | null
-    editingTextId: string | null
-    pageCount: number
-    annotationsInteractive: boolean
-    formsInteractive: boolean
-    overlays: ReadonlyMap<number, PageOverlayPayload>
-  }>(() => ({
-    annotations,
-    formFields,
-    formValues,
-    selectedId: history.selectedId,
-    openNoteId,
-    editingTextId: effectiveEditingTextId,
-    pageCount,
-    annotationsInteractive,
-    formsInteractive,
-    overlays: buildEditPageOverlays(EMPTY_PAGE_OVERLAYS, {
-      annotations,
-      formFields,
-      formValues,
-      selectedId: history.selectedId,
-      openNoteId,
-      editingTextId: effectiveEditingTextId,
-      pageCount,
-      annotationsInteractive,
-      formsInteractive,
-    }),
-  }))
-  const overlayCacheStale =
-    overlayCache.annotations !== annotations ||
-    overlayCache.formFields !== formFields ||
-    overlayCache.formValues !== formValues ||
-    overlayCache.selectedId !== history.selectedId ||
-    overlayCache.openNoteId !== openNoteId ||
-    overlayCache.editingTextId !== effectiveEditingTextId ||
-    overlayCache.pageCount !== pageCount ||
-    overlayCache.annotationsInteractive !== annotationsInteractive ||
-    overlayCache.formsInteractive !== formsInteractive
-  const pageOverlayData = overlayCacheStale
-    ? buildEditPageOverlays(overlayCache.overlays, {
+  const [computePageOverlays] = useState(createEditPageOverlayCache)
+  const pageOverlayData = useMemo(
+    () =>
+      computePageOverlays({
         annotations,
         formFields,
         formValues,
@@ -1406,35 +1604,20 @@ export default function EditPdfPage() {
         pageCount,
         annotationsInteractive,
         formsInteractive,
-      })
-    : overlayCache.overlays
-  useEffect(() => {
-    if (!overlayCacheStale) return
-    setOverlayCache({
+      }),
+    [
+      computePageOverlays,
       annotations,
       formFields,
       formValues,
-      selectedId: history.selectedId,
+      history.selectedId,
       openNoteId,
-      editingTextId: effectiveEditingTextId,
+      effectiveEditingTextId,
       pageCount,
       annotationsInteractive,
       formsInteractive,
-      overlays: pageOverlayData,
-    })
-  }, [
-    annotations,
-    annotationsInteractive,
-    effectiveEditingTextId,
-    formFields,
-    formValues,
-    formsInteractive,
-    history.selectedId,
-    openNoteId,
-    overlayCacheStale,
-    pageCount,
-    pageOverlayData,
-  ])
+    ],
+  )
 
   const renderPageOverlay = useCallback(
     (pageIndex: number, pageWidth: number, pageHeight: number, rawData: unknown) => {
@@ -1442,7 +1625,7 @@ export default function EditPdfPage() {
       if (!data) return null
 
       return (
-        <div className="relative h-full w-full">
+        <div className="relative h-full w-full" data-edit-page-overlay="true">
           {/* Interactive form field widgets */}
           {data.fields.map((field) => {
             const currentVal = data.formValues[field.field_name] ?? field.value
@@ -1642,6 +1825,7 @@ export default function EditPdfPage() {
                   return (
                     <line
                       key={ann.id}
+                      data-annotation-svg-id={ann.id}
                       x1={ann.x0 * 100}
                       y1={ann.y0 * 100}
                       x2={ann.x1 * 100}
@@ -1655,18 +1839,22 @@ export default function EditPdfPage() {
                   )
                 }
                 if (ann.type === 'ink') {
-                  return ann.strokes.map((stroke, idx) => (
-                    <polyline
-                      key={`${ann.id}-${idx}`}
-                      points={stroke.map(([x, y]) => `${x * 100},${y * 100}`).join(' ')}
-                      fill="none"
-                      stroke={ann.color}
-                      strokeOpacity={ann.opacity}
-                      strokeWidth={Math.max(0.35, ann.strokeWidth * 0.25)}
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  ))
+                  return (
+                    <g key={ann.id} data-annotation-svg-id={ann.id}>
+                      {ann.strokes.map((stroke, idx) => (
+                        <polyline
+                          key={`${ann.id}-${idx}`}
+                          points={stroke.map(([x, y]) => `${x * 100},${y * 100}`).join(' ')}
+                          fill="none"
+                          stroke={ann.color}
+                          strokeOpacity={ann.opacity}
+                          strokeWidth={Math.max(0.35, ann.strokeWidth * 0.25)}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      ))}
+                    </g>
+                  )
                 }
                 return null
               })}
@@ -1699,8 +1887,8 @@ export default function EditPdfPage() {
                       }
                       onPointerMove={canSelect ? moveAnnotationPointerGesture : undefined}
                       onPointerUp={canSelect ? endAnnotationPointerGesture : undefined}
-                      onPointerCancel={canSelect ? endAnnotationPointerGesture : undefined}
-                      onLostPointerCapture={canSelect ? endAnnotationPointerGesture : undefined}
+                      onPointerCancel={canSelect ? cancelAnnotationPointerGesture : undefined}
+                      onLostPointerCapture={canSelect ? cancelAnnotationPointerGesture : undefined}
                       onKeyDown={isSelected ? handleAnnotationKeyDown : undefined}
                       className={`absolute rounded-[2px] focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                         canSelect
@@ -1751,8 +1939,8 @@ export default function EditPdfPage() {
                   }
                   onPointerMove={canSelect ? moveAnnotationPointerGesture : undefined}
                   onPointerUp={canSelect ? endAnnotationPointerGesture : undefined}
-                  onPointerCancel={canSelect ? endAnnotationPointerGesture : undefined}
-                  onLostPointerCapture={canSelect ? endAnnotationPointerGesture : undefined}
+                  onPointerCancel={canSelect ? cancelAnnotationPointerGesture : undefined}
+                  onLostPointerCapture={canSelect ? cancelAnnotationPointerGesture : undefined}
                   onKeyDown={
                     canSelect ? (e) => handleOverlayKeyDown(e, ann, isSelected) : undefined
                   }
@@ -1788,8 +1976,8 @@ export default function EditPdfPage() {
                         }
                         onPointerMove={moveAnnotationPointerGesture}
                         onPointerUp={endAnnotationPointerGesture}
-                        onPointerCancel={endAnnotationPointerGesture}
-                  onLostPointerCapture={endAnnotationPointerGesture}
+                        onPointerCancel={cancelAnnotationPointerGesture}
+                        onLostPointerCapture={cancelAnnotationPointerGesture}
                         className={`pointer-events-auto touch-none absolute ${cornerHandlePositionClass(
                           rectBounds,
                           corner,
@@ -1830,8 +2018,8 @@ export default function EditPdfPage() {
                     }
                     onPointerMove={canSelect ? moveAnnotationPointerGesture : undefined}
                     onPointerUp={canSelect ? endAnnotationPointerGesture : undefined}
-                    onPointerCancel={canSelect ? endAnnotationPointerGesture : undefined}
-                    onLostPointerCapture={canSelect ? endAnnotationPointerGesture : undefined}
+                    onPointerCancel={canSelect ? cancelAnnotationPointerGesture : undefined}
+                    onLostPointerCapture={canSelect ? cancelAnnotationPointerGesture : undefined}
                     onKeyDown={
                       canSelect ? (e) => handleOverlayKeyDown(e, ann, isSelected) : undefined
                     }
@@ -1871,8 +2059,8 @@ export default function EditPdfPage() {
                           }
                           onPointerMove={moveAnnotationPointerGesture}
                           onPointerUp={endAnnotationPointerGesture}
-                          onPointerCancel={endAnnotationPointerGesture}
-                          onLostPointerCapture={endAnnotationPointerGesture}
+                          onPointerCancel={cancelAnnotationPointerGesture}
+                          onLostPointerCapture={cancelAnnotationPointerGesture}
                           className={`pointer-events-auto touch-none absolute ${cornerHandlePositionClass(
                             rectBounds,
                             corner,
@@ -1922,7 +2110,8 @@ export default function EditPdfPage() {
                   }
                   onPointerMove={canSelect ? moveAnnotationPointerGesture : undefined}
                   onPointerUp={canSelect ? endAnnotationPointerGesture : undefined}
-                  onPointerCancel={canSelect ? endAnnotationPointerGesture : undefined}
+                  onPointerCancel={canSelect ? cancelAnnotationPointerGesture : undefined}
+                  onLostPointerCapture={canSelect ? cancelAnnotationPointerGesture : undefined}
                   onKeyDown={
                     canSelect && !isEditing
                       ? (e) => handleOverlayKeyDown(e, ann, isSelected)
@@ -1995,8 +2184,8 @@ export default function EditPdfPage() {
                         }
                         onPointerMove={moveAnnotationPointerGesture}
                         onPointerUp={endAnnotationPointerGesture}
-                        onPointerCancel={endAnnotationPointerGesture}
-                  onLostPointerCapture={endAnnotationPointerGesture}
+                        onPointerCancel={cancelAnnotationPointerGesture}
+                        onLostPointerCapture={cancelAnnotationPointerGesture}
                         className={`pointer-events-auto touch-none absolute ${cornerHandlePositionClass(
                           rectBounds,
                           corner,
@@ -2038,8 +2227,8 @@ export default function EditPdfPage() {
                     }
                     onPointerMove={canSelect ? moveAnnotationPointerGesture : undefined}
                     onPointerUp={canSelect ? endAnnotationPointerGesture : undefined}
-                    onPointerCancel={canSelect ? endAnnotationPointerGesture : undefined}
-                    onLostPointerCapture={canSelect ? endAnnotationPointerGesture : undefined}
+                    onPointerCancel={canSelect ? cancelAnnotationPointerGesture : undefined}
+                    onLostPointerCapture={canSelect ? cancelAnnotationPointerGesture : undefined}
                     onClick={(e) => {
                       e.stopPropagation()
                       if (!canSelect) return
@@ -2085,8 +2274,8 @@ export default function EditPdfPage() {
                   }
                   onPointerMove={moveAnnotationPointerGesture}
                   onPointerUp={endAnnotationPointerGesture}
-                  onPointerCancel={endAnnotationPointerGesture}
-                  onLostPointerCapture={endAnnotationPointerGesture}
+                  onPointerCancel={cancelAnnotationPointerGesture}
+                  onLostPointerCapture={cancelAnnotationPointerGesture}
                   onKeyDown={isSelected ? handleAnnotationKeyDown : undefined}
                   className={`pointer-events-auto touch-none cursor-move absolute rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                     isSelected ? 'border border-dashed border-accent bg-accent-subtle/40' : ''
@@ -2108,6 +2297,7 @@ export default function EditPdfPage() {
     },
     [
       announce,
+      cancelAnnotationPointerGesture,
       endAnnotationPointerGesture,
       handleAnnotationKeyDown,
       handleOverlayKeyDown,

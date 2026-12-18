@@ -2,7 +2,6 @@
 
 import { useState } from 'react'
 import dynamic from 'next/dynamic'
-import { useRouter } from 'next/navigation'
 import {
   AlertTriangle,
   Check,
@@ -14,16 +13,16 @@ import {
   RefreshCw,
 } from 'lucide-react'
 
+import AlertBanner from '@/components/tool/AlertBanner'
 import PageRangeInput from '@/components/tool/PageRangeInput'
 import ToolShell from '@/components/tool/ToolShell'
 import { Tab, TabList, TabPanel, Tabs } from '@/components/ui/Tabs'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { usePdfPageRange } from '@/hooks/usePdfPageRange'
+import { useToolHandoffs } from '@/hooks/useToolHandoffs'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
-import { useAppStore } from '@/lib/store'
 import { outputFileName } from '@/lib/filenames'
-import { stashFile } from '@/lib/handoff'
 import { BATCH_CONCURRENCY, MAX_SOURCE_PAGES } from '@/lib/limits'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
@@ -52,7 +51,6 @@ const submitter = ({ file, pages, include_images, page_separators }: PdfToMarkdo
   )
 
 export default function PdfToMarkdownPage() {
-  const router = useRouter()
   const [file, setFile] = useState<File | null>(null)
   const [pages, setPages] = useState('all')
   const [includeImages, setIncludeImages] = useState(false)
@@ -69,6 +67,7 @@ export default function PdfToMarkdownPage() {
   })
 
   const job = useFileJob<PdfToMarkdownArgs>(submitter)
+  const { ocrBusy, ocrError, clearOcrError, handoffToOcr } = useToolHandoffs('/pdf-to-markdown')
   const markdown = typeof job.data?.markdown === 'string' ? job.data.markdown : ''
   const scannedPages = Array.isArray(job.data?.scanned_pages) ? job.data.scanned_pages : []
   const warnings = Array.isArray(job.data?.warnings) ? job.data.warnings : []
@@ -93,8 +92,14 @@ export default function PdfToMarkdownPage() {
   const isJsonResult = job.isDone && typeof job.data?.markdown === 'string'
   const hasText = markdown.trim().length > 0
 
+  const handleFileAccepted = (nextFile: File) => {
+    clearOcrError()
+    setFile(nextFile)
+  }
+
   const handleSubmit = async () => {
     if (!file || pagesError) return
+    clearOcrError()
     setCopied(false)
     setTab('preview')
     await job.submit({
@@ -107,8 +112,14 @@ export default function PdfToMarkdownPage() {
 
   const handleReset = () => {
     setFile(null)
+    clearOcrError()
     setCopied(false)
     setTab('preview')
+    job.reset()
+  }
+
+  const handleRetry = () => {
+    clearOcrError()
     job.reset()
   }
 
@@ -130,13 +141,6 @@ export default function PdfToMarkdownPage() {
     link.click()
     link.remove()
     window.setTimeout(() => URL.revokeObjectURL(url), 0)
-  }
-
-  const handleOcrHandoff = async () => {
-    if (!file) return
-    await stashFile('/ocr', file)
-    useAppStore.getState().clearDirtyWorkspace('/pdf-to-markdown')
-    router.push('/ocr')
   }
 
   const result = isJsonResult ? (
@@ -190,11 +194,14 @@ export default function PdfToMarkdownPage() {
           </span>
           <button
             type="button"
-            onClick={handleOcrHandoff}
-            className="inline-flex h-8 w-fit items-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-semibold text-accent-foreground transition-colors hover:bg-accent-hover cursor-pointer"
+            disabled={!file || Boolean(ocrBusy)}
+            onClick={() => {
+              if (file) void handoffToOcr(file)
+            }}
+            className="inline-flex h-8 w-fit items-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:opacity-50 cursor-pointer"
           >
-            <FileText className="h-3.5 w-3.5" />
-            <span>Run OCR first</span>
+            <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{ocrBusy ? 'Opening OCR PDF...' : 'Run OCR first'}</span>
           </button>
         </div>
       )}
@@ -210,14 +217,23 @@ export default function PdfToMarkdownPage() {
           </span>
           <button
             type="button"
-            onClick={handleOcrHandoff}
-            className="inline-flex h-8 w-fit items-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-semibold text-accent-foreground transition-colors hover:bg-accent-hover cursor-pointer"
+            disabled={!file || Boolean(ocrBusy)}
+            onClick={() => {
+              if (file) void handoffToOcr(file)
+            }}
+            className="inline-flex h-8 w-fit items-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:opacity-50 cursor-pointer"
           >
-            <FileText className="h-3.5 w-3.5" />
-            <span>Open OCR PDF</span>
+            <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{ocrBusy ? 'Opening OCR PDF...' : 'Open OCR PDF'}</span>
           </button>
         </div>
       )}
+
+      {ocrError ? (
+        <AlertBanner tone="danger" className="mb-3" onDismiss={clearOcrError}>
+          {ocrError}
+        </AlertBanner>
+      ) : null}
 
       {hasText ? (
         <div className="overflow-hidden rounded-xl border border-card-border bg-surface shadow-sm">
@@ -298,7 +314,7 @@ export default function PdfToMarkdownPage() {
       subtitle="Turn PDFs into clean Markdown with headings, lists, tables, and optional images."
       accept={{ 'application/pdf': ['.pdf'] }}
       file={file}
-      onFileAccepted={setFile}
+      onFileAccepted={handleFileAccepted}
       supportsBatch
       batch={{
         endpoint: '/api/v1/pdf-to-markdown',
@@ -313,7 +329,7 @@ export default function PdfToMarkdownPage() {
         jsonName: (forFile) => outputFileName('markdown', forFile.name, '.md'),
       }}
       onReset={handleReset}
-      onRetry={job.reset}
+      onRetry={handleRetry}
       replaceAccept="application/pdf,.pdf"
       fileMeta={`${pages || 'all'} pages${includeImages ? ' · images in ZIP' : ''}`}
       job={job}

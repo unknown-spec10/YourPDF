@@ -3,7 +3,7 @@
 import { useRef } from 'react'
 import { Lock } from 'lucide-react'
 import AppLink from '@/components/AppLink'
-import { buildUnlockHandoffHref } from '@/lib/tools'
+import { buildUnlockHandoffHref } from '@/lib/toolRoutes'
 import { usePdfDocument, type PdfSource } from './usePdfDocument'
 import { usePdfPageCanvas, useViewportVisibility } from './usePdfPageCanvas'
 

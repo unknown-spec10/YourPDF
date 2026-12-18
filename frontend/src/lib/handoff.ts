@@ -106,12 +106,6 @@ export async function stashFile(path: string, file: File): Promise<void> {
   await stashFiles(path, [file])
 }
 
-/** Read and remove in one transaction; expired entries are removed without being returned. */
-export async function takeFile(path: string): Promise<File | null> {
-  const files = await takeFiles(path)
-  return files[0] ?? null
-}
-
 /** Remove a route's handoff entry when the workspace is replaced/reset. */
 export async function clearHandoff(path: string): Promise<void> {
   if (typeof indexedDB === 'undefined') return

@@ -111,9 +111,16 @@ export default function RotateImagePage() {
     setAngleInput(String(clamped))
   }
 
+  const resetEdits = () => {
+    applyAngle(0)
+    setFlipHorizontal(false)
+    setFlipVertical(false)
+    setCornerFill(null)
+  }
+
   const handleFileAccepted = (accepted: File) => {
     setFile(accepted)
-    setCornerFill(null)
+    resetEdits()
   }
 
   const handleRotateLeft = () => {
@@ -162,8 +169,7 @@ export default function RotateImagePage() {
   const handleReset = () => {
     setFile(null)
     job.reset()
-    handleResetTransform()
-    setCornerFill(null)
+    resetEdits()
   }
 
   return (

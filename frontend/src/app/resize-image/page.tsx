@@ -134,9 +134,19 @@ export default function ResizeImagePage() {
   const parsedPercentage = parsePositiveInt(percentageInput)
   const effectivePercentage = parsedPercentage ?? 50
 
+  const resetEdits = () => {
+    setMode('pixels')
+    setWidth('')
+    setHeight('')
+    setMaintainAspect(true)
+    setDoNotEnlarge(true)
+    setPercentageInput('50')
+  }
+
   const handleFileAccepted = (nextFile: File | null) => {
     setFile(nextFile)
     setSourceDims(null)
+    resetEdits()
   }
 
   const handleDimensionsLoad = (dims: Dimensions) => {
@@ -206,13 +216,8 @@ export default function ResizeImagePage() {
   const handleReset = () => {
     setFile(null)
     setSourceDims(null)
-    setMode('pixels')
+    resetEdits()
     job.reset()
-    setWidth('')
-    setHeight('')
-    setMaintainAspect(true)
-    setDoNotEnlarge(true)
-    setPercentageInput('50')
   }
 
   const missingDimensions = mode === 'pixels' && !width && !height

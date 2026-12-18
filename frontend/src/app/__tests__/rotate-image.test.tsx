@@ -280,4 +280,25 @@ describe('RotateImagePage', () => {
     expect(await screen.findByText('Transform complete')).toBeInTheDocument()
     expect(useAppStore.getState().dirtyWorkspace).toBeNull()
   })
+
+  it('resets the edited transform and clears dirty state when replacing a file', async () => {
+    render(<RotateImagePage />)
+    dropFiles([new File(['png'], 'photo.png', { type: 'image/png' })])
+    expect(await screen.findByTestId('image-source-preview')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /Rotate right/i }))
+    expect(useAppStore.getState().dirtyWorkspace?.route).toBe('/rotate-image')
+
+    const replaceInput = screen.getByRole('button', { name: 'Replace' })
+      .nextElementSibling as HTMLInputElement
+    fireEvent.change(replaceInput, {
+      target: { files: [new File(['png'], 'next.png', { type: 'image/png' })] },
+    })
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard and replace' }))
+
+    expect(await screen.findByTestId('image-source-preview')).toBeInTheDocument()
+    expect(screen.getByLabelText('Custom angle in degrees')).toHaveValue(0)
+    expect(useAppStore.getState().dirtyWorkspace).toBeNull()
+  })
+
 })

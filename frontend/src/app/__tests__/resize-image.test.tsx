@@ -245,4 +245,29 @@ describe('ResizeImagePage', () => {
     expect(await screen.findByText('Resizing complete')).toBeInTheDocument()
     expect(useAppStore.getState().dirtyWorkspace).toBeNull()
   })
+
+  it('resets edited dimensions and clears dirty state when replacing a file', async () => {
+    render(<ResizeImagePage />)
+    await uploadAndLoadImage(1200, 800)
+
+    fireEvent.change(screen.getByLabelText('Width (px)'), { target: { value: '600' } })
+    fireEvent.click(screen.getByRole('button', { name: /By percentage/i }))
+    expect(useAppStore.getState().dirtyWorkspace?.route).toBe('/resize-image')
+
+    const replaceInput = screen.getByRole('button', { name: 'Replace' })
+      .nextElementSibling as HTMLInputElement
+    fireEvent.change(replaceInput, {
+      target: { files: [new File(['next'], 'next.jpg', { type: 'image/jpeg' })] },
+    })
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard and replace' }))
+
+    expect(await screen.findByLabelText('Width (px)')).toHaveValue(null)
+    expect(screen.getByLabelText('Height (px)')).toHaveValue(null)
+    expect(screen.getByRole('button', { name: /By pixels/i })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    expect(useAppStore.getState().dirtyWorkspace).toBeNull()
+  })
+
 })

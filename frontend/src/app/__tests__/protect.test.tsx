@@ -270,19 +270,21 @@ describe('Protect PDF page', () => {
     expect(confirmOwnerInput).toHaveAttribute('type', 'text')
     expect(openToggle).toHaveAttribute('title', 'Hide open password')
 
-    // Replacing the file keeps settings mounted; visibility must reset to hidden.
+    // Replacing the file discards edited settings and collapses advanced permissions.
     const replaceButton = screen.getByRole('button', { name: 'Replace' })
     const replaceInput = replaceButton.nextElementSibling as HTMLInputElement
     const replacement = new File(['%PDF-1.4'], 'next.pdf', { type: 'application/pdf' })
     fireEvent.change(replaceInput, { target: { files: [replacement] } })
 
-    expect(screen.getByLabelText('Choose open password')).toHaveAttribute('type', 'password')
+    expect(await screen.findByLabelText('Choose open password')).toHaveAttribute('type', 'password')
+    expect(screen.getByLabelText('Choose open password')).toHaveValue('')
     expect(screen.getByLabelText('Confirm open password')).toHaveAttribute('type', 'password')
+    expect(screen.getByLabelText('Confirm open password')).toHaveValue('')
+    expect(screen.queryByLabelText('Permissions password')).not.toBeInTheDocument()
+    expect(useAppStore.getState().dirtyWorkspace).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Advanced permissions' }))
     expect(screen.getByLabelText('Permissions password')).toHaveAttribute('type', 'password')
-    expect(screen.getByLabelText('Confirm permissions password')).toHaveAttribute(
-      'type',
-      'password',
-    )
+    expect(screen.getByLabelText('Confirm permissions password')).toHaveAttribute('type', 'password')
 
     // Reveal again, then reset via Remove file and upload a new file.
     fireEvent.click(screen.getByRole('button', { name: 'Show open password' }))

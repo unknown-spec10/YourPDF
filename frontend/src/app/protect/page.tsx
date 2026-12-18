@@ -134,13 +134,7 @@ export default function ProtectPage() {
     })
   }
 
-  const handleFileAccepted = (nextFile: File) => {
-    setFile(nextFile)
-    setVisibilityResetKey((k) => k + 1)
-  }
-
-  const handleReset = () => {
-    setFile(null)
+  const resetEdits = () => {
     setPassword('')
     setConfirmPassword('')
     setShowAdvanced(false)
@@ -149,6 +143,16 @@ export default function ProtectPage() {
     setPermissions({ ...DEFAULT_PROTECT_PERMISSIONS })
     setShowPreviewPassword(false)
     setVisibilityResetKey((k) => k + 1)
+  }
+
+  const handleFileAccepted = (nextFile: File) => {
+    setFile(nextFile)
+    resetEdits()
+  }
+
+  const handleReset = () => {
+    setFile(null)
+    resetEdits()
     job.reset()
   }
 

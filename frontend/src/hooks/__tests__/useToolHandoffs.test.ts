@@ -48,7 +48,7 @@ describe('useToolHandoffs', () => {
       expect(result.current.unlockError).toBeNull()
     })
 
-    it('tracks unlockBusy and busyUnlockItemId while stashing a batch item', async () => {
+    it('tracks unlockBusy and recovery.busyItemId while stashing a batch item', async () => {
       let resolveStash!: () => void
       stashFileMock.mockReturnValue(
         new Promise<void>((resolve) => {
@@ -64,7 +64,7 @@ describe('useToolHandoffs', () => {
       })
 
       expect(result.current.unlockBusy).toBe('batch:row-42')
-      expect(result.current.busyUnlockItemId).toBe('row-42')
+      expect(result.current.recovery.busyItemId).toBe('row-42')
 
       await act(async () => {
         resolveStash()
@@ -72,7 +72,7 @@ describe('useToolHandoffs', () => {
       })
 
       expect(result.current.unlockBusy).toBeNull()
-      expect(result.current.busyUnlockItemId).toBeNull()
+      expect(result.current.recovery.busyItemId).toBeNull()
       expect(pushMock).toHaveBeenCalledWith('/unlock?returnTo=%2Fcompress')
     })
 
@@ -134,7 +134,6 @@ describe('useToolHandoffs', () => {
       expect(result.current.recovery.busyCode).toBe('CORRUPT_PDF')
       expect(result.current.recovery.busyKey).toBe('batch:row-99')
       expect(result.current.recovery.busyItemId).toBe('row-99')
-      expect(result.current.busyRepairItemId).toBe('row-99')
 
       await act(async () => {
         resolveStash()

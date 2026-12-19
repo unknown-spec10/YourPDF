@@ -11,14 +11,13 @@ with JSON.
 import io
 import logging
 import os
-import uuid
 
-from pypdf import PdfReader, PdfWriter
+from pypdf import PdfReader
 
 from app import notices
 from app.config import settings
 from app.errors import DomainError, InvalidRequest
-from app.limits import validate_pdf_page_pixels, validate_render_budget, validate_source_pages
+from app.limits import validate_render_budget, validate_source_pages
 from app.tasks.artifacts import run_worker_session
 from app.tasks.common import (
     FileArtifact,
@@ -33,7 +32,7 @@ from app.tasks.pdf.inline_ocr import (
     run_inline_ocr,
     validate_doc_ocr_options,
 )
-from app.tasks.pdf.pages_spec import parse_page_selection
+from app.tasks.pdf.page_subset import select_pdf_pages
 from app.tasks.pdf.textlayer import page_is_scanned as _page_is_scanned
 from app.workers.runner import run_json_worker
 
@@ -411,126 +410,111 @@ def pdf_to_docx_task(
     reader = require_pypdf_unlocked(file_path, "Unlock this PDF before converting it to Word.")
 
     output_dir = os.path.dirname(file_path)
-    subset_path: str | None = None
 
     try:
-        try:
-            page_count = len(reader.pages)
-        except Exception:
-            raise InvalidRequest(
-                "This file could not be read as a PDF. It may be corrupt or truncated."
-            )
-        if page_count == 0:
-            raise InvalidRequest("This PDF has no pages to convert.")
-        if (pages or "all").strip().lower() == "all":
-            validate_source_pages(page_count)
-        selected_indices = sorted(set(parse_page_selection(pages, page_count)))
-        validate_source_pages(len(selected_indices))
-        for idx in selected_indices:
-            validate_pdf_page_pixels(reader.pages[idx], _DOCX_PAGE_BUDGET_DPI, page_number=idx + 1)
-
-        if selected_indices == list(range(page_count)):
-            selected_path = file_path
-        else:
-            subset_path = os.path.join(output_dir, f"subset_{uuid.uuid4()}.pdf")
-            subset_writer = PdfWriter()
-            for idx in selected_indices:
-                subset_writer.add_page(reader.pages[idx])
-            with open(subset_path, "wb") as subset_file:
-                subset_writer.write(subset_file)
-            selected_path = subset_path
-
-        images_validated = False
-        if resolved_ocr_mode == "always":
-            layout = None
-            validate_pdf_embedded_images(selected_path)
-            validate_render_budget(len(selected_indices), unit="pages")
-        else:
-            layout, images_validated = _pdf_text_layout_with_status(
-                selected_path, validate_images=True
-            )
-
-        should_run_ocr = resolved_ocr_mode == "always" or (
-            resolved_ocr_mode == "auto" and layout in ("scan", "mixed")
-        )
-
-        with run_inline_ocr(
-            selected_path,
+        with select_pdf_pages(
+            reader,
+            file_path,
             output_dir,
-            should_run=should_run_ocr,
-            ocr_mode=resolved_ocr_mode,
-            preprocess=preprocess,
-            language=language,
-        ) as ocr:
-            notice = None
-            converter_ocr = 0
-            if ocr.ocr_applied:
-                converter_ocr = 2
-                if resolved_ocr_mode == "always":
-                    notice = "OCR was forced on all pages before converting to Word."
-                elif layout == "mixed":
-                    notice = (
-                        "Some pages had no text layer, so we ran OCR on them automatically "
-                        "while keeping digital pages intact."
-                    )
-                else:
-                    notice = (
-                        "This PDF had no text layer, so we ran OCR automatically. The Word file "
-                        "contains the recognized text only; the scanned page images are not included."
-                    )
-            elif layout == "ocr":
-                # The text is already there, just invisible: extract it instead of the image.
-                converter_ocr = 2
-            elif layout == "mixed":
-                notice = "Some pages had no readable text, so they are kept as page images in the Word file."
-
-            validate_convert_images = not (ocr.source_path == selected_path and images_validated)
-            download_name = output_name("converted", original_filename, extension=".docx")
-            with run_worker_session(
-                _PDF_DOCX_WORKER,
-                {
-                    "version": 1,
-                    "action": "convert",
-                    "input_path": ocr.source_path,
-                    "converter_ocr": converter_ocr,
-                    "validate_images": validate_convert_images,
-                },
-                timeout_sec=settings.heavy_task_timeout_sec,
-                worker=run_json_worker,
-            ) as session:
-                output = session.take_artifact(
-                    "docx",
-                    download_name=download_name,
-                    missing_error="The PDF to DOCX worker returned no document.",
+            pages=pages,
+            page_budget_dpi=_DOCX_PAGE_BUDGET_DPI,
+            corrupt_page_count_message=(
+                "This file could not be read as a PDF. It may be corrupt or truncated."
+            ),
+        ) as subset:
+            images_validated = False
+            if resolved_ocr_mode == "always":
+                layout = None
+                validate_pdf_embedded_images(subset.source_path)
+                validate_render_budget(len(subset.selected_indices), unit="pages")
+            else:
+                layout, images_validated = _pdf_text_layout_with_status(
+                    subset.source_path, validate_images=True
                 )
-                docx_source = output.path if isinstance(output, FileArtifact) else output
-                assert docx_source is not None
-                if not _docx_has_text(docx_source):
-                    if ocr.ocr_applied:
-                        detail = (
-                            "OCR ran on this PDF but produced no readable text. "
-                            "Try a clearer scan, or a different OCR language."
+
+            should_run_ocr = resolved_ocr_mode == "always" or (
+                resolved_ocr_mode == "auto" and layout in ("scan", "mixed")
+            )
+
+            with run_inline_ocr(
+                subset.source_path,
+                output_dir,
+                should_run=should_run_ocr,
+                ocr_mode=resolved_ocr_mode,
+                preprocess=preprocess,
+                language=language,
+            ) as ocr:
+                notice = None
+                converter_ocr = 0
+                if ocr.ocr_applied:
+                    converter_ocr = 2
+                    if resolved_ocr_mode == "always":
+                        notice = "OCR was forced on all pages before converting to Word."
+                    elif layout == "mixed":
+                        notice = (
+                            "Some pages had no text layer, so we ran OCR on them automatically "
+                            "while keeping digital pages intact."
                         )
                     else:
-                        detail = (
-                            "This PDF looks like a scan and we could not read any text from it. "
-                            "Try a clearer scan, or run it through the OCR tool first."
+                        notice = (
+                            "This PDF had no text layer, so we ran OCR automatically. The Word file "
+                            "contains the recognized text only; the scanned page images are not included."
                         )
-                    raise InvalidRequest(status_code=422, detail=detail)
+                elif layout == "ocr":
+                    # The text is already there, just invisible: extract it instead of the image.
+                    converter_ocr = 2
+                elif layout == "mixed":
+                    notice = "Some pages had no readable text, so they are kept as page images in the Word file."
 
-                return PdfToDocxResult(
-                    output,
-                    download_name=download_name,
-                    notice=notice,
-                    **ocr.telemetry_kwargs(),
+                validate_convert_images = not (
+                    ocr.source_path == subset.source_path and images_validated
                 )
+                download_name = output_name("converted", original_filename, extension=".docx")
+                with run_worker_session(
+                    _PDF_DOCX_WORKER,
+                    {
+                        "version": 1,
+                        "action": "convert",
+                        "input_path": ocr.source_path,
+                        "converter_ocr": converter_ocr,
+                        "validate_images": validate_convert_images,
+                    },
+                    timeout_sec=settings.heavy_task_timeout_sec,
+                    worker=run_json_worker,
+                ) as session:
+                    output = session.take_artifact(
+                        "docx",
+                        download_name=download_name,
+                        missing_error="The PDF to DOCX worker returned no document.",
+                    )
+                    docx_source = output.path if isinstance(output, FileArtifact) else output
+                    assert docx_source is not None
+                    if not _docx_has_text(docx_source):
+                        if ocr.ocr_applied:
+                            detail = (
+                                "OCR ran on this PDF but produced no readable text. "
+                                "Try a clearer scan, or a different OCR language."
+                            )
+                        else:
+                            detail = (
+                                "This PDF looks like a scan and we could not read any text from it. "
+                                "Try a clearer scan, or run it through the OCR tool first."
+                            )
+                        raise InvalidRequest(status_code=422, detail=detail)
+
+                    return PdfToDocxResult(
+                        output,
+                        download_name=download_name,
+                        notice=notice,
+                        **ocr.telemetry_kwargs(),
+                    )
     except DomainError:
         raise
     except Exception as e:
         logger.error(f"PDF to DOCX conversion failed: {e}")
         raise e
     finally:
-        cleanup_paths(file_path, subset_path)
+        cleanup_paths(file_path)
 
 
 def docx_to_pdf_task(file_path: str, original_filename: str | None = None) -> FileArtifact:

@@ -26,6 +26,7 @@ export interface OfficeToPdfPageProps {
   extraParams?: Record<string, string>
   /** Optional page-level cleanup invoked when the workspace is reset (e.g. restoring layout settings). */
   onReset?: () => void
+  hasUnsavedChanges?: boolean
   previewTitle: string
   fileTypeLabel: string
   supportsBatch?: boolean
@@ -48,6 +49,7 @@ export default function OfficeToPdfPage({
   settings,
   extraParams,
   onReset,
+  hasUnsavedChanges,
   previewTitle,
   fileTypeLabel,
   supportsBatch,
@@ -55,6 +57,7 @@ export default function OfficeToPdfPage({
   fallbackPreviewCaption,
 }: OfficeToPdfPageProps) {
   const [file, setFile] = useState<File | null>(null)
+  const [batchActive, setBatchActive] = useState(false)
 
   const accept = useMemo(() => ({ [mimeType]: [extension] }), [mimeType, extension])
 
@@ -85,6 +88,7 @@ export default function OfficeToPdfPage({
 
   const handleReset = () => {
     setFile(null)
+    setBatchActive(false)
     job.reset()
     onReset?.()
   }
@@ -99,6 +103,8 @@ export default function OfficeToPdfPage({
         dropzoneText={dropzoneText}
         file={file}
         onFileAccepted={setFile}
+        onBatchModeChange={setBatchActive}
+        hasUnsavedChanges={Boolean(hasUnsavedChanges && (file || batchActive))}
         supportsBatch={supportsBatch}
         batch={batch}
         onReset={handleReset}

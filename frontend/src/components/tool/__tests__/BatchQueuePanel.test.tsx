@@ -78,7 +78,7 @@ describe('BatchQueuePanel', () => {
   it('renders BatchToolbar, alerts, LiveStatusRegion addMessage, and BatchItemRow items', () => {
     const clearZipError = vi.fn()
     const onDismissChainError = vi.fn()
-    const onDismissUnlockError = vi.fn()
+    const onDismissRecoveryError = vi.fn()
     const onRemove = vi.fn()
     const batchJob = createBatchJob({
       zipError: 'ZIP creation failed.',
@@ -100,8 +100,8 @@ describe('BatchQueuePanel', () => {
         fileNotice="Ignored 1 oversized file."
         chainError="Chain failed."
         onDismissChainError={onDismissChainError}
-        unlockError="Unlock failed."
-        onDismissUnlockError={onDismissUnlockError}
+        recoveryError="Unlock failed."
+        onDismissRecoveryError={onDismissRecoveryError}
       />,
     )
 
@@ -123,13 +123,13 @@ describe('BatchQueuePanel', () => {
     fireEvent.click(dismissButtons[2])
     expect(clearZipError).toHaveBeenCalledTimes(1)
     expect(onDismissChainError).toHaveBeenCalledTimes(1)
-    expect(onDismissUnlockError).toHaveBeenCalledTimes(1)
+    expect(onDismissRecoveryError).toHaveBeenCalledTimes(1)
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove alpha.pdf' }))
     expect(onRemove).toHaveBeenCalledWith('item-1')
   })
 
-  it('keeps unlockError non-dismissible when onDismissUnlockError is omitted', () => {
+  it('keeps recoveryError non-dismissible when onDismissRecoveryError is omitted', () => {
     const batchJob = createBatchJob()
 
     render(
@@ -141,7 +141,7 @@ describe('BatchQueuePanel', () => {
         resolvedZipName="batch_files.zip"
         onClear={vi.fn()}
         onRemove={vi.fn()}
-        unlockError="Unlock handoff failed."
+        recoveryError="Unlock handoff failed."
       />,
     )
 

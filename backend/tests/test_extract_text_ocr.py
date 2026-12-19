@@ -100,6 +100,16 @@ def _post(client, pdf_bytes: bytes, *, name: str = "doc.pdf", data: dict | None 
     )
 
 
+def _make_oversized_mediabox_pdf(width: float = 40_000, height: float = 40_000) -> bytes:
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=width, height=height)
+    buf = io.BytesIO()
+    writer.write(buf)
+    return buf.getvalue()
+
+
 def test_extract_text_page_range_preserves_original_page_numbers(client):
     response = _post(
         client,
@@ -335,6 +345,51 @@ def test_extract_text_enforces_render_budget_on_selected_subset_before_ocr(clien
     )
     assert ok_res.status_code == 200
     assert ok_res.json()["pages_extracted"] == 2
+
+
+def test_extract_text_rejects_oversized_mediabox_before_ocr(client, monkeypatch):
+    from app.tasks.pdf import text as text_tasks
+
+    def _fail_if_ocr_called(*args, **kwargs):
+        raise AssertionError("OCR must not run for oversized page dimensions")
+
+    monkeypatch.setattr(text_tasks, "run_inline_ocr", _fail_if_ocr_called)
+    response = _post(
+        client,
+        _make_oversized_mediabox_pdf(),
+        data={"export_txt": "false", "ocr_mode": "always", "preprocess": "false"},
+    )
+
+    assert response.status_code == 400, response.text
+    assert "pixels" in response.json()["detail"].lower()
+
+
+def test_extract_text_text_output_does_not_claim_signature_invalidation(client, monkeypatch):
+    from contextlib import contextmanager
+
+    from app.tasks.pdf import text as text_tasks
+    from app.tasks.pdf.inline_ocr import InlineOcrOutcome
+
+    @contextmanager
+    def _fake_inline_ocr(input_path, work_dir, **kwargs):
+        yield InlineOcrOutcome(
+            source_path=input_path,
+            ocr_applied=True,
+            signatures_invalidated=True,
+        )
+
+    monkeypatch.setattr(text_tasks, "run_inline_ocr", _fake_inline_ocr)
+    response = _post(
+        client,
+        _make_multipage_digital_pdf(1),
+        data={"export_txt": "false", "ocr_mode": "always", "preprocess": "false"},
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["notice_code"] == notices.OCR_APPLIED
+    assert response.headers["x-job-code"] == notices.OCR_APPLIED
+    assert notices.SIGNATURES_INVALIDATED not in response.headers.get("x-job-notice", "")
 
 
 def test_extract_text_cleans_up_temp_files_on_success_and_failure(client, monkeypatch):

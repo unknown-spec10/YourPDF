@@ -11,13 +11,18 @@ with JSON.
 import io
 import logging
 import os
+import uuid
 
-from pypdf import PdfReader
+from pypdf import PdfReader, PdfWriter
 
 from app import notices
 from app.config import settings
 from app.errors import DomainError, InvalidRequest
-from app.limits import validate_render_budget, validate_source_pages
+from app.limits import (
+    validate_pdf_page_pixels,
+    validate_render_budget,
+    validate_source_pages,
+)
 from app.tasks.artifacts import run_worker_session
 from app.tasks.common import (
     FileArtifact,
@@ -33,12 +38,14 @@ from app.tasks.pdf.inline_ocr import (
     validate_doc_ocr_options,
 )
 from app.tasks.pdf.page_subset import select_pdf_pages
+from app.tasks.pdf.pages_spec import parse_page_selection
 from app.tasks.pdf.textlayer import page_is_scanned as _page_is_scanned
 from app.workers.runner import run_json_worker
 
 logger = logging.getLogger(__name__)
 
 _NO_TEXT_SENTINEL = "No text could be extracted from this document."
+_PDF_PAGE_BUDGET_DPI = 150
 
 
 class ExtractTextResult(InlineOcrResultBase):
@@ -151,6 +158,8 @@ def extract_text_task(
             validate_source_pages(page_count)
         selected_indices = sorted(set(parse_page_selection(pages, page_count)))
         validate_source_pages(len(selected_indices))
+        for idx in selected_indices:
+            validate_pdf_page_pixels(reader.pages[idx], _PDF_PAGE_BUDGET_DPI, page_number=idx + 1)
 
         if selected_indices == list(range(page_count)):
             selected_path = file_path
@@ -204,6 +213,11 @@ def extract_text_task(
                         f"Layout extraction failed for page {orig_idx + 1}; falling back to plain mode."
                     )
                     text = page.extract_text()
+                else:
+                    if not (text and text.strip()):
+                        # Layout mode can yield blank output for some OCR text layers (for
+                        # example after scan cleanup); retry with plain extraction.
+                        text = page.extract_text()
                 if text and text.strip():
                     extracted_content += f"--- Page {orig_idx + 1} ---\n{text}\n\n"
 
@@ -215,9 +229,6 @@ def extract_text_task(
             if ocr.cleanup_skipped:
                 notice_code = notices.CLEANUP_SKIPPED
                 notice = notices.message_for(notices.CLEANUP_SKIPPED)
-            elif ocr.signatures_invalidated:
-                notice_code = notices.SIGNATURES_INVALIDATED
-                notice = notices.message_for(notices.SIGNATURES_INVALIDATED)
             elif ocr.ocr_applied:
                 notice_code = notices.OCR_APPLIED
                 if resolved_ocr_mode == "always":
@@ -236,6 +247,9 @@ def extract_text_task(
             download_name = (
                 output_name("extracted", original_filename, extension=".txt") if export_txt else ""
             )
+            telemetry = ocr.telemetry_kwargs()
+            # Text output never rewrites the uploaded PDF, so its source signature is untouched.
+            telemetry["signatures_invalidated"] = False
             return ExtractTextResult(
                 extracted_content,
                 data=extracted_content.encode("utf-8") if export_txt else None,
@@ -243,7 +257,7 @@ def extract_text_task(
                 pages_extracted=len(selected_indices),
                 notice=notice,
                 notice_code=notice_code,
-                **ocr.telemetry_kwargs(),
+                **telemetry,
             )
     except DomainError:
         raise
@@ -295,7 +309,6 @@ def page_is_scanned(page) -> bool:
     return _page_is_scanned(page)
 
 
-_DOCX_PAGE_BUDGET_DPI = 150
 _PDF_DOCX_WORKER = "app.workers.pdf_docx_worker"
 
 
@@ -417,7 +430,7 @@ def pdf_to_docx_task(
             file_path,
             output_dir,
             pages=pages,
-            page_budget_dpi=_DOCX_PAGE_BUDGET_DPI,
+            page_budget_dpi=_PDF_PAGE_BUDGET_DPI,
             corrupt_page_count_message=(
                 "This file could not be read as a PDF. It may be corrupt or truncated."
             ),

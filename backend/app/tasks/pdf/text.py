@@ -15,6 +15,7 @@ import uuid
 
 from pypdf import PdfReader, PdfWriter
 
+from app import notices
 from app.config import settings
 from app.errors import DomainError, InvalidRequest
 from app.limits import validate_pdf_page_pixels, validate_render_budget, validate_source_pages
@@ -38,67 +39,219 @@ from app.workers.runner import run_json_worker
 
 logger = logging.getLogger(__name__)
 
+_NO_TEXT_SENTINEL = "No text could be extracted from this document."
+
+
+class ExtractTextResult(InlineOcrResultBase):
+    """Result returned by :func:`extract_text_task` with text, bytes, notice, and OCR telemetry.
+
+    Supports 2-tuple unpacking ``(payload, download_name)`` for backward compatibility with
+    direct callers expecting the legacy ``(bytes | str, str | None)`` return value.
+    """
+
+    def __init__(
+        self,
+        text: str,
+        *,
+        data: bytes | None = None,
+        download_name: str = "",
+        pages_extracted: int = 0,
+        notice: str | None = None,
+        notice_code: str | None = None,
+        ocr_applied: bool = False,
+        cleanup_applied: bool = False,
+        enhance_mode: str | None = None,
+        pages_processed: int = 0,
+        pages_skipped_digital: int = 0,
+        max_deskew_deg: float = 0.0,
+        signatures_invalidated: bool = False,
+        cleanup_skipped: bool = False,
+    ) -> None:
+        super().__init__(
+            data=data,
+            download_name=download_name,
+            ocr_applied=ocr_applied,
+            cleanup_applied=cleanup_applied,
+            enhance_mode=enhance_mode,
+            pages_processed=pages_processed,
+            pages_skipped_digital=pages_skipped_digital,
+            max_deskew_deg=max_deskew_deg,
+            signatures_invalidated=signatures_invalidated,
+            cleanup_skipped=cleanup_skipped,
+        )
+        self.text = text
+        self.pages_extracted = pages_extracted
+        self.notice = notice
+        self.notice_code = notice_code
+
+    def __iter__(self):
+        yield self.data if self.download_name else self.text
+        yield self.download_name or None
+
 
 def extract_text_task(
-    file_path: str, export_txt: bool, original_filename: str | None = None
-) -> tuple[bytes | str, str | None]:
-    """Extract text; export_txt=True returns (txt bytes, name), else (text, None)."""
-    logger.info(f"Starting text extraction task. export_txt: {export_txt}")
+    file_path: str,
+    export_txt: bool,
+    original_filename: str | None = None,
+    *,
+    pages: str = "all",
+    preprocess: bool = True,
+    language: str = "eng",
+    ocr_mode: str = "auto",
+) -> ExtractTextResult:
+    """Extract text from selected pages with optional inline OCR and scan cleanup."""
+    logger.info(
+        "Starting text extraction task. export_txt=%s pages=%s ocr_mode=%s",
+        export_txt,
+        pages,
+        ocr_mode,
+    )
 
     file_path = resolve_path(file_path)
 
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"File not found: {file_path}")
 
+    output_dir = os.path.dirname(file_path)
+    subset_path: str | None = None
+
     try:
-        reader = PdfReader(file_path)
-        # pypdf raises deep inside page access for encrypted input, which surfaced as an opaque
-        # 500 instead of telling the user to unlock the file first.
-        if reader.is_encrypted:
-            raise InvalidRequest(
-                "This PDF is password-protected. Unlock it first, then extract its text."
-            )
-        validate_source_pages(len(reader.pages))
-        extracted_content = ""
-        for i, page in enumerate(reader.pages):
-            try:
-                text = page.extract_text(extraction_mode="layout")
-            except Exception:
-                logger.warning(
-                    f"Layout extraction failed for page {i + 1}; falling back to plain mode."
-                )
-                text = page.extract_text()
-            if text:
-                extracted_content += f"--- Page {i + 1} ---\n{text}\n\n"
-
-        if not extracted_content:
-            extracted_content = "No text could be extracted from this document."
-
-        # The bytes go straight back in the response; writing them to a temp file first was a
-        # full-document write into the RAM-backed tmp dir that nothing ever read.
-        download_name = (
-            output_name("extracted", original_filename, extension=".txt") if export_txt else None
+        resolved_ocr_mode, resolved_language = validate_doc_ocr_options(
+            preprocess, ocr_mode, language
         )
-        if export_txt:
-            return extracted_content.encode("utf-8"), download_name
-        return extracted_content, None
+
+        try:
+            reader = PdfReader(file_path)
+            # pypdf raises deep inside page access for encrypted input, which surfaced as an opaque
+            # 500 instead of telling the user to unlock the file first.
+            if reader.is_encrypted:
+                raise InvalidRequest(
+                    "This PDF is password-protected. Unlock it first, then extract its text."
+                )
+            page_count = len(reader.pages)
+        except DomainError:
+            raise
+        except OSError:
+            # The upload vanished or cannot be read from disk (FileNotFoundError included): an
+            # infrastructure fault, not bad input, so it stays a 500-class failure.
+            raise
+        except Exception as e:
+            # A corrupt/non-PDF upload is a client error; the library's message is a stack detail,
+            # so log it and answer with user-facing copy instead of leaking it into a 500.
+            logger.exception("Text extraction could not read the uploaded PDF")
+            raise InvalidRequest(
+                "This PDF could not be read. It may be corrupt or password-protected.",
+                status_code=422,
+                code="CORRUPT_PDF",
+            ) from e
+
+        if page_count == 0:
+            raise InvalidRequest("This PDF has no pages to extract text from.")
+
+        if (pages or "all").strip().lower() == "all":
+            validate_source_pages(page_count)
+        selected_indices = sorted(set(parse_page_selection(pages, page_count)))
+        validate_source_pages(len(selected_indices))
+
+        if selected_indices == list(range(page_count)):
+            selected_path = file_path
+        else:
+            subset_path = os.path.join(output_dir, f"subset_{uuid.uuid4()}.pdf")
+            subset_writer = PdfWriter()
+            for idx in selected_indices:
+                subset_writer.add_page(reader.pages[idx])
+            with open(subset_path, "wb") as subset_file:
+                subset_writer.write(subset_file)
+            selected_path = subset_path
+
+        layout: str | None = None
+        if resolved_ocr_mode == "off":
+            should_run_ocr = False
+        elif resolved_ocr_mode == "always":
+            validate_pdf_embedded_images(selected_path)
+            validate_render_budget(len(selected_indices), unit="pages")
+            should_run_ocr = True
+        else:
+            layout, _ = _pdf_text_layout_with_status(selected_path, validate_images=True)
+            should_run_ocr = layout in ("scan", "mixed")
+            if should_run_ocr:
+                validate_render_budget(len(selected_indices), unit="pages")
+
+        with run_inline_ocr(
+            selected_path,
+            output_dir,
+            should_run=should_run_ocr,
+            ocr_mode=resolved_ocr_mode,
+            preprocess=preprocess,
+            language=resolved_language,
+        ) as ocr:
+            if ocr.source_path == file_path:
+                extract_pages = [
+                    (orig_idx, reader.pages[orig_idx]) for orig_idx in selected_indices
+                ]
+            else:
+                extract_reader = PdfReader(ocr.source_path)
+                extract_pages = [
+                    (orig_idx, extract_reader.pages[sub_idx])
+                    for sub_idx, orig_idx in enumerate(selected_indices)
+                ]
+
+            extracted_content = ""
+            for orig_idx, page in extract_pages:
+                try:
+                    text = page.extract_text(extraction_mode="layout")
+                except Exception:
+                    logger.warning(
+                        f"Layout extraction failed for page {orig_idx + 1}; falling back to plain mode."
+                    )
+                    text = page.extract_text()
+                if text and text.strip():
+                    extracted_content += f"--- Page {orig_idx + 1} ---\n{text}\n\n"
+
+            if not extracted_content:
+                extracted_content = _NO_TEXT_SENTINEL
+
+            notice: str | None = None
+            notice_code: str | None = None
+            if ocr.cleanup_skipped:
+                notice_code = notices.CLEANUP_SKIPPED
+                notice = notices.message_for(notices.CLEANUP_SKIPPED)
+            elif ocr.signatures_invalidated:
+                notice_code = notices.SIGNATURES_INVALIDATED
+                notice = notices.message_for(notices.SIGNATURES_INVALIDATED)
+            elif ocr.ocr_applied:
+                notice_code = notices.OCR_APPLIED
+                if resolved_ocr_mode == "always":
+                    notice = "OCR was forced on all selected pages before extracting text."
+                elif layout == "mixed":
+                    notice = (
+                        "Some pages had no text layer, so we ran OCR on them automatically "
+                        "while keeping digital pages intact."
+                    )
+                else:
+                    notice = (
+                        "This PDF had no text layer, so we ran OCR automatically before "
+                        "extracting text."
+                    )
+
+            download_name = (
+                output_name("extracted", original_filename, extension=".txt") if export_txt else ""
+            )
+            return ExtractTextResult(
+                extracted_content,
+                data=extracted_content.encode("utf-8") if export_txt else None,
+                download_name=download_name,
+                pages_extracted=len(selected_indices),
+                notice=notice,
+                notice_code=notice_code,
+                **ocr.telemetry_kwargs(),
+            )
     except DomainError:
         raise
     except OSError:
-        # The upload vanished or cannot be read from disk (FileNotFoundError included): an
-        # infrastructure fault, not bad input, so it stays a 500-class failure.
         raise
-    except Exception as e:
-        # A corrupt/non-PDF upload is a client error; the library's message is a stack detail,
-        # so log it and answer with user-facing copy instead of leaking it into a 500.
-        logger.exception("Text extraction could not read the uploaded PDF")
-        raise InvalidRequest(
-            "This PDF could not be read. It may be corrupt or password-protected.",
-            status_code=422,
-            code="CORRUPT_PDF",
-        ) from e
     finally:
-        cleanup_paths(file_path)
+        cleanup_paths(file_path, subset_path)
 
 
 class PdfToDocxResult(InlineOcrResultBase):

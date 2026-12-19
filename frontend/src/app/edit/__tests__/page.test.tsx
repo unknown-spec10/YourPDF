@@ -3,11 +3,12 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 
-const { submitJobMock, getDocumentMock, pageRenderCounts, observedPropRefs } = vi.hoisted(
-  () => ({
+const { submitJobMock, getDocumentMock, pageRenderCounts, observedPropRefs, scrollToPageMock } =
+  vi.hoisted(() => ({
     submitJobMock: vi.fn(),
     getDocumentMock: vi.fn(),
     pageRenderCounts: new Map<number, number>(),
+    scrollToPageMock: vi.fn(() => true),
     observedPropRefs: {
       renderPageOverlay: new Set<unknown>(),
       onDrawBox: new Set<unknown>(),
@@ -15,10 +16,10 @@ const { submitJobMock, getDocumentMock, pageRenderCounts, observedPropRefs } = v
       onDrawInk: new Set<unknown>(),
       onPointClick: new Set<unknown>(),
       onTextSelection: new Set<unknown>(),
+      onCanvasBackgroundClick: new Set<unknown>(),
       textLayerAriaLabel: new Set<unknown>(),
     },
-  }),
-)
+  }))
 
 vi.mock('pdfjs-dist', () => ({
   GlobalWorkerOptions: { workerSrc: '' },
@@ -57,7 +58,13 @@ interface MockPdfPageProps {
   pageIndex: number
   mode: string
   overlayData: unknown
-  renderPageOverlay?: (pageIndex: number, w: number, h: number, data: unknown) => React.ReactNode
+  renderPageOverlay?: (
+    pageIndex: number,
+    w: number,
+    h: number,
+    data: unknown,
+    pageWidthPt: number,
+  ) => React.ReactNode
   onDrawBox?: (
     pageIndex: number,
     rect: { x0: number; y0: number; x1: number; y1: number },
@@ -78,6 +85,7 @@ const MockPdfPageCanvas = memo(function MockPdfPageCanvas({
   return (
     <div
       data-testid={`mock-pdf-page-${pageIndex}`}
+      data-page-index={pageIndex}
       aria-label={textLayerAriaLabel?.(pageIndex + 1)}
     >
       <button
@@ -104,7 +112,7 @@ const MockPdfPageCanvas = memo(function MockPdfPageCanvas({
       >
         Draw box on page {pageIndex + 1}
       </button>
-      {renderPageOverlay?.(pageIndex, 600, 800, overlayData)}
+      {renderPageOverlay?.(pageIndex, 600, 800, overlayData, 500)}
     </div>
   )
 })
@@ -119,7 +127,9 @@ vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
     onDrawInk,
     onPointClick,
     onTextSelection,
+    onCanvasBackgroundClick,
     onDocumentLoaded,
+    registerScrollToPage,
     textLayerAriaLabel,
   }: {
     mode: string
@@ -130,7 +140,9 @@ vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
     onDrawInk?: unknown
     onPointClick?: (pageIndex: number, point: { x: number; y: number }) => void
     onTextSelection?: unknown
+    onCanvasBackgroundClick?: () => void
     onDocumentLoaded?: (pageCount: number) => void
+    registerScrollToPage?: (fn: ((pageIndex: number) => boolean) | null) => void
     textLayerAriaLabel?: (pageNumber: number) => string
   }) => {
     if (renderPageOverlay) observedPropRefs.renderPageOverlay.add(renderPageOverlay)
@@ -139,7 +151,11 @@ vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
     if (onDrawInk) observedPropRefs.onDrawInk.add(onDrawInk)
     if (onPointClick) observedPropRefs.onPointClick.add(onPointClick)
     if (onTextSelection) observedPropRefs.onTextSelection.add(onTextSelection)
+    if (onCanvasBackgroundClick) {
+      observedPropRefs.onCanvasBackgroundClick.add(onCanvasBackgroundClick)
+    }
     if (textLayerAriaLabel) observedPropRefs.textLayerAriaLabel.add(textLayerAriaLabel)
+    registerScrollToPage?.(scrollToPageMock)
 
     const pageCount = Math.max(pageOverlayData?.size ?? 2, 2)
     return (
@@ -288,6 +304,7 @@ describe('EditPdfPage', () => {
     vi.stubGlobal('fetch', fetchMock)
     submitJobMock.mockReset()
     getDocumentMock.mockReset()
+    scrollToPageMock.mockClear()
     pageRenderCounts.clear()
     for (const set of Object.values(observedPropRefs)) {
       set.clear()
@@ -484,11 +501,16 @@ describe('EditPdfPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Shape' }))
     fireEvent.click(screen.getByRole('button', { name: 'Draw box on page 1' }))
     fireEvent.click(screen.getByRole('button', { name: 'Draw box on page 1' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Select' }))
-    const rectangles = screen.getAllByRole('group', { name: 'Rectangle on page 1' })
+    let rectangles = screen.getAllByRole('group', { name: 'Rectangle on page 1' })
     expect(rectangles).toHaveLength(2)
     expect(rectangles[0]).toHaveAttribute('data-selected', 'false')
     expect(rectangles[1]).toHaveAttribute('data-selected', 'true')
+
+    // Switching to Select clears the current selection.
+    fireEvent.click(screen.getByRole('button', { name: 'Select' }))
+    rectangles = screen.getAllByRole('group', { name: 'Rectangle on page 1' })
+    expect(rectangles[0]).toHaveAttribute('data-selected', 'false')
+    expect(rectangles[1]).toHaveAttribute('data-selected', 'false')
 
     rectangles[0].focus()
     fireEvent.keyDown(rectangles[0], { key: 'Enter' })
@@ -770,6 +792,149 @@ describe('EditPdfPage', () => {
     expect(observedPropRefs.onDrawInk.size).toBe(1)
     expect(observedPropRefs.onPointClick.size).toBe(1)
     expect(observedPropRefs.onTextSelection.size).toBe(1)
+    expect(observedPropRefs.onCanvasBackgroundClick.size).toBe(1)
     expect(observedPropRefs.textLayerAriaLabel.size).toBe(1)
+  })
+
+  it('keeps Rectangle/Arrow switcher visible after drawing a rectangle and shows Whiteout banner on tool switch', async () => {
+    render(<EditPdfPage />)
+    await uploadPdf()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Shape' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Draw box on page 1' }))
+
+    const rect = await screen.findByRole('group', { name: 'Rectangle on page 1' })
+    expect(rect).toHaveAttribute('data-selected', 'true')
+    expect(screen.getByRole('button', { name: 'Rectangle' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Arrow' })).toBeInTheDocument()
+
+    // Clicking Arrow in the subtype switcher clears selection and switches back to Tool Properties.
+    fireEvent.click(screen.getByRole('button', { name: 'Arrow' }))
+    expect(rect).toHaveAttribute('data-selected', 'false')
+    expect(screen.getByText('Tool Properties')).toBeInTheDocument()
+
+    // Re-select the rectangle, then switch to Whiteout -> clears selection and shows Whiteout banner.
+    fireEvent.click(rect)
+    expect(rect).toHaveAttribute('data-selected', 'true')
+    fireEvent.click(screen.getByRole('button', { name: 'Whiteout' }))
+    expect(rect).toHaveAttribute('data-selected', 'false')
+    expect(screen.getByText(/Whiteout draws a solid white box/i)).toBeInTheDocument()
+  })
+
+  it('places uploaded images on the currently visible page without jumping the scroll position', async () => {
+    stubImageLoad(40, 20)
+    render(<EditPdfPage />)
+    await uploadPdf()
+    fireEvent.click(screen.getByRole('button', { name: 'Load 2 pages' }))
+
+    const viewer = screen.getByTestId('mock-pdf-viewer')
+    const viewerContainer = viewer.parentElement as HTMLElement
+    const page0 = screen.getByTestId('mock-pdf-page-0')
+    const page1 = screen.getByTestId('mock-pdf-page-1')
+
+    vi.spyOn(viewerContainer, 'getBoundingClientRect').mockReturnValue({
+      top: 0,
+      bottom: 600,
+      left: 0,
+      right: 600,
+      width: 600,
+      height: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    })
+    // Page 1 is scrolled out of view above; Page 2 is fully visible.
+    vi.spyOn(page0, 'getBoundingClientRect').mockReturnValue({
+      top: -800,
+      bottom: -50,
+      left: 0,
+      right: 600,
+      width: 600,
+      height: 750,
+      x: 0,
+      y: -800,
+      toJSON: () => ({}),
+    })
+    vi.spyOn(page1, 'getBoundingClientRect').mockReturnValue({
+      top: 20,
+      bottom: 770,
+      left: 0,
+      right: 600,
+      width: 600,
+      height: 750,
+      x: 0,
+      y: 20,
+      toJSON: () => ({}),
+    })
+
+    fireEvent.change(imageInput(), {
+      target: { files: [new File(['png'], 'scrolled.png', { type: 'image/png' })] },
+    })
+
+    const overlay = await screen.findByRole('group', { name: 'Image scrolled.png on page 2' })
+    expect(overlay).toHaveAttribute('data-selected', 'true')
+    expect(scrollToPageMock).not.toHaveBeenCalled()
+  })
+
+  it('falls back to the active page and scrolls it into view when no page overlaps the viewer', async () => {
+    stubImageLoad(40, 20)
+    render(<EditPdfPage />)
+    await uploadPdf()
+
+    const viewer = screen.getByTestId('mock-pdf-viewer')
+    const viewerContainer = viewer.parentElement as HTMLElement
+    vi.spyOn(viewerContainer, 'getBoundingClientRect').mockReturnValue({
+      top: 900,
+      bottom: 1100,
+      left: 0,
+      right: 600,
+      width: 600,
+      height: 200,
+      x: 0,
+      y: 900,
+      toJSON: () => ({}),
+    })
+
+    fireEvent.change(imageInput(), {
+      target: { files: [new File(['png'], 'offscreen.png', { type: 'image/png' })] },
+    })
+
+    const overlay = await screen.findByRole('group', { name: 'Image offscreen.png on page 1' })
+    expect(overlay).toHaveAttribute('data-selected', 'true')
+    expect(scrollToPageMock).toHaveBeenCalledWith(0)
+  })
+
+  it('excludes empty textboxes from activeEditCount, submitDisabled, and doneBody', async () => {
+    submitJobMock.mockResolvedValue(makeEditedResponse())
+    render(<EditPdfPage />)
+    await uploadPdf()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Text' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Draw box on page 1' }))
+
+    // Empty textbox should not increment Active Edits or enable Apply Changes.
+    expect(screen.getByText('No edits yet. Highlight text, place a note, add an image, draw on a page, or fill a form field.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Apply Changes' })).toBeDisabled()
+
+    // Add a real annotation alongside the empty textbox -> count is 1, doneBody says 1 annotation.
+    fireEvent.click(screen.getByRole('button', { name: 'Shape' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Draw box on page 1' }))
+    expect(screen.getByRole('button', { name: 'Apply Changes' })).toBeEnabled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply Changes' }))
+    await waitFor(() => expect(submitJobMock).toHaveBeenCalledTimes(1))
+    expect(await screen.findByText(/Saved 1 annotation\./)).toBeInTheDocument()
+  })
+
+  it('renders StickyNotePopover header with a clean middle dot separator and no U+FFFD glyph', async () => {
+    render(<EditPdfPage />)
+    await uploadPdf()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sticky Note' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Place point on page 1' }))
+
+    const popover = screen.getByTestId('sticky-note-popover')
+    expect(popover).toHaveTextContent('Note · Page 1')
+    expect(popover.textContent).not.toContain('\uFFFD')
   })
 })

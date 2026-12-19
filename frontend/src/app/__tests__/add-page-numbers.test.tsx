@@ -93,17 +93,20 @@ function dropPdfs(names: string[]) {
   fireEvent.drop(dropzone, { dataTransfer: { files, types: ['Files'] } })
 }
 
-function makeBatchFetchMock() {
+function makeBatchFetchMock(options?: { omitContentDisposition?: boolean }) {
   return vi.fn(async (_url: string, init?: RequestInit) => {
     const form = init?.body as FormData
     const file = form.get('file') as File
+    const headers = new Headers({
+      'content-type': 'application/pdf',
+    })
+    if (!options?.omitContentDisposition) {
+      headers.set('content-disposition', `attachment; filename="numbered_${file.name}"`)
+    }
     return {
       ok: true,
       status: 200,
-      headers: new Headers({
-        'content-type': 'application/pdf',
-        'content-disposition': `attachment; filename="numbered_${file.name}"`,
-      }),
+      headers,
       blob: async () => new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
     }
   })
@@ -266,7 +269,7 @@ describe('/add-page-numbers workspace', () => {
     fireEvent.change(screen.getByLabelText(/Font Size/), { target: { value: '24' } })
     fireEvent.change(screen.getByLabelText('Margin (pt)'), { target: { value: '72' } })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Apply Headers, Footers & Bates' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Apply Bates Numbers' }))
 
     await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
     const [endpoint, formData] = mocks.submitJob.mock.calls[0] as [string, FormData]
@@ -285,7 +288,7 @@ describe('/add-page-numbers workspace', () => {
   })
 
   it('stamps ordered multi-file packets through per-file requests with continuous numbering', async () => {
-    const fetchMock = makeBatchFetchMock()
+    const fetchMock = makeBatchFetchMock({ omitContentDisposition: true })
     vi.stubGlobal('fetch', fetchMock)
 
     render(<AddPageNumbersPage />)
@@ -294,7 +297,7 @@ describe('/add-page-numbers workspace', () => {
     expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
     expect(await screen.findByRole('button', { name: 'Process 3 files' })).toBeInTheDocument()
     const continuousSwitch = screen.getByRole('switch', {
-      name: /Continuous Bates across batch/,
+      name: /Continuous numbering across batch/,
     })
     expect(continuousSwitch).toHaveAttribute('aria-checked', 'true')
 
@@ -308,6 +311,15 @@ describe('/add-page-numbers workspace', () => {
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
     await waitFor(() => expect(screen.getAllByText('Done')).toHaveLength(3))
+
+    const downloadLinks = screen
+      .getAllByRole('link', { name: /Download/i })
+      .map((link) => link.getAttribute('download'))
+    expect(downloadLinks.sort()).toEqual([
+      'numbered_exhibit_a.pdf',
+      'numbered_exhibit_b.pdf',
+      'numbered_exhibit_c.pdf',
+    ])
 
     const byName = new Map<string, FormData>()
     for (const [url, init] of fetchMock.mock.calls as Array<[string, RequestInit]>) {
@@ -338,24 +350,193 @@ describe('/add-page-numbers workspace', () => {
     }
   })
 
-  it('restarts numbering per file when continuous batch mode is disabled', async () => {
-    const fetchMock = makeBatchFetchMock()
+  it('defaults multi-file batches to continuous numbering and restarts per file when toggled off', async () => {
+    const fetchMock = makeBatchFetchMock({ omitContentDisposition: true })
     vi.stubGlobal('fetch', fetchMock)
 
     render(<AddPageNumbersPage />)
     dropPdfs(['one.pdf', 'two.pdf'])
     expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
-    fireEvent.click(
-      await screen.findByRole('switch', { name: /Continuous Bates across batch/ }),
-    )
+    const continuousSwitch = await screen.findByRole('switch', {
+      name: /Continuous numbering across batch/,
+    })
+    expect(continuousSwitch).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(continuousSwitch)
+    expect(continuousSwitch).toHaveAttribute('aria-checked', 'false')
+
     fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
-    for (const [_url, init] of fetchMock.mock.calls as Array<[string, RequestInit]>) {
+    await waitFor(() => expect(screen.getAllByText('Done')).toHaveLength(2))
+    for (const [, init] of fetchMock.mock.calls as Array<[string, RequestInit]>) {
       const form = init.body as FormData
       expect(form.get('start_number')).toBe('1')
       expect(form.get('total_number')).toBeNull()
     }
+    const downloadLinks = screen
+      .getAllByRole('link', { name: /Download/i })
+      .map((link) => link.getAttribute('download'))
+    expect(downloadLinks.sort()).toEqual(['numbered_one.pdf', 'numbered_two.pdf'])
+  })
+
+  it('shows Bates and Date controls on demand, hides Single-Pass Engine, and keeps Start numbering at in primary controls', async () => {
+    render(<AddPageNumbersPage />)
+    dropPdf('report.pdf')
+    await screen.findByText('report.pdf')
+
+    // No internal jargon in settings header; Start numbering at is immediately visible
+    expect(screen.queryByText(/Single-Pass Engine/i)).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Start numbering at')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Add Page Numbers' })).toBeInTheDocument()
+
+    // Bates Sequence and Date format start hidden
+    expect(screen.queryByLabelText('Prefix')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Date format')).not.toBeInTheDocument()
+
+    // Optional Bates disclosure can be toggled manually
+    const batesDisclosure = screen.getByRole('button', { name: 'Bates Sequence' })
+    expect(batesDisclosure).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(batesDisclosure)
+    expect(screen.getByLabelText('Prefix')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Bates Sequence' }))
+    expect(screen.queryByLabelText('Prefix')).not.toBeInTheDocument()
+
+    // Inserting {bates} automatically reveals Bates Sequence and switches submit CTA
+    fireEvent.click(screen.getByRole('button', { name: '{bates}' }))
+    expect(screen.getByLabelText('Prefix')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Apply Bates Numbers' })).toBeInTheDocument()
+
+    // Inserting {date} reveals Date format; removing {date} hides it while preserving value
+    fireEvent.click(screen.getByRole('button', { name: '{date}' }))
+    const dateSelect = screen.getByLabelText('Date format') as HTMLSelectElement
+    fireEvent.change(dateSelect, { target: { value: 'MM/DD/YYYY' } })
+    expect(dateSelect.value).toBe('MM/DD/YYYY')
+
+    const templateInput = screen.getByLabelText('Footer Center template')
+    fireEvent.change(templateInput, { target: { value: 'Page {n} of {total}' } })
+    expect(screen.queryByLabelText('Date format')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Prefix')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Add Page Numbers' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '{date}' }))
+    expect((screen.getByLabelText('Date format') as HTMLSelectElement).value).toBe('MM/DD/YYYY')
+  })
+
+  it('normalizes cleared Pages to number to all when calculating continuous batch offsets', async () => {
+    const fetchMock = makeBatchFetchMock()
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<AddPageNumbersPage />)
+    dropPdfs(['first.pdf', 'second.pdf', 'third.pdf'])
+
+    expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
+    expect(
+      await screen.findByRole('switch', { name: /Continuous numbering across batch/ }),
+    ).toHaveAttribute('aria-checked', 'true')
+    fireEvent.change(screen.getByLabelText('Pages to number'), { target: { value: '' } })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Process 3 files' }))
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
+    await waitFor(() => expect(screen.getAllByText('Done')).toHaveLength(3))
+
+    const byName = new Map<string, FormData>()
+    for (const [, init] of fetchMock.mock.calls as Array<[string, RequestInit]>) {
+      const form = init.body as FormData
+      const file = form.get('file') as File
+      byName.set(file.name, form)
+    }
+
+    expect(byName.get('first.pdf')?.get('pages')).toBe('all')
+    expect(byName.get('first.pdf')?.get('start_number')).toBe('1')
+    expect(byName.get('first.pdf')?.get('total_number')).toBe('12')
+
+    expect(byName.get('second.pdf')?.get('pages')).toBe('all')
+    expect(byName.get('second.pdf')?.get('start_number')).toBe('5')
+    expect(byName.get('second.pdf')?.get('total_number')).toBe('12')
+
+    expect(byName.get('third.pdf')?.get('pages')).toBe('all')
+    expect(byName.get('third.pdf')?.get('start_number')).toBe('9')
+    expect(byName.get('third.pdf')?.get('total_number')).toBe('12')
+  })
+
+  it('isolates an unreadable PDF in continuous batch mode while completing readable files with a warning', async () => {
+    const baseFetchMock = makeBatchFetchMock()
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes('/api/v1/pdf-info')) {
+        return {
+          ok: false,
+          status: 422,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({ detail: 'Encrypted PDF' }),
+        }
+      }
+      return baseFetchMock(url, init)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    mocks.getDocument.mockImplementation((arg?: { data?: Uint8Array }) => {
+      const text = arg?.data ? new TextDecoder().decode(arg.data) : ''
+      if (text.includes('LOCKED')) {
+        return {
+          promise: Promise.reject(new Error('Password required')),
+          destroy: vi.fn(),
+        }
+      }
+      return {
+        promise: Promise.resolve({ numPages: 4, getPage: vi.fn() }),
+        destroy: vi.fn(),
+      }
+    })
+
+    render(<AddPageNumbersPage />)
+    const files = [
+      new File(['%PDF-1.4'], 'exhibit_1.pdf', { type: 'application/pdf' }),
+      new File(['%PDF-LOCKED'], 'locked_exhibit.pdf', { type: 'application/pdf' }),
+      new File(['%PDF-1.4'], 'exhibit_3.pdf', { type: 'application/pdf' }),
+    ]
+    const dropzone = screen.getByRole('button', { name: /drop/i })
+    fireEvent.drop(dropzone, { dataTransfer: { files, types: ['Files'] } })
+
+    expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
+    expect(
+      await screen.findByRole('switch', { name: /Continuous numbering across batch/ }),
+    ).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(screen.getByRole('button', { name: 'Process 3 files' }))
+
+    await waitFor(() => expect(baseFetchMock).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.getAllByText('Done')).toHaveLength(2))
+
+    // Locked PDF failed with an unlock message, and a warning banner notes the skipped file
+    expect(
+      await screen.findByText(
+        /Could not read the page count for "locked_exhibit\.pdf" needed for continuous numbering\. Unlock or repair it first\./,
+      ),
+    ).toBeInTheDocument()
+    expect(
+      await screen.findByText(
+        /Excluded unreadable file "locked_exhibit\.pdf" from continuous sequence offsets\./,
+      ),
+    ).toBeInTheDocument()
+
+    const byName = new Map<string, FormData>()
+    for (const [, init] of baseFetchMock.mock.calls as Array<[string, RequestInit]>) {
+      const form = init.body as FormData
+      const file = form.get('file') as File
+      byName.set(file.name, form)
+    }
+
+    expect(byName.has('locked_exhibit.pdf')).toBe(false)
+    expect(byName.get('exhibit_1.pdf')?.get('start_number')).toBe('1')
+    expect(byName.get('exhibit_1.pdf')?.get('total_number')).toBe('8')
+    expect(byName.get('exhibit_3.pdf')?.get('start_number')).toBe('5')
+    expect(byName.get('exhibit_3.pdf')?.get('total_number')).toBe('8')
+ 
+    // Removing the unreadable row clears the stale warning immediately.
+    fireEvent.click(screen.getByRole('button', { name: 'Remove locked_exhibit.pdf' }))
+    expect(
+      screen.queryByText(/Excluded unreadable file "locked_exhibit\.pdf"/),
+    ).not.toBeInTheDocument()
   })
 
   it('guards Remove, Replace, and beforeunload when settings are modified, and clears on completion', async () => {
@@ -410,8 +591,8 @@ describe('/add-page-numbers workspace', () => {
         'content-disposition': 'attachment; filename="numbered_report.pdf"',
       }),
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Apply Headers, Footers & Bates' }))
-    expect(await screen.findByText('Headers, Footers & Numbers Added!')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Add Page Numbers' }))
+    expect(await screen.findByText('Page Numbers Added!')).toBeInTheDocument()
     expect(isUnloadPrevented()).toBe(false)
   })
 
@@ -466,7 +647,8 @@ describe('/add-page-numbers workspace', () => {
     fireEvent.change(templateInput, { target: { value: 'Page {n} of {total}' } })
     expect(isUnloadPrevented()).toBe(false)
 
-    // batesPrefix
+    // batesPrefix (expand optional Bates disclosure first)
+    fireEvent.click(screen.getByRole('button', { name: 'Bates Sequence' }))
     const prefixInput = screen.getByLabelText('Prefix')
     fireEvent.change(prefixInput, { target: { value: 'EXH-' } })
     expect(isUnloadPrevented()).toBe(true)
@@ -499,5 +681,162 @@ describe('/add-page-numbers workspace', () => {
     expect(isUnloadPrevented()).toBe(true)
     fireEvent.click(screen.getByLabelText('Gray'))
     expect(isUnloadPrevented()).toBe(false)
+  })
+
+  it('keeps multi-zone numbering intact when mobile quick presets add or focus a zone', async () => {
+    const originalMatchMedia = window.matchMedia
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes('1023px'),
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    })
+
+    try {
+      render(<AddPageNumbersPage />)
+      dropPdf('report.pdf')
+
+      const quickBar = await screen.findByTestId('add-page-numbers-mobile-quick-bar')
+      await screen.findByRole('button', { name: 'Numbering settings' })
+
+      // Add a second active zone in the mobile settings sheet, then dismiss it.
+      fireEvent.click(screen.getByRole('button', { name: 'Numbering settings' }))
+      let dialog = screen.getByRole('dialog', { name: 'Numbering settings' })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Header Left' }))
+      expect(within(dialog).getByRole('button', { name: 'Header Left' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(within(dialog).getByRole('button', { name: 'Footer Center' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      fireEvent.change(within(dialog).getByLabelText('Header Left template'), {
+        target: { value: 'CONFIDENTIAL' },
+      })
+      fireEvent.keyDown(dialog, { key: 'Escape' })
+
+      expect(within(quickBar).getByTestId('add-page-numbers-mobile-summary')).toHaveTextContent(
+        '2 active zones',
+      )
+      expect(within(quickBar).getByRole('button', { name: 'Footer Center' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+
+      // Tapping a non-active quick preset adds it to the multi-zone layout instead of replacing it.
+      fireEvent.click(within(quickBar).getByRole('button', { name: 'Header Right' }))
+      expect(within(quickBar).getByRole('button', { name: 'Header Right' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(within(quickBar).getByRole('button', { name: 'Footer Center' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(within(quickBar).getByTestId('add-page-numbers-mobile-summary')).toHaveTextContent(
+        '3 active zones',
+      )
+
+      // All three zones remain configured in the settings sheet.
+      fireEvent.click(screen.getByRole('button', { name: 'Numbering settings' }))
+      dialog = screen.getByRole('dialog', { name: 'Numbering settings' })
+      expect(within(dialog).getByRole('button', { name: 'Header Left' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(within(dialog).getByRole('button', { name: 'Footer Center' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(within(dialog).getByRole('button', { name: 'Header Right' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(within(dialog).getByLabelText('Header Right template')).toHaveValue(
+        'CONFIDENTIAL',
+      )
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        writable: true,
+        configurable: true,
+        value: originalMatchMedia,
+      })
+    }
+  })
+
+  it('uses canvas-first layout with mobileQuickBar presets and MobileSettingsSheet on mobile viewports', async () => {
+    const originalMatchMedia = window.matchMedia
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes('1023px'),
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    })
+
+    try {
+      render(<AddPageNumbersPage />)
+      dropPdf('report.pdf')
+
+      const quickBar = await screen.findByTestId('add-page-numbers-mobile-quick-bar')
+      expect(screen.getByText('02 — Placement preview')).toBeInTheDocument()
+      expect(screen.queryByLabelText('Footer Center template')).not.toBeInTheDocument()
+
+      const bottomBar = screen.getByTestId('mobile-bottom-bar')
+      const settingsBtn = within(bottomBar).getByRole('button', { name: 'Numbering settings' })
+      expect(settingsBtn).toBeInTheDocument()
+
+      expect(within(quickBar).getByRole('button', { name: 'Footer Center' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(within(quickBar).getByTestId('add-page-numbers-mobile-summary')).toHaveTextContent(
+        'Footer Center',
+      )
+
+      // Tap Header Right preset -> updates active slot summary and carries template
+      fireEvent.click(within(quickBar).getByRole('button', { name: 'Header Right' }))
+      expect(within(quickBar).getByRole('button', { name: 'Header Right' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(within(quickBar).getByTestId('add-page-numbers-mobile-summary')).toHaveTextContent(
+        'Header Right',
+      )
+
+      // Open MobileSettingsSheet and verify synced active slot + Escape dismissal
+      fireEvent.click(settingsBtn)
+      const dialog = screen.getByRole('dialog', { name: 'Numbering settings' })
+      expect(within(dialog).getByLabelText('Header Right template')).toHaveValue(
+        'Page {n} of {total}',
+      )
+
+      fireEvent.keyDown(dialog, { key: 'Escape' })
+      expect(
+        screen.queryByRole('dialog', { name: 'Numbering settings' }),
+      ).not.toBeInTheDocument()
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        writable: true,
+        configurable: true,
+        value: originalMatchMedia,
+      })
+    }
   })
 })

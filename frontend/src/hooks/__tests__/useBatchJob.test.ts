@@ -871,6 +871,74 @@ describe('useBatchJob', () => {
     expect(entries).toEqual(cases.map((entry) => entry.expected).sort())
   })
 
+  it('resolves .xlsx with parameters/case normalization and falls back to .bin for unknown MIME types without Content-Disposition', async () => {
+    const xlsxMime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    const cases = [
+      { input: 'budget.pdf', mime: xlsxMime, expected: 'converted_budget.xlsx' },
+      {
+        input: 'ledger.pdf',
+        mime: ` ${xlsxMime.toUpperCase()} ; charset=binary`,
+        expected: 'converted_ledger.xlsx',
+      },
+      {
+        input: 'unknown.pdf',
+        mime: 'application/x-unknown-binary',
+        expected: 'converted_unknown.bin',
+      },
+    ]
+    const mimeByName = new Map(cases.map((entry) => [entry.input, entry.mime]))
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const file = (init?.body as FormData).get('file') as File
+        const mime = mimeByName.get(file.name) ?? 'application/octet-stream'
+        return {
+          ok: true,
+          status: 200,
+          headers: {
+            get: (header: string) =>
+              header.toLowerCase() === 'content-type' ? mime : null,
+          },
+          json: async () => ({}),
+          blob: async () => new Blob(['xlsx-bytes'], { type: mime }),
+        }
+      }),
+    )
+
+    const { result } = renderHook(() =>
+      useBatchJob(
+        config({
+          endpoint: '/api/v1/pdf-to-xlsx',
+          operation: 'converted',
+        }),
+      ),
+    )
+
+    act(() => {
+      result.current.addFiles(
+        cases.map((entry) => new File(['%PDF-1.4'], entry.input, { type: 'application/pdf' })),
+      )
+    })
+    await act(async () => {
+      await result.current.start()
+    })
+
+    expect(result.current.items.map((item) => item.downloadName)).toEqual(
+      cases.map((entry) => entry.expected),
+    )
+
+    await act(async () => {
+      await result.current.downloadAllZip('converted_spreadsheets.zip')
+    })
+
+    const zipUrls = [...objectUrls.entries()].filter(([, blob]) => blob.type === 'application/zip')
+    expect(zipUrls).toHaveLength(1)
+    const archived = new Uint8Array(await zipUrls[0][1].arrayBuffer())
+    const entries = Object.keys(unzipSync(archived)).sort()
+    expect(entries).toEqual(cases.map((entry) => entry.expected).sort())
+  })
+
   it('stores errorCode on failed batch items and clears it on retry', async () => {
     let failLocked = true
     vi.stubGlobal(
@@ -1331,21 +1399,34 @@ describe('useBatchJob', () => {
     expect(result.current.items[1].status).toBe('queued')
   })
 
-  it('replaceFile is a no-op while a batch run is in progress', async () => {
-    let resolveFetch!: (value: unknown) => void
+  it('replaceFile replaces a queued row during an active run so workers process the new file, and remains a no-op for processing or missing rows', async () => {
+    let resolveFirst!: (value: unknown) => void
+    const seenUploads: Array<{ name: string; content: string }> = []
     vi.stubGlobal(
       'fetch',
-      vi.fn(
-        () =>
-          new Promise((resolve) => {
-            resolveFetch = resolve
-          }),
-      ),
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const body = init?.body as FormData
+        const file = body.get('file') as File
+        const content = await file.text()
+        seenUploads.push({ name: file.name, content })
+        if (file.name === 'a.pdf') {
+          return await new Promise((resolve) => {
+            resolveFirst = resolve
+          })
+        }
+        if (content === '%PDF-1.4 locked') {
+          return new Response(
+            JSON.stringify({ detail: 'This PDF is password-protected.', code: 'ENCRYPTED_PDF' }),
+            { status: 422, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        return fileResponse(`compressed_${file.name}`)
+      }),
     )
 
     const { result } = renderHook(() => useBatchJob(config({ concurrency: 1 })))
     const originalA = new File(['%PDF-1.4 a'], 'a.pdf', { type: 'application/pdf' })
-    const originalB = new File(['%PDF-1.4 b'], 'b.pdf', { type: 'application/pdf' })
+    const originalB = new File(['%PDF-1.4 locked'], 'b.pdf', { type: 'application/pdf' })
 
     act(() => {
       result.current.addFiles([originalA, originalB])
@@ -1355,20 +1436,178 @@ describe('useBatchJob', () => {
     act(() => {
       running = result.current.start()
     })
-    await waitFor(() => expect(result.current.isRunning).toBe(true))
+    await waitFor(() => expect(result.current.items[0].status).toBe('processing'))
+    expect(result.current.items[1].status).toBe('queued')
 
-    const replacement = new File(['%PDF-1.4 unlocked'], 'b.pdf', { type: 'application/pdf' })
+    const replacementA = new File(['%PDF-1.4 a-new'], 'a.pdf', { type: 'application/pdf' })
+    const replacementB = new File(['%PDF-1.4 unlocked'], 'b.pdf', { type: 'application/pdf' })
+
+    // Processing row and missing row must remain untouched.
+    let processingReplaced = true
+    let missingReplaced = true
     act(() => {
-      result.current.replaceFile(result.current.items[1].id, replacement)
+      processingReplaced = result.current.replaceFile(result.current.items[0].id, replacementA)
+      missingReplaced = result.current.replaceFile('missing-id', replacementA)
     })
-    expect(result.current.items[1].file).toBe(originalB)
+    expect(processingReplaced).toBe(false)
+    expect(missingReplaced).toBe(false)
+    expect(result.current.items[0].file).toBe(originalA)
+    expect(result.current.items[0].status).toBe('processing')
+
+    // Still-queued row updates immediately while the run is active.
+    let queuedReplaced = false
+    act(() => {
+      queuedReplaced = result.current.replaceFile(result.current.items[1].id, replacementB)
+    })
+    expect(queuedReplaced).toBe(true)
+    expect(result.current.items[1].file).toBe(replacementB)
+    expect(result.current.items[1].status).toBe('queued')
+
+    resolveFirst(fileResponse('compressed_a.pdf'))
+    await act(async () => {
+      await running
+    })
+
+    expect(result.current.summary).toMatchObject({ total: 2, done: 2, failed: 0 })
+    expect(seenUploads).toEqual([
+      { name: 'a.pdf', content: '%PDF-1.4 a' },
+      { name: 'b.pdf', content: '%PDF-1.4 unlocked' },
+    ])
+  })
+
+  it('retryItems retries multiple targeted error/queued rows concurrently up to concurrency without touching other rows', async () => {
+    let inFlight = 0
+    let maxInFlight = 0
+    let releaseRetry!: () => void
+    const retryGate = new Promise<void>((resolve) => {
+      releaseRetry = resolve
+    })
+    const retriedNames: string[] = []
+    let retryPhase = false
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const body = init?.body as FormData
+        const file = body.get('file') as File
+        if (!retryPhase) {
+          if (file.name === 'ok.pdf') return fileResponse('compressed_ok.pdf')
+          if (file.name.startsWith('locked')) {
+            return new Response(
+              JSON.stringify({ detail: 'Password required.', code: 'ENCRYPTED_PDF' }),
+              { status: 422, headers: { 'Content-Type': 'application/json' } },
+            )
+          }
+          return new Response(JSON.stringify({ detail: 'Corrupt PDF.' }), {
+            status: 400,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        }
+
+        retriedNames.push(file.name)
+        inFlight += 1
+        maxInFlight = Math.max(maxInFlight, inFlight)
+        await retryGate
+        inFlight -= 1
+        return fileResponse(`compressed_${file.name}`)
+      }),
+    )
+
+    const { result } = renderHook(() => useBatchJob(config({ concurrency: 2 })))
+    const okFile = new File(['%PDF-1.4 ok'], 'ok.pdf', { type: 'application/pdf' })
+    const locked1 = new File(['%PDF-1.4 locked1'], 'locked1.pdf', { type: 'application/pdf' })
+    const locked2 = new File(['%PDF-1.4 locked2'], 'locked2.pdf', { type: 'application/pdf' })
+    const badFile = new File(['%PDF-1.4 bad'], 'bad.pdf', { type: 'application/pdf' })
+
+    act(() => {
+      result.current.addFiles([okFile, locked1, locked2, badFile])
+    })
+
+    await act(async () => {
+      await result.current.start()
+    })
+
+    expect(result.current.summary).toMatchObject({ total: 4, done: 1, failed: 3 })
+    const [okItem, item1, item2, badItem] = result.current.items
+
+    // Replace locked1 (now queued) and leave locked2 as error to verify both statuses work together.
+    act(() => {
+      result.current.replaceFile(
+        item1.id,
+        new File(['%PDF-1.4 unlocked1'], 'locked1.pdf', { type: 'application/pdf' }),
+      )
+    })
+
+    retryPhase = true
+    let retryPromise!: Promise<void>
+    act(() => {
+      // Include duplicate IDs, a done item, and a missing ID to verify filtering and deduplication.
+      retryPromise = result.current.retryItems([
+        item1.id,
+        item2.id,
+        item1.id,
+        okItem.id,
+        'missing-id',
+      ])
+    })
+
+    await waitFor(() => expect(maxInFlight).toBe(2))
+    // Concurrent retryItems while running must be a no-op.
+    await act(async () => {
+      await result.current.retryItems([badItem.id])
+    })
+
+    releaseRetry()
+    await act(async () => {
+      await retryPromise
+    })
+
+    expect(retriedNames.sort()).toEqual(['locked1.pdf', 'locked2.pdf'])
+    expect(result.current.items[0].status).toBe('done')
+    expect(result.current.items[1].status).toBe('done')
+    expect(result.current.items[2].status).toBe('done')
+    expect(result.current.items[3].status).toBe('error')
+  })
+
+  it('cancel() during retryItems cancels in-flight and remaining targeted rows', async () => {
+    let resolveFirst!: (value: unknown) => void
+    let fetchCount = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => {
+        fetchCount += 1
+        return new Promise((resolve) => {
+          resolveFirst = resolve
+        })
+      }),
+    )
+
+    const { result } = renderHook(() => useBatchJob(config({ concurrency: 1 })))
+    act(() => {
+      result.current.addFiles([
+        new File(['%PDF-1.4 1'], 'one.pdf', { type: 'application/pdf' }),
+        new File(['%PDF-1.4 2'], 'two.pdf', { type: 'application/pdf' }),
+      ])
+    })
+    const [first, second] = result.current.items
+
+    let retryPromise!: Promise<void>
+    act(() => {
+      retryPromise = result.current.retryItems([first.id, second.id])
+    })
+    await waitFor(() => expect(result.current.items[0].status).toBe('processing'))
 
     act(() => {
       result.current.cancel()
     })
-    resolveFetch(fileResponse('compressed_a.pdf'))
+    resolveFirst(fileResponse('compressed_one.pdf'))
     await act(async () => {
-      await running
+      await retryPromise
     })
+
+    expect(fetchCount).toBe(1)
+    expect(result.current.isRunning).toBe(false)
+    expect(result.current.items[0].status).toBe('cancelled')
+    expect(result.current.items[1].status).toBe('cancelled')
   })
 })

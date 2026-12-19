@@ -13,6 +13,7 @@ import {
   getAnnotationBounds,
   getAnnotationLabel,
   getChangedFormUpdates,
+  getExportableAnnotations,
   moveAnnotationBy,
   serializeAnnotations,
   type AcroFormField,
@@ -653,5 +654,54 @@ describe('buildEditPageOverlays', () => {
     expect(updated.get(0)).not.toBe(first.get(0))
     expect(updated.get(0)?.selectedId).toBe('r0')
     expect(updated.get(1)).toBe(first.get(1))
+  })
+
+  it('filters out empty or whitespace-only textboxes in getExportableAnnotations', () => {
+    const items: AnnotationItem[] = [
+      {
+        id: 'tb-empty',
+        type: 'textbox',
+        page: 0,
+        color: '#27272a',
+        opacity: 1,
+        strokeWidth: 2,
+        x0: 0.1,
+        y0: 0.1,
+        x1: 0.4,
+        y1: 0.2,
+        text: '   ',
+        fontSize: 14,
+      },
+      {
+        id: 'tb-filled',
+        type: 'textbox',
+        page: 0,
+        color: '#27272a',
+        opacity: 1,
+        strokeWidth: 2,
+        x0: 0.1,
+        y0: 0.3,
+        x1: 0.4,
+        y1: 0.4,
+        text: 'Approved',
+        fontSize: 14,
+      },
+      {
+        id: 'r1',
+        type: 'rect',
+        page: 0,
+        color: '#d46537',
+        opacity: 1,
+        strokeWidth: 2,
+        x0: 0.2,
+        y0: 0.2,
+        x1: 0.5,
+        y1: 0.3,
+      },
+    ]
+
+    const exportable = getExportableAnnotations(items)
+    expect(exportable.map((item) => item.id)).toEqual(['tb-filled', 'r1'])
+    expect(serializeAnnotations(items)).toHaveLength(exportable.length)
   })
 })

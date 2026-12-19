@@ -13,8 +13,6 @@ from app.limits import (
     MAX_EXCEL_CELL_CHARS,
     MAX_EXCEL_COLS,
     MAX_EXCEL_ROWS,
-    validate_pdf_page_pixels,
-    validate_source_pages,
 )
 from app.tasks.common import (
     FileArtifact,
@@ -29,7 +27,7 @@ from app.tasks.pdf.inline_ocr import (
     run_inline_ocr,
     validate_doc_ocr_options,
 )
-from app.tasks.pdf.pages_spec import parse_page_selection
+from app.tasks.pdf.page_subset import select_pdf_pages
 from app.tasks.pdf.text import (
     _pdf_text_layout,
     _pdf_text_layout_with_scanned_pages,
@@ -177,136 +175,125 @@ def pdf_to_xlsx_task(
     tmp_dir = ensure_tmp_dir()
     output_path = os.path.join(tmp_dir, f"converted_{uuid.uuid4()}.xlsx")
     keep_output = False
-    subset_path: str | None = None
 
     try:
         reader = require_pypdf_unlocked(
             resolved_path,
             "This PDF is password-protected. Unlock it first, then convert it to Excel.",
         )
-        page_count = len(reader.pages)
-        if page_count == 0:
-            raise InvalidRequest("This PDF has no pages to convert.")
-        selected_indices = sorted(set(parse_page_selection(pages, page_count)))
-        validate_source_pages(len(selected_indices))
-        for idx in selected_indices:
-            validate_pdf_page_pixels(reader.pages[idx], _XLSX_PAGE_BUDGET_DPI, page_number=idx + 1)
-
         # OCR only the selected pages: extract them into a subset PDF when needed so
         # cleanup/OCR work and its page budget follow the user's selection.
-        if selected_indices == list(range(page_count)):
-            selected_path = resolved_path
-        else:
-            subset_path = os.path.join(tmp_dir, f"subset_{uuid.uuid4()}.pdf")
-            from pypdf import PdfWriter
-
-            subset_writer = PdfWriter()
-            for idx in selected_indices:
-                subset_writer.add_page(reader.pages[idx])
-            with open(subset_path, "wb") as subset_file:
-                subset_writer.write(subset_file)
-            selected_path = subset_path
-
-        scanned_local_indices: list[int] = []
-        if resolved_ocr_mode == "always":
-            layout = None
-            validate_pdf_embedded_images(selected_path)
-        elif resolved_ocr_mode == "auto":
-            layout, scanned_local_indices = _pdf_text_layout_with_scanned_pages(
-                selected_path,
-                validate_images=True,
+        with select_pdf_pages(
+            reader,
+            resolved_path,
+            tmp_dir,
+            pages=pages,
+            page_budget_dpi=_XLSX_PAGE_BUDGET_DPI,
+        ) as subset:
+            scanned_local_indices: list[int] = []
+            if resolved_ocr_mode == "always":
+                layout = None
+                validate_pdf_embedded_images(subset.source_path)
+            elif resolved_ocr_mode == "auto":
+                layout, scanned_local_indices = _pdf_text_layout_with_scanned_pages(
+                    subset.source_path,
+                    validate_images=True,
+                )
+            else:
+                layout = _pdf_text_layout(subset.source_path, validate_images=True)
+            should_run_ocr = resolved_ocr_mode == "always" or (
+                resolved_ocr_mode == "auto" and layout in ("scan", "mixed")
             )
-        else:
-            layout = _pdf_text_layout(selected_path, validate_images=True)
-        should_run_ocr = resolved_ocr_mode == "always" or (
-            resolved_ocr_mode == "auto" and layout in ("scan", "mixed")
-        )
-        pages_needing_ocr: set[int] = set()
-        if should_run_ocr and resolved_ocr_mode == "auto":
-            pages_needing_ocr = {
-                selected_indices[i] for i in scanned_local_indices if 0 <= i < len(selected_indices)
-            }
+            pages_needing_ocr: set[int] = set()
+            if should_run_ocr and resolved_ocr_mode == "auto":
+                pages_needing_ocr = {
+                    subset.selected_indices[i]
+                    for i in scanned_local_indices
+                    if 0 <= i < len(subset.selected_indices)
+                }
 
-        import openpyxl
-        import pdfplumber
+            import openpyxl
+            import pdfplumber
 
-        wb = openpyxl.Workbook()
-        default_ws = wb.active
+            wb = openpyxl.Workbook()
+            default_ws = wb.active
 
-        tables_found = 0
-        fallback_pages: list[tuple[int, list[str]]] = []
-        created_table_sheets = False
+            tables_found = 0
+            fallback_pages: list[tuple[int, list[str]]] = []
+            created_table_sheets = False
 
-        combined_ws = None
-        if resolved_mode == "single_sheet":
-            combined_ws = default_ws
-            combined_ws.title = "Combined"
+            combined_ws = None
+            if resolved_mode == "single_sheet":
+                combined_ws = default_ws
+                combined_ws.title = "Combined"
 
-        notice_message: str | None = None
-        with (
-            run_inline_ocr(
-                selected_path,
-                tmp_dir,
-                should_run=should_run_ocr,
-                ocr_mode=resolved_ocr_mode,
-                preprocess=preprocess,
-                language=language,
-            ) as ocr,
-            pdfplumber.open(ocr.source_path) as pdf,
-        ):
-            if len(pdf.pages) != len(selected_indices):
-                raise ValueError("Unexpected page count after OCR/selection.")
-            for local_idx, page in enumerate(pdf.pages):
-                page_idx = selected_indices[local_idx]
-                page_num = page_idx + 1
-                try:
-                    raw_tables = page.extract_tables() or []
-                    normalized_tables = [
-                        rows for raw in raw_tables if (rows := _normalize_table(raw))
-                    ]
-                    # Text-line table fallback applies only to pages that genuinely needed OCR
-                    # (all pages in Always mode, or pages without selectable text in Auto mode);
-                    # digital pages keep their previous extraction semantics on mixed PDFs.
-                    allow_text_table_fallback = ocr.ocr_applied and (
-                        resolved_ocr_mode == "always" or page_idx in pages_needing_ocr
-                    )
-                    if allow_text_table_fallback and not normalized_tables:
-                        raw_tables = page.extract_tables(table_settings=_TEXT_TABLE_SETTINGS) or []
+            notice_message: str | None = None
+            with (
+                run_inline_ocr(
+                    subset.source_path,
+                    tmp_dir,
+                    should_run=should_run_ocr,
+                    ocr_mode=resolved_ocr_mode,
+                    preprocess=preprocess,
+                    language=language,
+                ) as ocr,
+                pdfplumber.open(ocr.source_path) as pdf,
+            ):
+                if len(pdf.pages) != len(subset.selected_indices):
+                    raise ValueError("Unexpected page count after OCR/selection.")
+                for local_idx, page in enumerate(pdf.pages):
+                    page_idx = subset.selected_indices[local_idx]
+                    page_num = page_idx + 1
+                    try:
+                        raw_tables = page.extract_tables() or []
                         normalized_tables = [
                             rows for raw in raw_tables if (rows := _normalize_table(raw))
                         ]
-                    if normalized_tables:
-                        tables_found += len(normalized_tables)
-                        if resolved_mode == "single_sheet":
-                            assert combined_ws is not None
-                            for rows in normalized_tables:
-                                if (
-                                    combined_ws.max_row > 1
-                                    or combined_ws.cell(1, 1).value is not None
-                                ):
-                                    combined_ws.append([])
-                                _write_table_rows(combined_ws, rows, bold_header=True)
+                        # Text-line table fallback applies only to pages that genuinely needed OCR
+                        # (all pages in Always mode, or pages without selectable text in Auto mode);
+                        # digital pages keep their previous extraction semantics on mixed PDFs.
+                        allow_text_table_fallback = ocr.ocr_applied and (
+                            resolved_ocr_mode == "always" or page_idx in pages_needing_ocr
+                        )
+                        if allow_text_table_fallback and not normalized_tables:
+                            raw_tables = (
+                                page.extract_tables(table_settings=_TEXT_TABLE_SETTINGS) or []
+                            )
+                            normalized_tables = [
+                                rows for raw in raw_tables if (rows := _normalize_table(raw))
+                            ]
+                        if normalized_tables:
+                            tables_found += len(normalized_tables)
+                            if resolved_mode == "single_sheet":
+                                assert combined_ws is not None
+                                for rows in normalized_tables:
+                                    if (
+                                        combined_ws.max_row > 1
+                                        or combined_ws.cell(1, 1).value is not None
+                                    ):
+                                        combined_ws.append([])
+                                    _write_table_rows(combined_ws, rows, bold_header=True)
+                            else:
+                                ws = wb.create_sheet(title=f"Page {page_num}")
+                                created_table_sheets = True
+                                for idx, rows in enumerate(normalized_tables):
+                                    if idx > 0:
+                                        ws.append([])
+                                    _write_table_rows(ws, rows, bold_header=True)
                         else:
-                            ws = wb.create_sheet(title=f"Page {page_num}")
-                            created_table_sheets = True
-                            for idx, rows in enumerate(normalized_tables):
-                                if idx > 0:
-                                    ws.append([])
-                                _write_table_rows(ws, rows, bold_header=True)
-                    else:
-                        # Collect text even when other pages have tables: mixed
-                        # documents keep their text-only pages as text content
-                        # instead of silently dropping them.
-                        raw_text = page.extract_text() or ""
-                        lines = [
-                            cleaned
-                            for line in raw_text.splitlines()
-                            if (cleaned := _clean_cell(line))
-                        ]
-                        if lines:
-                            fallback_pages.append((page_num, lines))
-                finally:
-                    page.flush_cache()
+                            # Collect text even when other pages have tables: mixed
+                            # documents keep their text-only pages as text content
+                            # instead of silently dropping them.
+                            raw_text = page.extract_text() or ""
+                            lines = [
+                                cleaned
+                                for line in raw_text.splitlines()
+                                if (cleaned := _clean_cell(line))
+                            ]
+                            if lines:
+                                fallback_pages.append((page_num, lines))
+                    finally:
+                        page.flush_cache()
 
         notice_code: str | None = None
         if tables_found > 0:
@@ -400,6 +387,6 @@ def pdf_to_xlsx_task(
             fallback_message="This PDF could not be converted to Excel. It may be corrupt or unsupported.",
         ) from e
     finally:
-        cleanup_paths(resolved_path, subset_path)
+        cleanup_paths(resolved_path)
         if not keep_output:
             cleanup_paths(output_path)

@@ -419,6 +419,60 @@ describe('PdfPageCanvas lazy TextLayer, HiDPI pixel caps, and memoization', () =
     )
   })
 
+  it('calls onCanvasBackgroundClick only for blank scrollport clicks, not page or control clicks', async () => {
+    const mockDoc = {
+      numPages: 2,
+      getPage: vi.fn().mockResolvedValue({
+        getViewport: () => ({ width: 500, height: 800, scale: 1 }),
+        render: () => ({ promise: Promise.resolve(), cancel: vi.fn() }),
+        getTextContent: () => Promise.resolve({ items: [] }),
+      }),
+    } as unknown as PDFDocumentProxy
+
+    vi.spyOn(pdfjsModule, 'loadPdfjs').mockResolvedValue({
+      getDocument: () => ({
+        promise: Promise.resolve(mockDoc),
+        destroy: vi.fn().mockResolvedValue(undefined),
+      }),
+    } as unknown as Awaited<ReturnType<typeof pdfjsModule.loadPdfjs>>)
+
+    const onCanvasBackgroundClick = vi.fn()
+    const onZoomChange = vi.fn()
+    const file = new File(['%PDF-1.4'], 'scrollport.pdf', { type: 'application/pdf' })
+    file.arrayBuffer = vi.fn().mockResolvedValue(new ArrayBuffer(8))
+
+    const { container } = render(
+      <PdfCanvasViewer
+        file={file}
+        mode="idle"
+        zoom={1}
+        onZoomChange={onZoomChange}
+        onCanvasBackgroundClick={onCanvasBackgroundClick}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-page-index="0"]')).not.toBeNull()
+    })
+    const scrollport = container.firstElementChild as HTMLElement
+    const page1 = container.querySelector('[data-page-index="0"]') as HTMLElement
+
+    // Blank area of the scrollport itself deselects once.
+    fireEvent.click(scrollport)
+    expect(onCanvasBackgroundClick).toHaveBeenCalledTimes(1)
+    expect(onCanvasBackgroundClick).toHaveBeenLastCalledWith()
+
+    // Clicking a page calls the page handler with its index and does not double-fire via bubbling.
+    fireEvent.click(page1)
+    expect(onCanvasBackgroundClick).toHaveBeenCalledTimes(2)
+    expect(onCanvasBackgroundClick).toHaveBeenLastCalledWith(0)
+
+    // Clicking a zoom control inside the scrollport is not a background click.
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
+    expect(onCanvasBackgroundClick).toHaveBeenCalledTimes(2)
+    expect(onZoomChange).toHaveBeenCalledTimes(1)
+  })
+
   it('exposes registerScrollToPage to scroll the matching page into view and cleans up on unmount', async () => {
     const mockDoc = {
       numPages: 3,
@@ -1682,6 +1736,61 @@ describe('PdfPageCanvas ref-driven draft gesture overlay', () => {
     fireEvent.pointerUp(drawLayer, { clientX: 250, clientY: 400, pointerId: 3 })
     expect(draftBox.style.display).toBe('none')
     expect(onDrawBox).toHaveBeenCalledWith(0, { x0: 0.1, y0: 0.1, x1: 0.5, y1: 0.5 })
+  })
+
+  it('invokes optional onCanvasBackgroundClick on empty page clicks in idle/select-text modes but not on draw clicks', async () => {
+    const onCanvasBackgroundClick = vi.fn()
+    const doc = {
+      getPage: vi.fn().mockResolvedValue({
+        getViewport: ({ scale }: { scale: number }) => ({
+          width: 600 * scale,
+          height: 800 * scale,
+          scale,
+        }),
+        render: () => ({ promise: Promise.resolve(), cancel: vi.fn() }),
+        getTextContent: () => Promise.resolve({ items: [] }),
+      }),
+    } as unknown as PDFDocumentProxy
+
+    const { container, rerender } = render(
+      <PdfPageCanvas
+        doc={doc}
+        pageIndex={0}
+        scale={1}
+        mode="idle"
+        onCanvasBackgroundClick={onCanvasBackgroundClick}
+      />,
+    )
+    const pageRoot = container.querySelector('[data-page-index="0"]') as HTMLElement
+    fireEvent.click(pageRoot)
+    expect(onCanvasBackgroundClick).toHaveBeenCalledTimes(1)
+    expect(onCanvasBackgroundClick).toHaveBeenCalledWith(0)
+
+    // In draw mode, clicking the page draws a shape and must not fire background deselect.
+    rerender(
+      <PdfPageCanvas
+        doc={doc}
+        pageIndex={0}
+        scale={1}
+        mode="draw"
+        onCanvasBackgroundClick={onCanvasBackgroundClick}
+      />,
+    )
+    fireEvent.click(pageRoot)
+    expect(onCanvasBackgroundClick).toHaveBeenCalledTimes(1)
+
+    // In select-text mode with no selection, clicking empty page space fires background deselect.
+    rerender(
+      <PdfPageCanvas
+        doc={doc}
+        pageIndex={0}
+        scale={1}
+        mode="select-text"
+        onCanvasBackgroundClick={onCanvasBackgroundClick}
+      />,
+    )
+    fireEvent.click(pageRoot)
+    expect(onCanvasBackgroundClick).toHaveBeenCalledTimes(2)
   })
 })
 

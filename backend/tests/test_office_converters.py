@@ -1195,7 +1195,9 @@ def test_pdf_to_xlsx_rejects_over_budget_source_but_allows_selected_subset(clien
         data={"pages": "all", "sheet_mode": "per_page"},
     )
     assert resp_all.status_code == 400
-    assert "300" in resp_all.json()["detail"]
+    body_all = resp_all.json()
+    assert body_all.get("code") == "SOURCE_BUDGET_EXCEEDED"
+    assert "300" in body_all["detail"]
 
     resp_subset = client.post(
         "/api/v1/pdf-to-xlsx",

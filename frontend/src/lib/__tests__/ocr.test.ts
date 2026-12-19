@@ -154,6 +154,38 @@ describe('useOcrLanguages caching and enabled gating', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
+  it('syncs a response that resolved while disabled when enabled turns back on', async () => {
+    let resolveFetch!: (value: unknown) => void
+    const fetchMock = vi.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveFetch = resolve
+        }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { result, rerender } = renderHook(
+      ({ enabled }: { enabled: boolean }) => useOcrLanguages({ enabled }),
+      { initialProps: { enabled: true } },
+    )
+    expect(result.current.resolved).toBe(false)
+
+    rerender({ enabled: false })
+    resolveFetch({
+      ok: true,
+      json: async () => ({ languages: SERVER_LANGUAGES, max_languages: 3 }),
+    })
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    await Promise.resolve()
+    expect(result.current.resolved).toBe(false)
+
+    rerender({ enabled: true })
+    await waitFor(() => expect(result.current.resolved).toBe(true))
+    expect(result.current.loadedFromServer).toBe(true)
+    expect(result.current.languages).toEqual(SERVER_LANGUAGES)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
   it('does not cache failed responses and retries on the next activation', async () => {
     const fetchMock = vi
       .fn()

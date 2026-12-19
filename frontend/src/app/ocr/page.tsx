@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { ChevronDown, ChevronUp, Eye } from 'lucide-react'
 import OcrLanguagePicker from '@/components/ocr/OcrLanguagePicker'
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
@@ -113,15 +113,21 @@ export default function OcrPage() {
   const activeOcrMode =
     OCR_MODE_OPTIONS.find((option) => option.value === ocrMode) ?? OCR_MODE_OPTIONS[0]
 
-  const { returnTool, isReturning, returnError, clearReturnError, handleReturnToTool } =
-    useReturnToolHandoff({
-      excludeRoute: '/ocr',
-      resultBlob: job.resultBlob,
-      fileName: job.fileName,
-      fallbackFileName: downloadFileName,
-      resultLabel: 'searchable PDF',
-      enabled: !isTextOutput,
-    })
+  const {
+    returnTool,
+    isReturning,
+    returnError,
+    clearReturnError,
+    clearReturnTool,
+    handleReturnToTool,
+  } = useReturnToolHandoff({
+    excludeRoute: '/ocr',
+    resultBlob: job.resultBlob,
+    fileName: job.fileName,
+    fallbackFileName: downloadFileName,
+    resultLabel: 'searchable PDF',
+    enabled: !isTextOutput,
+  })
 
   const handleSubmit = async () => {
     if (!file || selectedLanguages.length === 0) return
@@ -160,8 +166,21 @@ export default function OcrPage() {
     job.reset()
   }
 
+  const handleFileAccepted = (nextFile: File) => {
+    if (file) {
+      clearReturnTool()
+    }
+    setFile(nextFile)
+  }
+
+  const handleFileUnlocked = (nextFile: File) => {
+    // Inline unlock is the same logical document, so keep the return handoff context.
+    setFile(nextFile)
+  }
+
   const handleReset = () => {
     setFile(null)
+    setBatchActive(false)
     setSelectedLanguages(['eng'])
     setOcrMode('skip')
     setOutputFormat('pdf')
@@ -174,9 +193,35 @@ export default function OcrPage() {
     setRemoveShadows(true)
     setOnlyScannedPages(true)
     setDpi(300)
-    clearReturnError()
+    clearReturnTool()
     job.reset()
   }
+
+  const handleBatchModeChange = useCallback(
+    (active: boolean) => {
+      setBatchActive(active)
+      if (active) clearReturnTool()
+    },
+    [clearReturnTool],
+  )
+
+  const handleBatchEscalate = () => {
+    setFile(null)
+    job.reset()
+  }
+  const hasUnsavedChanges =
+    (Boolean(file) || batchActive) &&
+    (selectedLanguages.length !== 1 ||
+      selectedLanguages[0] !== 'eng' ||
+      ocrMode !== 'skip' ||
+      outputFormat !== 'pdf' ||
+      preprocess !== true ||
+      cleanupMode !== 'ocr_clean' ||
+      autoRotate !== false ||
+      deskew !== true ||
+      removeShadows !== true ||
+      onlyScannedPages !== true ||
+      dpi !== 300)
 
   return (
     <ToolShell
@@ -184,8 +229,10 @@ export default function OcrPage() {
         title='OCR PDF'
         subtitle='Convert scanned PDFs into searchable documents or plain text across 25+ languages.'
         file={file}
-        onFileAccepted={setFile}
-        onBatchModeChange={setBatchActive}
+        onFileAccepted={handleFileAccepted}
+        onFileUnlocked={handleFileUnlocked}
+        onBatchModeChange={handleBatchModeChange}
+        hasUnsavedChanges={hasUnsavedChanges}
         supportsBatch
         batch={{
           endpoint: '/api/v1/ocr',
@@ -207,6 +254,7 @@ export default function OcrPage() {
           operation: 'ocr',
         }}
         onReset={handleReset}
+        onBatchEscalate={handleBatchEscalate}
         onRetry={handleRetry}
         fileMeta={`${preprocess ? 'Clean + ' : ''}${commaLanguageLabels || 'No language'}`}
         job={job}

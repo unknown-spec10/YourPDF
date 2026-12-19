@@ -15,6 +15,7 @@ import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import AlertBanner from '@/components/tool/AlertBanner'
 import { PREVIEW_TILE_LIMIT, ScrollableRegion } from '@/components/tool/PreviewPane'
 import { PreviewTriggerButton } from '@/components/tool/PreviewTriggerButton'
+import MobileQuickBar, { MobileQuickPill } from '@/components/tool/MobileQuickBar'
 import ToolShell from '@/components/tool/ToolShell'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import { useFileJob } from '@/hooks/useFileJob'
@@ -461,6 +462,33 @@ export default function RotatePage() {
         downloadLabel="Download Rotated PDF"
         enablePdfPreview
         previewFileName={outputFileName('rotated', file?.name)}
+        mobileLayout="canvas-first"
+        mobileSettingsLabel="Rotation settings"
+        mobileQuickBar={
+          <MobileQuickBar
+            testId="rotate-mobile-quick-bar"
+            groupLabel="Quick bulk rotation"
+            summary={pageCount > 0 ? `${formatPages(rotatedCount)} rotated` : '—'}
+            summaryTestId="rotate-mobile-count"
+          >
+            <MobileQuickPill disabled={presetDisabled} onClick={() => applyPreset(-90)}>
+              -90°
+            </MobileQuickPill>
+            <MobileQuickPill disabled={presetDisabled} onClick={() => applyPreset(90)}>
+              +90°
+            </MobileQuickPill>
+            <MobileQuickPill disabled={presetDisabled} onClick={() => applyPreset(180)}>
+              180°
+            </MobileQuickPill>
+            <MobileQuickPill
+              variant="outline"
+              disabled={!canReset}
+              onClick={handleResetRotations}
+            >
+              Reset all
+            </MobileQuickPill>
+          </MobileQuickBar>
+        }
         errorTitle="Rotation Failed"
         settings={
           <div className="flex flex-col gap-2.5 min-w-0">

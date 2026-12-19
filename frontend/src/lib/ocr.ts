@@ -300,7 +300,11 @@ export function useOcrLanguages(options?: UseOcrLanguagesOptions): OcrLanguagesP
   )
 
   useEffect(() => {
-    if (!enabled || cachedOcrLanguages) return
+    if (!enabled) return
+    if (cachedOcrLanguages) {
+      setState(cachedOcrLanguages)
+      return
+    }
     let active = true
     void fetchOcrLanguages().then((result) => {
       if (active) setState(result)

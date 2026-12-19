@@ -30,18 +30,46 @@ vi.mock('@/lib/api', async (importOriginal) => {
   return { ...actual, submitJob: mocks.submitJob }
 })
 
+import { resetOcrLanguagesCache } from '@/lib/ocr'
 import ExtractTextPage from '../extract-text/page'
 
-function jsonResponse(data: unknown) {
+function jsonResponse(data: unknown, extraHeaders: Record<string, string> = {}) {
+  const headerMap = new Map<string, string>([['content-type', 'application/json']])
+  for (const [k, v] of Object.entries(extraHeaders)) {
+    headerMap.set(k.toLowerCase(), v)
+  }
   return {
     ok: true,
     status: 200,
     headers: {
-      get: (name: string) => (name.toLowerCase() === 'content-type' ? 'application/json' : null),
+      get: (name: string) => headerMap.get(name.toLowerCase()) ?? null,
     },
     json: async () => data,
     blob: async () => new Blob(),
   }
+}
+
+function mockLanguagesFetch() {
+  const fetchMock = vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/api/v1/ocr/languages')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          languages: [
+            { code: 'eng', label: 'English' },
+            { code: 'deu', label: 'German' },
+            { code: 'fra', label: 'French' },
+          ],
+          max_languages: 3,
+        }),
+      }
+    }
+    throw new Error(`Unexpected fetch: ${url}`)
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  return fetchMock
 }
 
 function selectPdf(name = 'quarterly-report.pdf') {
@@ -53,15 +81,23 @@ function selectPdf(name = 'quarterly-report.pdf') {
   return file
 }
 
+async function waitForSubmitEnabled() {
+  const submitBtn = await screen.findByRole('button', { name: 'Extract Text' })
+  await waitFor(() => expect(submitBtn).not.toBeDisabled())
+  return submitBtn
+}
+
 describe('Extract Text page', () => {
   const originalCreateObjectURL = URL.createObjectURL
   const originalRevokeObjectURL = URL.revokeObjectURL
 
   beforeEach(() => {
     vi.clearAllMocks()
+    resetOcrLanguagesCache()
+    mockLanguagesFetch()
     mocks.getDocument.mockImplementation(() => ({
       promise: Promise.resolve({
-        numPages: 1,
+        numPages: 10,
         getPage: vi.fn().mockResolvedValue({
           getViewport: () => ({ width: 200, height: 280 }),
           render: () => ({ promise: Promise.resolve(), cancel: vi.fn() }),
@@ -72,6 +108,10 @@ describe('Extract Text page', () => {
     mocks.submitJob.mockResolvedValue(
       jsonResponse({
         text: 'Quarterly revenue grew 14% year over year — café.\nTotal revenue reached $48.6M.',
+        ocr_applied: false,
+        notice: null,
+        notice_code: null,
+        pages_extracted: 10,
       }),
     )
     URL.createObjectURL = vi.fn(() => 'blob:extracted-test')
@@ -85,10 +125,11 @@ describe('Extract Text page', () => {
   afterEach(() => {
     URL.createObjectURL = originalCreateObjectURL
     URL.revokeObjectURL = originalRevokeObjectURL
+    vi.unstubAllGlobals()
     vi.restoreAllMocks()
   })
 
-  it('omits the output mode toggle, submits export_txt=false, and supports Copy Text and Download .txt', async () => {
+  it('omits the output mode toggle, submits export_txt=false with default OCR options, and supports Copy Text and Download .txt', async () => {
     const clickedLinks: Array<{ download: string; href: string }> = []
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
       this: HTMLAnchorElement,
@@ -99,7 +140,7 @@ describe('Extract Text page', () => {
     render(<ExtractTextPage />)
     selectPdf('quarterly-report.pdf')
 
-    const submitBtn = await screen.findByRole('button', { name: 'Extract Text' })
+    const submitBtn = await waitForSubmitEnabled()
     expect(
       screen.queryByRole('radiogroup', { name: 'Extraction output mode' }),
     ).not.toBeInTheDocument()
@@ -113,6 +154,10 @@ describe('Extract Text page', () => {
     const [endpoint, form] = mocks.submitJob.mock.calls[0] as [string, FormData]
     expect(endpoint).toBe('/api/v1/extract-text')
     expect(form.get('export_txt')).toBe('false')
+    expect(form.get('pages')).toBe('all')
+    expect(form.get('ocr_mode')).toBe('auto')
+    expect(form.get('language')).toBe('eng')
+    expect(form.get('preprocess')).toBe('true')
 
     // Copy Text
     fireEvent.click(screen.getByRole('button', { name: 'Copy Text' }))
@@ -140,11 +185,60 @@ describe('Extract Text page', () => {
     })
   })
 
+  it('submits page range, multi-language selection, and renders inline OCR notice banner above extracted text card', async () => {
+    const noticeText = 'This PDF had no text layer, so we ran OCR automatically before extracting text.'
+    mocks.submitJob.mockResolvedValue(
+      jsonResponse(
+        {
+          text: '--- Page 3 ---\nVertragstext',
+          ocr_applied: true,
+          notice: noticeText,
+          notice_code: 'OCR_APPLIED',
+          pages_extracted: 4,
+        },
+        {
+          'x-ocr-applied': '1',
+          'x-job-notice': noticeText,
+          'x-job-code': 'OCR_APPLIED',
+        },
+      ),
+    )
+
+    render(<ExtractTextPage />)
+    selectPdf('quarterly-scan.pdf')
+    await waitForSubmitEnabled()
+    await screen.findByText('3 languages installed on server')
+
+    fireEvent.change(screen.getByLabelText(/Page range/i), { target: { value: '3-6' } })
+    expect(
+      screen.getByText(
+        'Pages 3-6 will be extracted. Text opens inline for search, copy, and direct .txt download.',
+      ),
+    ).toBeInTheDocument()
+
+    const search = screen.getByLabelText('Document language')
+    fireEvent.focus(search)
+    fireEvent.change(search, { target: { value: 'ger' } })
+    fireEvent.click(await screen.findByRole('option', { name: /German/ }))
+
+    fireEvent.click(await waitForSubmitEnabled())
+
+    await screen.findByRole('heading', { name: 'Extracted Content' })
+    const [, form] = mocks.submitJob.mock.calls[0] as [string, FormData]
+    expect(form.get('pages')).toBe('3-6')
+    expect(form.get('ocr_mode')).toBe('auto')
+    expect(form.get('language')).toBe('eng+deu')
+    expect(form.get('preprocess')).toBe('true')
+
+    // Notice banner appears once (above the extracted text card, not duplicated below by ToolShell).
+    expect(screen.getAllByText(noticeText)).toHaveLength(1)
+  })
+
   it('returns to the workspace with the selected file preserved and search cleared when Adjust settings is clicked', async () => {
     render(<ExtractTextPage />)
     selectPdf('notes.pdf')
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Extract Text' }))
+    fireEvent.click(await waitForSubmitEnabled())
     await screen.findByRole('heading', { name: 'Extracted Content' })
 
     const searchInput = screen.getByLabelText('Search within extracted text')
@@ -154,13 +248,63 @@ describe('Extract Text page', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Adjust settings' }))
 
     // Still in workspace with the same file selected (Extract Text button visible again)
-    const resubmitBtn = await screen.findByRole('button', { name: 'Extract Text' })
+    const resubmitBtn = await waitForSubmitEnabled()
     expect(screen.getByText('notes.pdf')).toBeInTheDocument()
 
     // Re-extracting starts with a cleared search query
     fireEvent.click(resubmitBtn)
     await screen.findByRole('heading', { name: 'Extracted Content' })
     expect(screen.getByLabelText('Search within extracted text')).toHaveValue('')
+  })
+
+  it('offers one-click Retry with Auto OCR and Run OCR first on empty result when ocrMode is off', async () => {
+    mocks.submitJob
+      .mockResolvedValueOnce(
+        jsonResponse({
+          text: 'No text could be extracted from this document.',
+          ocr_applied: false,
+          notice: null,
+          notice_code: null,
+          pages_extracted: 10,
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            text: '--- Page 1 ---\nRecovered scanned text',
+            ocr_applied: true,
+            notice: 'This PDF had no text layer, so we ran OCR automatically before extracting text.',
+            notice_code: 'OCR_APPLIED',
+            pages_extracted: 10,
+          },
+          {
+            'x-ocr-applied': '1',
+            'x-job-notice':
+              'This PDF had no text layer, so we ran OCR automatically before extracting text.',
+            'x-job-code': 'OCR_APPLIED',
+          },
+        ),
+      )
+
+    render(<ExtractTextPage />)
+    selectPdf('scanned-invoice.pdf')
+    await waitForSubmitEnabled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'No OCR' }))
+    fireEvent.click(await waitForSubmitEnabled())
+
+    await screen.findByText('No text found')
+    expect(screen.getByRole('button', { name: 'Run OCR first' })).toBeInTheDocument()
+    const retryBtn = screen.getByRole('button', { name: 'Retry with Auto OCR' })
+    fireEvent.click(retryBtn)
+
+    await screen.findByRole('heading', { name: 'Extracted Content' })
+    expect(mocks.submitJob).toHaveBeenCalledTimes(2)
+    const [, firstForm] = mocks.submitJob.mock.calls[0] as [string, FormData]
+    const [, secondForm] = mocks.submitJob.mock.calls[1] as [string, FormData]
+    expect(firstForm.get('ocr_mode')).toBe('off')
+    expect(secondForm.get('ocr_mode')).toBe('auto')
+    expect(secondForm.get('preprocess')).toBe('true')
   })
 
   it('shows No text found with Run OCR first and omits Download .txt when backend returns the no-text sentinel', async () => {
@@ -173,10 +317,11 @@ describe('Extract Text page', () => {
     render(<ExtractTextPage />)
     const file = selectPdf('scanned-invoice.pdf')
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Extract Text' }))
+    fireEvent.click(await waitForSubmitEnabled())
 
     await screen.findByText('No text found')
     expect(screen.queryByRole('button', { name: 'Download .txt' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Retry with Auto OCR' })).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Run OCR first' }))
     await waitFor(() => {
@@ -203,7 +348,7 @@ describe('Extract Text page', () => {
     render(<ExtractTextPage />)
     selectPdf('scanned-invoice.pdf')
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Extract Text' }))
+    fireEvent.click(await waitForSubmitEnabled())
     await screen.findByText('No text found')
 
     fireEvent.click(screen.getByRole('button', { name: 'Run OCR first' }))
@@ -232,7 +377,7 @@ describe('Extract Text page', () => {
     render(<ExtractTextPage />)
     const file = selectPdf('huge-scan.pdf')
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Extract Text' }))
+    fireEvent.click(await waitForSubmitEnabled())
     await screen.findByText('No text found')
 
     Object.defineProperty(file, 'size', { value: 31 * 1024 * 1024 })

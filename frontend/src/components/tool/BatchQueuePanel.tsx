@@ -19,7 +19,7 @@ export interface BatchQueuePanelProps {
   onZipStemChange: (value: string) => void
   resolvedZipName: string
   onClear: () => void
-  onRemove: (id: string) => void
+  onRemove?: (id: string) => void
   route?: string
   /** Enable client-side encryption pre-scan and per-row inline unlock drawer. */
   inlineUnlockEnabled?: boolean
@@ -32,11 +32,9 @@ export interface BatchQueuePanelProps {
   /** Per-row chaining/recovery state. */
   busyChainKey?: string | null
   busyRecoveryItemId?: string | null
-  busyUnlockItemId?: string | null
   busyOcrItemId?: string | null
   onChainItem?: (item: BatchItem, href: string) => void
   onRecoverItem?: (item: BatchItem, code: RecoveryCode) => void
-  onUnlockItem?: (item: BatchItem) => void
   onOcrItem?: (item: BatchItem) => void
   /** Alert banners rendered between the toolbar and queue card. */
   validationError?: string | null
@@ -45,8 +43,6 @@ export interface BatchQueuePanelProps {
   onDismissChainError?: () => void
   recoveryError?: string | null
   onDismissRecoveryError?: () => void
-  unlockError?: string | null
-  onDismissUnlockError?: () => void
   ocrError?: string | null
   onDismissOcrError?: () => void
   /** Optional left sidebar column; when provided, renders the two-column grid layout. */
@@ -83,11 +79,9 @@ export default function BatchQueuePanel({
   onChainAll,
   busyChainKey = null,
   busyRecoveryItemId = null,
-  busyUnlockItemId = null,
   busyOcrItemId = null,
   onChainItem,
   onRecoverItem,
-  onUnlockItem,
   onOcrItem,
   validationError = null,
   fileNotice = null,
@@ -95,8 +89,6 @@ export default function BatchQueuePanel({
   onDismissChainError,
   recoveryError = null,
   onDismissRecoveryError,
-  unlockError = null,
-  onDismissUnlockError,
   ocrError = null,
   onDismissOcrError,
   sidebar,
@@ -111,8 +103,8 @@ export default function BatchQueuePanel({
 
   const [unlockingIds, setUnlockingIds] = useState<Set<string>>(() => new Set())
   const pendingUnlocksRef = useRef<
-    Array<{ itemId: string; file: File; shouldAutoRetry: boolean }>
-  >([])
+    Map<string, { file: File; shouldAutoRetry: boolean }>
+  >(new Map())
   const unlockInFlight = unlockingIds.size > 0
 
   const handleUnlockBusyChange = useCallback((itemId: string, busy: boolean) => {
@@ -125,40 +117,107 @@ export default function BatchQueuePanel({
     })
   }, [])
 
-  const applyUnlocked = useCallback(
-    (entry: { itemId: string; file: File; shouldAutoRetry: boolean }) => {
-      batchJob.replaceFile(entry.itemId, entry.file)
-      if (entry.shouldAutoRetry) {
-        void batchJob.retryItem(entry.itemId)
-      }
-    },
-    [batchJob],
-  )
-
   const handleInlineUnlock = useCallback(
     (item: BatchItem, unlockedFile: File) => {
+      const currentItem = batchJob.items.find((candidate) => candidate.id === item.id)
+      if (!currentItem) return
+
+      if (currentItem.status === 'queued') {
+        if (batchJob.replaceFile(currentItem.id, unlockedFile)) {
+          pendingUnlocksRef.current.delete(currentItem.id)
+          return
+        }
+        // The row moved on to processing before this replacement landed; defer below.
+      }
+
       const shouldAutoRetry =
-        item.status === 'error' && item.errorCode === 'ENCRYPTED_PDF' && canStart
-      if (batchJob.isRunning || item.status === 'processing') {
-        pendingUnlocksRef.current.push({
-          itemId: item.id,
+        currentItem.status === 'error' &&
+        currentItem.errorCode === 'ENCRYPTED_PDF' &&
+        canStart
+
+      if (
+        currentItem.status === 'processing' ||
+        currentItem.status === 'queued' ||
+        batchJob.isRunning
+      ) {
+        const previous = pendingUnlocksRef.current.get(currentItem.id)
+        pendingUnlocksRef.current.set(currentItem.id, {
           file: unlockedFile,
-          shouldAutoRetry,
+          shouldAutoRetry: Boolean(previous?.shouldAutoRetry) || shouldAutoRetry,
         })
         return
       }
-      applyUnlocked({ itemId: item.id, file: unlockedFile, shouldAutoRetry })
+
+      batchJob.replaceFile(currentItem.id, unlockedFile)
+      if (shouldAutoRetry) {
+        void batchJob.retryItem(currentItem.id)
+      }
     },
-    [batchJob, canStart, applyUnlocked],
+    [batchJob, canStart],
   )
 
   useEffect(() => {
-    if (batchJob.isRunning || pendingUnlocksRef.current.length === 0) return
-    const pending = pendingUnlocksRef.current.splice(0)
-    for (const entry of pending) {
-      applyUnlocked(entry)
+    if (pendingUnlocksRef.current.size === 0) return
+    const activeIds = new Set(batchJob.items.map((item) => item.id))
+    for (const itemId of pendingUnlocksRef.current.keys()) {
+      if (!activeIds.has(itemId)) {
+        pendingUnlocksRef.current.delete(itemId)
+      }
     }
-  }, [batchJob.isRunning, applyUnlocked])
+  }, [batchJob.items])
+
+  useEffect(() => {
+    if (batchJob.isRunning || pendingUnlocksRef.current.size === 0) return
+    const pending = Array.from(pendingUnlocksRef.current.entries())
+    pendingUnlocksRef.current.clear()
+    const itemsById = new Map(batchJob.items.map((item) => [item.id, item]))
+    const retryIds: string[] = []
+
+    for (const [itemId, entry] of pending) {
+      const current = itemsById.get(itemId)
+      if (!current) continue
+      if (!batchJob.replaceFile(itemId, entry.file)) {
+        const previous = pendingUnlocksRef.current.get(itemId)
+        pendingUnlocksRef.current.set(itemId, {
+          file: entry.file,
+          shouldAutoRetry: Boolean(previous?.shouldAutoRetry) || entry.shouldAutoRetry,
+        })
+        continue
+      }
+      const isEncryptedError =
+        current.status === 'error' && current.errorCode === 'ENCRYPTED_PDF'
+      if (
+        canStart &&
+        current.status !== 'cancelled' &&
+        (isEncryptedError || entry.shouldAutoRetry)
+      ) {
+        retryIds.push(itemId)
+      }
+    }
+
+    if (retryIds.length > 0) {
+      void batchJob.retryItems(retryIds)
+    }
+  }, [batchJob, canStart])
+
+  const handleRemove = useCallback(
+    (id: string) => {
+      const target = batchJob.items.find((item) => item.id === id)
+      if (!target || target.status === 'processing') return
+      if (batchJob.items.length === 1) {
+        // Last item: route through the guarded clear (onClear) instead of deleting the
+        // sole row, so a cancelled confirmation leaves the queue intact.
+        onClear()
+        return
+      }
+      if (onRemove) {
+        onRemove(id)
+        return
+      }
+      batchJob.removeFile(id)
+    },
+    [batchJob, onClear, onRemove],
+  )
 
   const queueCard = (
     <div
@@ -187,7 +246,7 @@ export default function BatchQueuePanel({
               item={item}
               route={route}
               busyChainTarget={busyTarget}
-              isRecovering={busyRecoveryItemId === item.id || busyUnlockItemId === item.id}
+              isRecovering={busyRecoveryItemId === item.id}
               isOcrBusy={busyOcrItemId === item.id}
               retryDisabled={batchJob.isRunning}
               recoveryDisabled={batchJob.isRunning}
@@ -198,10 +257,9 @@ export default function BatchQueuePanel({
               unlockActionVerb={unlockActionVerb}
               onDownload={(id) => batchJob.markDownloaded([id])}
               onRetry={(id) => void batchJob.retryItem(id)}
-              onRemove={onRemove}
+              onRemove={handleRemove}
               onChain={onChainItem}
               onRecover={onRecoverItem}
-              onUnlock={onUnlockItem}
               onInlineUnlock={canInlineUnlock ? handleInlineUnlock : undefined}
               onInlineUnlockBusyChange={handleUnlockBusyChange}
               onOcr={onOcrItem}
@@ -246,10 +304,8 @@ export default function BatchQueuePanel({
       {chainError ? (
         <AlertBanner onDismiss={onDismissChainError}>{chainError}</AlertBanner>
       ) : null}
-      {recoveryError ?? unlockError ? (
-        <AlertBanner onDismiss={onDismissRecoveryError ?? onDismissUnlockError}>
-          {recoveryError ?? unlockError}
-        </AlertBanner>
+      {recoveryError ? (
+        <AlertBanner onDismiss={onDismissRecoveryError}>{recoveryError}</AlertBanner>
       ) : null}
       {ocrError ? <AlertBanner onDismiss={onDismissOcrError}>{ocrError}</AlertBanner> : null}
 

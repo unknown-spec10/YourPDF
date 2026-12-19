@@ -1936,4 +1936,132 @@ describe('Custom Workflows page', () => {
     }
   })
 
+  it('matches DropZone limit captions to mergeFirst vs non-merge mode and uses plain-language single-run footer', async () => {
+    render(<WorkflowsPage />)
+
+    // Default (non-merge) mode shows per-file batch limit caption
+    expect(screen.getByText('1 to 20 files · Maximum 30 MB per file')).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'Runs all steps in order. Temporary files are deleted automatically after each step.',
+      ),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/synchronous request/i)).toBeNull()
+
+    // Merge-first preset switches DropZone caption to per-request limit
+    fireEvent.click(await screen.findByRole('button', { name: /Merge, Compress & Number/ }))
+    expect(screen.getByText('Maximum 30 MB per request')).toBeInTheDocument()
+    expect(screen.queryByText('1 to 20 files · Maximum 30 MB per file')).toBeNull()
+  })
+
+  it('shows the detailed rejection notice for a mixed drop in merge-first mode', async () => {
+    render(<WorkflowsPage />)
+    fireEvent.click(await screen.findByRole('button', { name: /Merge, Compress & Number/ }))
+
+    const validA = new File(['%PDF-1.4'], 'doc-a.pdf', { type: 'application/pdf' })
+    const validB = new File(['%PDF-1.4'], 'doc-b.pdf', { type: 'application/pdf' })
+    const invalid = new File(['not a pdf'], 'notes.txt', { type: 'text/plain' })
+    fireEvent.drop(screen.getByRole('button', { name: /drop/i }), {
+      dataTransfer: { files: [validA, validB, invalid], types: ['Files'] },
+    })
+
+    expect(await screen.findByText('doc-a.pdf')).toBeInTheDocument()
+    expect(await screen.findByText('doc-b.pdf')).toBeInTheDocument()
+    expect(
+      await screen.findByText(/1 file not added \(notes\.txt\).*only \.PDF files are supported\./),
+    ).toBeInTheDocument()
+  })
+
+  it('keeps mixed-drop rejection notice visible after entering batch mode and clears it on a subsequent clean upload', async () => {
+    render(<WorkflowsPage />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /OCR English & Compress/ }))
+
+    const validA = new File(['%PDF-1.4'], 'doc-a.pdf', { type: 'application/pdf' })
+    const validB = new File(['%PDF-1.4'], 'doc-b.pdf', { type: 'application/pdf' })
+    const invalid = new File(['not a pdf'], 'notes.txt', { type: 'text/plain' })
+
+    const dropzone = screen.getByRole('button', { name: /drop/i })
+    fireEvent.drop(dropzone, { dataTransfer: { files: [validA, validB, invalid], types: ['Files'] } })
+
+    expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
+    expect(
+      await screen.findByText(
+        '1 file not added (notes.txt) — only .PDF files are supported.',
+      ),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/Each file runs through the workflow separately, up to \d+ at a time\./),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/One request per file|Concurrency:/i)).toBeNull()
+
+    // Subsequent clean upload via Add more PDFs clears the stale rejection notice
+    const addMoreBtn = screen.getByRole('button', { name: /Add more PDFs/i })
+    const fileInput = addMoreBtn.nextElementSibling as HTMLInputElement
+    fireEvent.change(fileInput, {
+      target: { files: [new File(['%PDF-1.4'], 'doc-c.pdf', { type: 'application/pdf' })] },
+    })
+
+    await waitFor(() =>
+      expect(
+        screen.queryByText('1 file not added (notes.txt) — only .PDF files are supported.'),
+      ).toBeNull(),
+    )
+    expect(screen.getByTestId('batch-queue').children).toHaveLength(3)
+  })
+
+  it('opens the discard confirmation dialog when removing the last remaining completed item in batch mode', async () => {
+    const fetchMock = vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/ocr/languages')) {
+        return new Response(JSON.stringify({ languages: [], max_languages: 3 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      const blob = new Blob(['%PDF-1.4'], { type: 'application/pdf' })
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          'Content-Type': 'application/pdf',
+          'Content-Disposition': 'attachment; filename="workflow_doc.pdf"',
+        }),
+        blob: async () => blob,
+      }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    try {
+      render(<WorkflowsPage />)
+
+      fireEvent.click(await screen.findByRole('button', { name: /OCR English & Compress/ }))
+      dropPdfs(2)
+      expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+      await waitFor(() => expect(screen.getByText('2 / 2 completed')).toBeInTheDocument())
+
+      // Remove the first completed item -> 1 item remains
+      fireEvent.click(screen.getByRole('button', { name: 'Remove doc-1.pdf' }))
+      expect(screen.queryByText('doc-1.pdf')).toBeNull()
+      expect(screen.getByText('doc-2.pdf')).toBeInTheDocument()
+
+      // Removing the sole remaining completed item must trigger requestClearBatch confirmation
+      fireEvent.click(screen.getByRole('button', { name: 'Remove doc-2.pdf' }))
+      expect(screen.getByText('Discard undownloaded batch results?')).toBeInTheDocument()
+
+      // Cancelling preserves the remaining item
+      fireEvent.click(screen.getByRole('button', { name: 'Keep results' }))
+      expect(screen.getByText('doc-2.pdf')).toBeInTheDocument()
+
+      // Confirming clears the queue
+      fireEvent.click(screen.getByRole('button', { name: 'Remove doc-2.pdf' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Discard and clear' }))
+      expect(screen.queryByTestId('batch-queue')).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
 })

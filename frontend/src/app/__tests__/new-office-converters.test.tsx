@@ -404,6 +404,8 @@ describe('Excel to PDF, PDF to Excel, and PDF to PPTX pages', () => {
     expect(imagesBtn).toHaveAttribute('aria-pressed', 'true')
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and remove' }))
 
     const secondFile = new File(['%PDF-1.4'], 'deck-2.pdf', { type: 'application/pdf' })
     dropFiles([secondFile])
@@ -428,6 +430,8 @@ describe('Excel to PDF, PDF to Excel, and PDF to PPTX pages', () => {
     expect(singleSheetBtn).toHaveAttribute('aria-pressed', 'true')
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and remove' }))
 
     const secondFile = new File(['%PDF-1.4'], 'report-2.pdf', { type: 'application/pdf' })
     dropFiles([secondFile])
@@ -689,10 +693,11 @@ describe('Excel to PDF, PDF to Excel, and PDF to PPTX pages', () => {
     try {
       const { unmount } = render(<PdfToPptxPage />)
 
-      // No file selected yet -> zero OCR language requests.
+      // No file selected yet -> zero OCR language requests and no fake loading status.
       expect(
         fetchSpy.mock.calls.filter(([url]) => String(url).includes('/api/v1/ocr/languages')),
       ).toHaveLength(0)
+      expect(screen.queryByText('Loading server languages...')).not.toBeInTheDocument()
 
       // Selecting a single file in default Editable mode triggers the fetch.
       dropFiles([new File(['%PDF-1.4'], 'deck.pdf', { type: 'application/pdf' })])

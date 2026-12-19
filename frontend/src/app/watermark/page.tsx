@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { Type, ZoomIn } from 'lucide-react'
 import ZoomDialog from '@/components/tool/ZoomDialog'
+import MobileQuickBar, { MobileQuickPill } from '@/components/tool/MobileQuickBar'
 import ToolShell from '@/components/tool/ToolShell'
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import FormField from '@/components/tool/FormField'
@@ -267,6 +268,14 @@ export default function WatermarkPage() {
     watermark.resetWatermark()
     setLayer('over')
     setPages('all')
+    setFormError(null)
+    setIsZoomOpen(false)
+    reset()
+  }
+
+  const handleBatchEscalate = () => {
+    setFile(null)
+    setFormError(null)
     setIsZoomOpen(false)
     reset()
   }
@@ -312,7 +321,10 @@ export default function WatermarkPage() {
         title="Watermark PDF"
         subtitle="Stamp a custom text or image watermark onto PDF pages."
         file={file}
-        onFileAccepted={setFile}
+        onFileAccepted={(next) => {
+          setFile(next)
+          setFormError(null)
+        }}
         supportsBatch
         batch={{
           endpoint: '/api/v1/watermark',
@@ -326,6 +338,7 @@ export default function WatermarkPage() {
           operation: 'watermarked',
         }}
         onReset={handleReset}
+        onBatchEscalate={handleBatchEscalate}
         onRetry={reset}
         hasUnsavedChanges={hasUnsavedChanges}
         fileMeta={
@@ -357,6 +370,35 @@ export default function WatermarkPage() {
         enablePdfPreview
         previewFileName={outputFileName('watermarked', file?.name)}
         enableResultCompare
+        mobileLayout="canvas-first"
+        mobileSettingsLabel="Watermark settings"
+        mobileQuickBar={
+          <MobileQuickBar
+            testId="watermark-mobile-quick-bar"
+            groupLabel="Watermark quick controls"
+            summary={`${watermark.tile ? 'Mosaic' : POSITION_LABEL[watermark.position]} · ${Math.round(watermark.opacity * 100)}%`}
+            summaryTestId="watermark-mobile-summary"
+          >
+            <MobileQuickPill
+              pressed={watermark.mode === 'text'}
+              onClick={() => watermark.setMode('text')}
+            >
+              Text
+            </MobileQuickPill>
+            <MobileQuickPill
+              pressed={watermark.mode === 'image'}
+              onClick={() => watermark.setMode('image')}
+            >
+              Image
+            </MobileQuickPill>
+            <MobileQuickPill
+              pressed={watermark.tile}
+              onClick={() => watermark.setTile((prev) => !prev)}
+            >
+              Mosaic
+            </MobileQuickPill>
+          </MobileQuickBar>
+        }
         errorTitle="Watermarking Failed"
         settings={
           <WatermarkSettings

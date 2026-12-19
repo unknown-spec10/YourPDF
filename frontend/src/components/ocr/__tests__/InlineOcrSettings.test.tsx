@@ -109,6 +109,23 @@ describe('InlineOcrSettings', () => {
     expect(screen.queryByText('Loading server languages...')).not.toBeInTheDocument()
   })
 
+  it('suppresses the loading status while the OCR controls are disabled', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockReturnValue(new Promise(() => {})),
+    )
+    render(
+      <InlineOcrSettingsHarness
+        languageInputId="disabled-loading-search"
+        disabled
+        disabledReason="OCR settings apply only to Editable text boxes mode."
+      />,
+    )
+
+    expect(screen.queryByText('Loading server languages...')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Auto' })).toBeDisabled()
+  })
+
   it('supports toggling scan cleanup, selecting languages, Always OCR, and No OCR modes', async () => {
     render(<InlineOcrSettingsHarness languageInputId="pdf-to-xlsx-language-search" />)
 

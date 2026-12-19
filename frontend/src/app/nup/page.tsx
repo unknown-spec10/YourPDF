@@ -1,6 +1,5 @@
 'use client'
 
-import AppLink from '@/components/AppLink'
 import { useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle,
@@ -10,12 +9,16 @@ import {
   ChevronLeft,
   ChevronRight,
   LayoutGrid,
-  Workflow,
 } from 'lucide-react'
 import PdfThumbnailCanvas from '@/components/pdf/PdfThumbnailCanvas'
 import { usePdfDocument, usePdfPageCount } from '@/components/pdf/usePdfDocument'
 import FormField from '@/components/tool/FormField'
-import SegmentedControl from '@/components/tool/SegmentedControl'
+import {
+  CompactSegmentedControl,
+  CustomWorkflowsNotice,
+  LayoutPageRangeField,
+  PointNumberField,
+} from '@/components/tool/PageLayoutControls'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
@@ -24,7 +27,6 @@ import { outputFileName } from '@/lib/filenames'
 import { formatPages, pluralize } from '@/lib/format'
 import { BATCH_CONCURRENCY } from '@/lib/limits'
 import {
-  DEFAULT_NUP_SAMPLE_SIZE,
   NUP_BORDER_COLOR_OPTIONS,
   NUP_MAX_MARGIN_PT,
   NUP_MAX_SPACING_PT,
@@ -42,6 +44,7 @@ import {
   type NupPagesPerSheet,
   type NupPaperSize,
 } from '@/lib/nupLayout'
+import { DEFAULT_PAGE_SIZE_PT, parseNonNegativePt } from '@/lib/pageGeometry'
 import { parsePageSpec } from '@/lib/pageRanges'
 
 type NupSubmitArgs = {
@@ -90,18 +93,6 @@ const ORDER_ICONS: Record<NupOrder, typeof ArrowRight> = {
   ttb: ArrowDown,
 }
 
-function parseNonNegativePt(raw: string, max: number, label: string): { value: number; error: string | null } {
-  const trimmed = raw.trim()
-  if (!trimmed) {
-    return { value: 0, error: `${label} is required.` }
-  }
-  const num = Number(trimmed)
-  if (!Number.isFinite(num) || num < 0 || num > max) {
-    return { value: 0, error: `${label} must be between 0 and ${max} pt.` }
-  }
-  return { value: num, error: null }
-}
-
 export default function NupPage() {
   const [file, setFile] = useState<File | null>(null)
   const [pagesPerSheet, setPagesPerSheet] = useState<NupPagesPerSheet>(4)
@@ -116,7 +107,7 @@ export default function NupPage() {
   const [currentSheet, setCurrentSheet] = useState(1)
   const [formError, setFormError] = useState<string | null>(null)
   const [sampleSize, setSampleSize] = useState<{ width: number; height: number }>(() => ({
-    ...DEFAULT_NUP_SAMPLE_SIZE,
+    ...DEFAULT_PAGE_SIZE_PT,
   }))
 
   const fileUrl = useObjectUrl(file)
@@ -251,7 +242,7 @@ export default function NupPage() {
     setCurrentSheet(1)
     setFormError(null)
     setPagesInput('all')
-    setSampleSize({ ...DEFAULT_NUP_SAMPLE_SIZE })
+    setSampleSize({ ...DEFAULT_PAGE_SIZE_PT })
     job.reset()
   }
 
@@ -259,7 +250,7 @@ export default function NupPage() {
     setFile(null)
     setCurrentSheet(1)
     setFormError(null)
-    setSampleSize({ ...DEFAULT_NUP_SAMPLE_SIZE })
+    setSampleSize({ ...DEFAULT_PAGE_SIZE_PT })
     job.reset()
   }
 
@@ -433,24 +424,11 @@ export default function NupPage() {
             )}
           </FormField>
 
-          <SegmentedControl
+          <CompactSegmentedControl
             label="Orientation"
             value={orientation}
-            onChange={(val) => setOrientation(val as NupOrientation)}
-            options={NUP_ORIENTATION_OPTIONS.map((opt) => ({
-              value: opt.value,
-              label: opt.label,
-            }))}
-            className="flex flex-col gap-1.5"
-            labelClassName="text-xs font-medium text-foreground"
-            groupClassName="grid grid-cols-3 gap-1 p-1 rounded-lg bg-background border border-border"
-            optionClassName={(active) =>
-              `py-1.5 px-2 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                active
-                  ? 'bg-surface text-foreground border border-accent shadow-sm'
-                  : 'text-muted hover:text-foreground border border-transparent'
-              }`
-            }
+            onChange={setOrientation}
+            options={NUP_ORIENTATION_OPTIONS}
           />
 
           {/* Page order segmented control */}
@@ -487,45 +465,21 @@ export default function NupPage() {
 
           {/* Margins & Spacing */}
           <div className="grid grid-cols-2 gap-2.5 min-w-0">
-            <FormField
+            <PointNumberField
               label="Margins (pt)"
-              error={parsedMargin.error ?? undefined}
-              className="flex flex-col gap-1.5 min-w-0"
-              labelClassName="text-xs font-medium text-foreground"
-            >
-              {(fieldProps) => (
-                <input
-                  {...fieldProps}
-                  type="number"
-                  min={0}
-                  max={NUP_MAX_MARGIN_PT}
-                  step={1}
-                  value={marginInput}
-                  onChange={(e) => setMarginInput(e.target.value)}
-                  className="w-full rounded-lg border border-input-border bg-background px-3 py-2 font-mono text-xs tabular-nums text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                />
-              )}
-            </FormField>
+              value={marginInput}
+              onChange={setMarginInput}
+              max={NUP_MAX_MARGIN_PT}
+              error={parsedMargin.error}
+            />
 
-            <FormField
+            <PointNumberField
               label="Spacing (pt)"
-              error={parsedSpacing.error ?? undefined}
-              className="flex flex-col gap-1.5 min-w-0"
-              labelClassName="text-xs font-medium text-foreground"
-            >
-              {(fieldProps) => (
-                <input
-                  {...fieldProps}
-                  type="number"
-                  min={0}
-                  max={NUP_MAX_SPACING_PT}
-                  step={1}
-                  value={spacingInput}
-                  onChange={(e) => setSpacingInput(e.target.value)}
-                  className="w-full rounded-lg border border-input-border bg-background px-3 py-2 font-mono text-xs tabular-nums text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                />
-              )}
-            </FormField>
+              value={spacingInput}
+              onChange={setSpacingInput}
+              max={NUP_MAX_SPACING_PT}
+              error={parsedSpacing.error}
+            />
           </div>
 
           {/* Draw page borders toggle + color swatches */}
@@ -584,41 +538,17 @@ export default function NupPage() {
           </div>
 
           {/* Pages range */}
-          <FormField
-            label="Pages"
-            error={!parsedPages.valid ? (parsedPages.error ?? undefined) : undefined}
-            className="flex flex-col gap-1.5 min-w-0"
-            labelClassName="text-xs font-medium text-foreground"
-          >
-            {(fieldProps) => (
-              <input
-                {...fieldProps}
-                type="text"
-                value={pagesInput}
-                onChange={(e) => {
-                  setPagesInput(e.target.value)
-                  setCurrentSheet(1)
-                }}
-                placeholder="e.g. 1-4, 7, 9-12 or all"
-                className="w-full rounded-lg border border-input-border bg-background px-3 py-2 font-mono text-xs text-foreground placeholder:text-muted/70 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-              />
-            )}
-          </FormField>
+          <LayoutPageRangeField
+            value={pagesInput}
+            onChange={(val) => {
+              setPagesInput(val)
+              setCurrentSheet(1)
+            }}
+            error={!parsedPages.valid ? parsedPages.error : null}
+          />
 
           {/* Custom Workflows note */}
-          <p className="flex items-center gap-1.5 text-xs text-muted pt-1">
-            <Workflow className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>
-              Also available as a step in{' '}
-              <AppLink
-                href="/workflows"
-                className="text-foreground underline decoration-border hover:decoration-accent transition-colors"
-              >
-                Custom Workflows
-              </AppLink>
-              .
-            </span>
-          </p>
+          <CustomWorkflowsNotice />
         </div>
       }
       preview={{

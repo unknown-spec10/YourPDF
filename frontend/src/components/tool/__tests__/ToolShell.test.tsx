@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { zipSync } from 'fflate'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   push: vi.fn(),
@@ -1650,7 +1650,16 @@ describe('ToolShell preview error boundaries', () => {
       const previewErrorHeading = screen.getByText('Preview could not render')
       const alert = previewErrorHeading.closest('[role="alert"]')
       expect(alert).toBeInTheDocument()
-      expect(screen.getByText(/Click Compress PDF on the left to continue without preview/i)).toBeInTheDocument()
+      expect(
+        screen.getByText(
+          'This file could not be previewed in your browser, but your file is still ready to process.',
+        ),
+      ).toBeInTheDocument()
+      expect(
+        screen.getByText(/Select Compress PDF to continue without preview/i),
+      ).toBeInTheDocument()
+      expect(alert).not.toHaveTextContent('This PDF')
+      expect(alert).not.toHaveTextContent('on the left')
       expect(alert).not.toHaveTextContent('malformed xref')
 
       const submitBtn = screen.getByRole('button', { name: 'Compress PDF' })
@@ -2925,5 +2934,205 @@ describe('ToolShell dropzone copy and inline batch limits', () => {
     ).toBeInTheDocument()
     expect(screen.getByText('Maximum 30 MB per request')).toBeInTheDocument()
     expect(screen.getByText('Combine multiple PDFs in order.')).toBeInTheDocument()
+  })
+})
+
+describe('ToolShell global paste guards', () => {
+  afterEach(() => {
+    mocks.pdfDocState = {
+      doc: null,
+      pageCount: 0,
+      loading: false,
+      error: null,
+      isEncrypted: false,
+    }
+    mocks.submitJob.mockReset()
+  })
+
+  it('blocks global file paste while a single-file job is submitting', () => {
+    const onFileAccepted = vi.fn()
+    const onFilesAccepted = vi.fn()
+    const existing = new File(['%PDF-1.4'], 'active.pdf', { type: 'application/pdf' })
+    const pasted = new File(['%PDF-1.4'], 'pasted.pdf', { type: 'application/pdf' })
+
+    renderShell({
+      file: existing,
+      onFileAccepted,
+      onFilesAccepted,
+      hasUnsavedChanges: true,
+      job: { ...baseJob, isSubmitting: true },
+    })
+
+    fireEvent.paste(window, { clipboardData: { files: [pasted] } })
+
+    expect(onFileAccepted).not.toHaveBeenCalled()
+    expect(onFilesAccepted).not.toHaveBeenCalled()
+    expect(screen.queryByText('Discard unsaved edits?')).toBeNull()
+  })
+
+  it('blocks global file paste while a batch job is running', async () => {
+    const originalFetch = global.fetch
+    const resolvers: Array<(value: Response) => void> = []
+    global.fetch = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolvers.push(resolve)
+        }),
+    ) as unknown as typeof fetch
+
+    const onFileAccepted = vi.fn()
+    const onFilesAccepted = vi.fn()
+    try {
+      renderShell({
+        onFileAccepted,
+        onFilesAccepted,
+      })
+
+      const initialFiles = makeFiles(2)
+      fireEvent.paste(window, { clipboardData: { files: initialFiles } })
+      expect(await screen.findByText('doc-1.pdf')).toBeInTheDocument()
+      expect(screen.getByTestId('batch-queue').children).toHaveLength(2)
+
+      fireEvent.click(screen.getByRole('button', { name: /Process 2 files/i }))
+      expect(await screen.findByRole('button', { name: /Cancel/i })).toBeInTheDocument()
+
+      const extra = new File(['%PDF-1.4'], 'extra.pdf', { type: 'application/pdf' })
+      fireEvent.paste(window, { clipboardData: { files: [extra] } })
+
+      expect(screen.getByTestId('batch-queue').children).toHaveLength(2)
+      expect(screen.queryByText('extra.pdf')).toBeNull()
+      expect(onFileAccepted).not.toHaveBeenCalled()
+      expect(onFilesAccepted).not.toHaveBeenCalled()
+
+      fireEvent.click(screen.getByRole('button', { name: /Cancel/i }))
+      for (const resolve of resolvers) {
+        resolve(pdfResponse('compressed_doc-1.pdf') as unknown as Response)
+      }
+    } finally {
+      global.fetch = originalFetch
+    }
+  })
+
+  it('blocks global file paste while inline password unlock is active (isLockedWorkspace)', () => {
+    mocks.pdfDocState = {
+      doc: null,
+      pageCount: 0,
+      loading: false,
+      error: 'This PDF is password-protected.',
+      isEncrypted: true,
+    }
+
+    const onFileAccepted = vi.fn()
+    const onFilesAccepted = vi.fn()
+    const lockedFile = new File(['%PDF-1.4'], 'locked.pdf', { type: 'application/pdf' })
+    const pasted = new File(['%PDF-1.4'], 'replacement.pdf', { type: 'application/pdf' })
+
+    renderShell({
+      file: lockedFile,
+      onFileAccepted,
+      onFilesAccepted,
+      hasUnsavedChanges: true,
+      supportsBatch: false,
+      batch: undefined,
+    })
+
+    fireEvent.paste(window, { clipboardData: { files: [pasted] } })
+
+    expect(onFileAccepted).not.toHaveBeenCalled()
+    expect(onFilesAccepted).not.toHaveBeenCalled()
+    expect(screen.queryByText('Discard unsaved edits?')).toBeNull()
+  })
+
+  it('blocks global file paste when a native dialog, chain popover, or tile menu is open', () => {
+    const onFileAccepted = vi.fn()
+    const onFilesAccepted = vi.fn()
+    const existing = new File(['%PDF-1.4'], 'current.pdf', { type: 'application/pdf' })
+    const pasted = new File(['%PDF-1.4'], 'pasted.pdf', { type: 'application/pdf' })
+
+    renderShell({
+      file: existing,
+      onFileAccepted,
+      onFilesAccepted,
+      hasUnsavedChanges: true,
+      supportsBatch: false,
+      batch: undefined,
+    })
+
+    const dialog = document.createElement('dialog')
+    dialog.setAttribute('open', '')
+    document.body.appendChild(dialog)
+    try {
+      fireEvent.paste(window, { clipboardData: { files: [pasted] } })
+      expect(onFileAccepted).not.toHaveBeenCalled()
+      expect(onFilesAccepted).not.toHaveBeenCalled()
+      expect(screen.queryByText('Discard unsaved edits?')).toBeNull()
+    } finally {
+      dialog.remove()
+    }
+
+    const popover = document.createElement('div')
+    popover.setAttribute('data-chain-popover', 'open')
+    document.body.appendChild(popover)
+    try {
+      fireEvent.paste(window, { clipboardData: { files: [pasted] } })
+      expect(onFileAccepted).not.toHaveBeenCalled()
+      expect(screen.queryByText('Discard unsaved edits?')).toBeNull()
+    } finally {
+      popover.remove()
+    }
+
+    const tileMenu = document.createElement('div')
+    tileMenu.setAttribute('data-tile-menu', 'open')
+    document.body.appendChild(tileMenu)
+    try {
+      fireEvent.paste(window, { clipboardData: { files: [pasted] } })
+      expect(onFileAccepted).not.toHaveBeenCalled()
+      expect(screen.queryByText('Discard unsaved edits?')).toBeNull()
+    } finally {
+      tileMenu.remove()
+    }
+  })
+
+  it('skips global file paste when the event target is an editable field or already defaultPrevented', () => {
+    const onFileAccepted = vi.fn()
+    const pasted = new File(['%PDF-1.4'], 'pasted.pdf', { type: 'application/pdf' })
+
+    renderShell({
+      onFileAccepted,
+      supportsBatch: false,
+      batch: undefined,
+    })
+
+    const input = document.createElement('input')
+    const textarea = document.createElement('textarea')
+    const select = document.createElement('select')
+    const editable = document.createElement('div')
+    editable.setAttribute('contenteditable', 'true')
+    document.body.append(input, textarea, select, editable)
+
+    try {
+      for (const target of [input, textarea, select, editable]) {
+        fireEvent.paste(target, { clipboardData: { files: [pasted] } })
+      }
+      expect(onFileAccepted).not.toHaveBeenCalled()
+
+      const preventedEvent = new Event('paste', { bubbles: true, cancelable: true })
+      Object.defineProperty(preventedEvent, 'clipboardData', {
+        value: { files: [pasted] },
+      })
+      preventedEvent.preventDefault()
+      window.dispatchEvent(preventedEvent)
+      expect(onFileAccepted).not.toHaveBeenCalled()
+
+      // Idle workspace paste outside editable fields still works
+      fireEvent.paste(window, { clipboardData: { files: [pasted] } })
+      expect(onFileAccepted).toHaveBeenCalledTimes(1)
+      expect(onFileAccepted).toHaveBeenCalledWith(pasted)
+    } finally {
+      input.remove()
+      textarea.remove()
+      select.remove()
+      editable.remove()
+    }
   })
 })

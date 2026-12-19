@@ -363,6 +363,52 @@ function isInteractiveTarget(target: EventTarget | null): boolean {
   return target instanceof Element && Boolean(target.closest(INTERACTIVE_SELECTOR))
 }
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  const element =
+    target instanceof HTMLElement
+      ? target
+      : target instanceof Node
+        ? target.parentElement
+        : null
+  if (!element) return false
+  if (
+    element.tagName === 'INPUT' ||
+    element.tagName === 'TEXTAREA' ||
+    element.tagName === 'SELECT' ||
+    element.isContentEditable
+  ) {
+    return true
+  }
+  return Boolean(element.closest('[contenteditable="true"], [contenteditable=""]'))
+}
+
+function hasBlockingShellOverlay(): boolean {
+  return Boolean(
+    document.querySelector('dialog[open]') ||
+      document.querySelector('[data-chain-popover="open"]') ||
+      document.querySelector('[data-tile-menu="open"]'),
+  )
+}
+
+function shouldIgnoreShellEvent(
+  event: Event,
+  options?: {
+    busy?: boolean
+    ignoreEditableTarget?: boolean
+  },
+): boolean {
+  if (event.defaultPrevented || hasBlockingShellOverlay()) {
+    return true
+  }
+  if (options?.busy) {
+    return true
+  }
+  if (options?.ignoreEditableTarget && isEditableTarget(event.target)) {
+    return true
+  }
+  return false
+}
+
 interface ToolShellGuardContextValue {
   requestReset: () => void
   guardAction: UseDirtyGuardResult['guardAction']
@@ -1270,21 +1316,11 @@ export default function ToolShell({
       // in the capture phase so it sees the open dialog *before* the dialog's own bubble handler
       // closes it — checking `dialog[open]` on the bubble phase was too late (the lightbox's Escape
       // handler closed the dialog first, so the guard saw no dialog and wiped the finished job).
-      if (
-        event.defaultPrevented ||
-        document.querySelector('dialog[open]') ||
-        document.querySelector('[data-chain-popover="open"]') ||
-        document.querySelector('[data-tile-menu="open"]')
-      ) {
+      if (shouldIgnoreShellEvent(event)) {
         return
       }
 
-      const target = event.target as HTMLElement | null
-      const typing =
-        target?.tagName === 'INPUT' ||
-        target?.tagName === 'TEXTAREA' ||
-        target?.tagName === 'SELECT' ||
-        Boolean(target?.isContentEditable)
+      const typing = isEditableTarget(event.target)
 
       if (event.key === 'Escape') {
         if (onEscapeOverlayRef.current?.()) {
@@ -1416,10 +1452,19 @@ export default function ToolShell({
     handlePasteRef.current = handlePaste
   }, [handlePaste])
 
+  const isPasteBlocked = isDone || isSubmitting || batchJob.isRunning || isLockedWorkspace
+
   // Paste a screenshot or a copied file straight into the tool.
   useEffect(() => {
     const onPaste = (event: ClipboardEvent) => {
-      if (isDone) return
+      if (
+        shouldIgnoreShellEvent(event, {
+          busy: isPasteBlocked,
+          ignoreEditableTarget: true,
+        })
+      ) {
+        return
+      }
       const pasted = Array.from(event.clipboardData?.files ?? [])
       if (pasted.length === 0) return
       event.preventDefault()
@@ -1427,7 +1472,7 @@ export default function ToolShell({
     }
     window.addEventListener('paste', onPaste)
     return () => window.removeEventListener('paste', onPaste)
-  }, [isDone])
+  }, [isPasteBlocked])
 
   return (
     <ToolPageLayout icon={icon} title={title} subtitle={subtitle} active={isActive}>
@@ -1727,10 +1772,10 @@ export default function ToolShell({
                       <ErrorBoundary
                         resetKeys={previewResetKeys}
                         fallbackTitle="Preview could not render"
-                        fallbackDescription="This PDF could not be previewed in your browser, but your file is still ready to process."
+                        fallbackDescription="This file could not be previewed in your browser, but your file is still ready to process."
                         fallbackNote={
                           submitLabel
-                            ? `Click ${submitLabel} on the left to continue without preview.`
+                            ? `Select ${submitLabel} to continue without preview.`
                             : 'Server processing still works without a browser preview.'
                         }
                       >

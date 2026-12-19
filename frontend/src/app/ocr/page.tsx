@@ -162,6 +162,7 @@ export default function OcrPage() {
 
   const handleReset = () => {
     setFile(null)
+    setBatchActive(false)
     setSelectedLanguages(['eng'])
     setOcrMode('skip')
     setOutputFormat('pdf')
@@ -178,6 +179,20 @@ export default function OcrPage() {
     job.reset()
   }
 
+  const hasUnsavedChanges =
+    (Boolean(file) || batchActive) &&
+    (selectedLanguages.length !== 1 ||
+      selectedLanguages[0] !== 'eng' ||
+      ocrMode !== 'skip' ||
+      outputFormat !== 'pdf' ||
+      preprocess !== true ||
+      cleanupMode !== 'ocr_clean' ||
+      autoRotate !== false ||
+      deskew !== true ||
+      removeShadows !== true ||
+      onlyScannedPages !== true ||
+      dpi !== 300)
+
   return (
     <ToolShell
         icon={<Eye className="h-5 w-5" />}
@@ -186,6 +201,7 @@ export default function OcrPage() {
         file={file}
         onFileAccepted={setFile}
         onBatchModeChange={setBatchActive}
+        hasUnsavedChanges={hasUnsavedChanges}
         supportsBatch
         batch={{
           endpoint: '/api/v1/ocr',

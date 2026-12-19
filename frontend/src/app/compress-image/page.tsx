@@ -47,6 +47,7 @@ const TARGET_PRESETS_KB = [100, 200, 500, 1024] as const
 
 export default function CompressImagePage() {
   const [file, setFile] = useState<File | null>(null)
+  const [batchActive, setBatchActive] = useState(false)
   const [mode, setMode] = useState<CompressImageMode>('preset')
   const [presetId, setPresetId] = useState<CompressionPresetId>(DEFAULT_COMPRESSION_PRESET)
   const [customQuality, setCustomQuality] = useState(75)
@@ -95,8 +96,22 @@ export default function CompressImagePage() {
 
   const handleReset = () => {
     setFile(null)
+    setBatchActive(false)
+    setMode('preset')
+    setPresetId(DEFAULT_COMPRESSION_PRESET)
+    setCustomQuality(75)
+    setTargetKb('100')
+    setStripMetadata(true)
     job.reset()
   }
+
+  const hasUnsavedChanges =
+    (Boolean(file) || batchActive) &&
+    (mode !== 'preset' ||
+      presetId !== DEFAULT_COMPRESSION_PRESET ||
+      customQuality !== 75 ||
+      targetKb !== '100' ||
+      !stripMetadata)
 
   return (
     <ToolShell
@@ -109,6 +124,8 @@ export default function CompressImagePage() {
       replaceAccept=".jpg,.jpeg,.png,.webp,.heic,.heif,.avif,.gif"
       file={file}
       onFileAccepted={setFile}
+      onBatchModeChange={setBatchActive}
+      hasUnsavedChanges={hasUnsavedChanges}
       fileMeta={fileMeta}
       supportsBatch
       batch={{

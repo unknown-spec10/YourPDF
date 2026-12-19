@@ -267,6 +267,14 @@ export default function WatermarkPage() {
     watermark.resetWatermark()
     setLayer('over')
     setPages('all')
+    setFormError(null)
+    setIsZoomOpen(false)
+    reset()
+  }
+
+  const handleBatchEscalate = () => {
+    setFile(null)
+    setFormError(null)
     setIsZoomOpen(false)
     reset()
   }
@@ -312,7 +320,10 @@ export default function WatermarkPage() {
         title="Watermark PDF"
         subtitle="Stamp a custom text or image watermark onto PDF pages."
         file={file}
-        onFileAccepted={setFile}
+        onFileAccepted={(next) => {
+          setFile(next)
+          setFormError(null)
+        }}
         supportsBatch
         batch={{
           endpoint: '/api/v1/watermark',
@@ -326,6 +337,7 @@ export default function WatermarkPage() {
           operation: 'watermarked',
         }}
         onReset={handleReset}
+        onBatchEscalate={handleBatchEscalate}
         onRetry={reset}
         hasUnsavedChanges={hasUnsavedChanges}
         fileMeta={

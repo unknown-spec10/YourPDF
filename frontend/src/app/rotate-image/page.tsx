@@ -172,6 +172,11 @@ export default function RotateImagePage() {
     resetEdits()
   }
 
+  const handleBatchEscalate = () => {
+    setFile(null)
+    job.reset()
+  }
+
   return (
     <ToolShell
       icon={<RotateCw className="h-5 w-5" />}
@@ -197,6 +202,7 @@ export default function RotateImagePage() {
         operation: 'rotated',
       }}
       onReset={handleReset}
+      onBatchEscalate={handleBatchEscalate}
       onRetry={job.reset}
       hasUnsavedChanges={hasUnsavedChanges}
       fileMeta={transformSummary}

@@ -214,6 +214,11 @@ export default function WatermarkImagePage() {
     watermark.resetWatermark()
   }
 
+  const handleBatchEscalate = () => {
+    setFile(null)
+    job.reset()
+  }
+
   const positionLabel = watermark.tile ? 'Mosaic (Tile)' : POSITION_LABEL[watermark.position]
   const hasUnsavedChanges = Boolean(file) && !job.isDone && watermark.isModified
 
@@ -236,6 +241,7 @@ export default function WatermarkImagePage() {
         operation: 'watermarked',
       }}
       onReset={handleReset}
+      onBatchEscalate={handleBatchEscalate}
       onRetry={job.reset}
       hasUnsavedChanges={hasUnsavedChanges}
       fileMeta={`${positionLabel} · ${Math.round(watermark.opacity * 100)}%`}

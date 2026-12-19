@@ -1,12 +1,13 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, Hash, ZoomIn } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ChevronDown, ChevronLeft, ChevronRight, Hash, ZoomIn } from 'lucide-react'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
 import { usePdfPageCount } from '@/components/pdf/usePdfDocument'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import ToolShell from '@/components/tool/ToolShell'
+import AlertBanner from '@/components/tool/AlertBanner'
 import FormField from '@/components/tool/FormField'
 import SegmentedControl from '@/components/tool/SegmentedControl'
 import { useFileJob } from '@/hooks/useFileJob'
@@ -227,8 +228,7 @@ function resolvePageNumberPosition(
 }
 
 function countNumberedPages(spec: string, pageCount: number, skipFirst: number): number {
-  const trimmed = spec.trim()
-  if (!trimmed) return 0
+  const trimmed = spec.trim() || 'all'
   const parsed = parsePageSpec(trimmed, pageCount, { allowOpenStart: true })
   if (!parsed.valid) return 0
   return new Set(parsed.pages.filter((page) => page > skipFirst)).size
@@ -274,6 +274,8 @@ export default function AddPageNumbersPage() {
   const [file, setFile] = useState<File | null>(null)
   const [batchModeActive, setBatchModeActive] = useState(false)
   const [continuousBates, setContinuousBates] = useState(true)
+  const [batesDisclosureOpen, setBatesDisclosureOpen] = useState(false)
+  const [batchSkippedFiles, setBatchSkippedFiles] = useState<string[]>([])
   const [pageMode, setPageMode] = useState<PageNumberMode>('single')
   const [activeZones, setActiveZones] = useState<PageNumberPosition[]>([DEFAULT_ZONE])
   const [focusedZone, setFocusedZone] = useState<PageNumberPosition>(DEFAULT_ZONE)
@@ -320,6 +322,18 @@ export default function AddPageNumbersPage() {
     () => ZONE_ORDER.filter((zone) => Boolean(populatedSlots[zone])),
     [populatedSlots],
   )
+
+  const hasBatesToken = useMemo(
+    () => activeZones.some((zone) => slots[zone].includes('{bates}')),
+    [activeZones, slots],
+  )
+
+  const hasDateToken = useMemo(
+    () => activeZones.some((zone) => slots[zone].includes('{date}')),
+    [activeZones, slots],
+  )
+
+  const showBatesSection = hasBatesToken || batesDisclosureOpen
 
   const slotError = useMemo(() => {
     if (populatedZoneKeys.length === 0) {
@@ -503,6 +517,7 @@ export default function AddPageNumbersPage() {
     const options = getPageNumberOptions()
     const fileN = safeFileStartNumber + context.index
     if (!continuousBates) {
+      setBatchSkippedFiles((prev) => (prev.length === 0 ? prev : []))
       return buildSingleFileFormData(
         batchFile,
         buildPageNumberFields(options, safeStartNumber, fileN),
@@ -510,16 +525,23 @@ export default function AddPageNumbersPage() {
     }
 
     const counts = await Promise.all(context.files.map((item) => getFilePageCount(item)))
-    const unknownIndex = counts.findIndex((count) => count === null)
-    if (unknownIndex !== -1) {
-      const name = context.files[unknownIndex]?.name ?? 'a file'
+    const skippedNames = context.files
+      .filter((_item, idx) => counts[idx] === null)
+      .map((item) => item.name)
+    setBatchSkippedFiles((prev) =>
+      prev.length === skippedNames.length && prev.every((name, idx) => name === skippedNames[idx])
+        ? prev
+        : skippedNames,
+    )
+    if (counts[context.index] === null) {
       throw new BatchItemError(
-        `Could not read the page count for "${name}" needed for continuous Bates numbering. Unlock or repair it first.`,
+        `Could not read the page count for "${batchFile.name}" needed for continuous numbering. Unlock or repair it first.`,
         null,
       )
     }
+    const normalizedPages = options.pages
     const numberedCounts = counts.map((count) =>
-      countNumberedPages(pagesTrimmed, count as number, skipFirst),
+      count === null ? 0 : countNumberedPages(normalizedPages, count, skipFirst),
     )
     const start =
       safeStartNumber +
@@ -696,10 +718,23 @@ export default function AddPageNumbersPage() {
     })
   }
 
+  const handleBatchModeChange = useCallback((active: boolean) => {
+    setBatchModeActive(active)
+    if (!active) {
+      setBatchSkippedFiles((prev) => (prev.length === 0 ? prev : []))
+    }
+  }, [])
+
+  const handleBatchFilesChange = useCallback(() => {
+    setBatchSkippedFiles((prev) => (prev.length === 0 ? prev : []))
+  }, [])
+
   const handleReset = () => {
     setFile(null)
     setBatchModeActive(false)
     setContinuousBates(true)
+    setBatesDisclosureOpen(false)
+    setBatchSkippedFiles([])
     setPageMode('single')
     setActiveZones([DEFAULT_ZONE])
     setFocusedZone(DEFAULT_ZONE)
@@ -722,6 +757,14 @@ export default function AddPageNumbersPage() {
     setFormError(null)
     setIsZoomOpen(false)
     pageCountCacheRef.current.clear()
+    job.reset()
+  }
+
+  const handleBatchEscalate = () => {
+    setFile(null)
+    setViewedPage(1)
+    setFormError(null)
+    setIsZoomOpen(false)
     job.reset()
   }
 
@@ -872,9 +915,11 @@ export default function AddPageNumbersPage() {
           endpoint: '/api/v1/add-page-numbers',
           buildFormData: buildBatchFormData,
           concurrency: LIGHT_BATCH_CONCURRENCY,
-          operation: continuousBates ? 'bates' : 'numbered',
+          operation: 'numbered',
         }}
-        onBatchModeChange={setBatchModeActive}
+        onBatchModeChange={handleBatchModeChange}
+        onBatchEscalate={handleBatchEscalate}
+        onBatchFilesChange={handleBatchFilesChange}
         onReset={handleReset}
         onRetry={job.reset}
         hasUnsavedChanges={hasUnsavedChanges}
@@ -882,7 +927,7 @@ export default function AddPageNumbersPage() {
         job={job}
         validationError={formError}
         onSubmit={handleSubmit}
-        submitLabel="Apply Headers, Footers & Bates"
+        submitLabel={hasBatesToken ? 'Apply Bates Numbers' : 'Add Page Numbers'}
         submitDisabled={
           isEncrypted ||
           !pagesValid ||
@@ -892,9 +937,13 @@ export default function AddPageNumbersPage() {
         }
         submitHint={isEncrypted ? 'Unlock this PDF first before adding page numbers.' : undefined}
         dropzoneHint="Drop one PDF or a batch packet to stamp up to 6 header/footer zones, dynamic tokens, and continuous zero-padded Bates sequences."
-        busyMessage="Applying headers, footers & page numbers..."
-        doneTitle="Headers, Footers & Numbers Added!"
-        doneBody="Your stamped PDF is ready. Click below to download."
+        busyMessage={hasBatesToken ? 'Applying Bates numbers...' : 'Adding page numbers...'}
+        doneTitle={hasBatesToken ? 'Bates Numbers Added!' : 'Page Numbers Added!'}
+        doneBody={
+          hasBatesToken
+            ? 'Your Bates-numbered PDF is ready. Click below to download.'
+            : 'Your numbered PDF is ready. Click below to download.'
+        }
         downloadLabel="Download PDF"
         enablePdfPreview
         previewFileName={outputFileName('numbered', file?.name)}
@@ -953,10 +1002,9 @@ export default function AddPageNumbersPage() {
               <span className="text-xs font-semibold uppercase tracking-wider text-muted">
                 01 — Numbering Settings
               </span>
-              <span className="text-[11px] font-mono text-muted">Single-Pass Engine</span>
             </div>
 
-            {/* Continuous Bates Batch Toggle (visible in batch mode) */}
+            {/* Continuous Numbering Batch Toggle (visible in batch mode) */}
             {batchModeActive && (
               <div className="flex flex-col gap-2 rounded-xl border border-accent-border bg-accent-subtle/40 p-2.5">
                 <div className="flex items-center justify-between gap-2">
@@ -966,12 +1014,17 @@ export default function AddPageNumbersPage() {
                       type="button"
                       role="switch"
                       aria-checked={continuousBates}
-                      onClick={() => setContinuousBates((prev) => !prev)}
+                      onClick={() =>
+                        setContinuousBates((prev) => {
+                          if (prev) setBatchSkippedFiles([])
+                          return !prev
+                        })
+                      }
                       className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                         continuousBates ? 'bg-accent' : 'bg-border'
                       }`}
                     >
-                      <span className="sr-only">Continuous Bates across batch</span>
+                      <span className="sr-only">Continuous numbering across batch</span>
                       <span
                         aria-hidden="true"
                         className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition duration-200 ${
@@ -983,7 +1036,7 @@ export default function AddPageNumbersPage() {
                       htmlFor="continuous-bates-toggle"
                       className="text-xs font-medium text-foreground cursor-pointer select-none truncate"
                     >
-                      Continuous Bates across batch
+                      Continuous numbering across batch
                     </label>
                   </div>
                 </div>
@@ -1013,6 +1066,14 @@ export default function AddPageNumbersPage() {
                   </div>
                 )}
               </div>
+            )}
+
+            {batchModeActive && batchSkippedFiles.length > 0 && (
+              <AlertBanner tone="warning" onDismiss={() => setBatchSkippedFiles([])}>
+                {batchSkippedFiles.length === 1
+                  ? `Excluded unreadable file "${batchSkippedFiles[0]}" from continuous sequence offsets.`
+                  : `Excluded ${batchSkippedFiles.length} unreadable files (${batchSkippedFiles.join(', ')}) from continuous sequence offsets.`}
+              </AlertBanner>
             )}
 
             {/* Page mode */}
@@ -1187,74 +1248,85 @@ export default function AddPageNumbersPage() {
               {slotError && <p className="text-xs text-danger">{slotError}</p>}
             </div>
 
-            {/* Compact Bates Sequence Card */}
-            <div className="rounded-xl border border-border bg-surface/60 p-2.5 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-foreground">Bates Sequence</span>
-                <span
-                  data-testid="bates-live-example"
-                  className="rounded-md border border-border bg-background px-2 py-0.5 text-[11px] font-mono text-accent-text truncate max-w-[60%]"
-                >
-                  {batesLiveExample}
-                </span>
+            {/* Token-driven Bates Sequence Card / Optional Disclosure */}
+            {showBatesSection ? (
+              <div className="rounded-xl border border-border bg-surface/60 p-2.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  {hasBatesToken ? (
+                    <span className="text-xs font-medium text-foreground">Bates Sequence</span>
+                  ) : (
+                    <button
+                      type="button"
+                      aria-expanded={true}
+                      onClick={() => setBatesDisclosureOpen(false)}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-foreground hover:text-accent-text transition-colors cursor-pointer"
+                    >
+                      <ChevronDown className="h-3.5 w-3.5 rotate-180 transition-transform" aria-hidden="true" />
+                      <span>Bates Sequence</span>
+                    </button>
+                  )}
+                  <span
+                    data-testid="bates-live-example"
+                    className="rounded-md border border-border bg-background px-2 py-0.5 text-[11px] font-mono text-accent-text truncate max-w-[60%]"
+                  >
+                    {batesLiveExample}
+                  </span>
+                </div>
+                <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_4.5rem] gap-2">
+                  <FormField label="Prefix" labelClassName="text-[11px] text-muted">
+                    {(fieldProps) => (
+                      <input
+                        {...fieldProps}
+                        type="text"
+                        maxLength={MAX_BATES_AFFIX_LEN}
+                        value={batesPrefix}
+                        onChange={(e) => setBatesPrefix(e.target.value)}
+                        placeholder="EXH-"
+                        className="w-full h-8 px-2 rounded-lg border border-input-border bg-background text-xs font-mono text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors"
+                      />
+                    )}
+                  </FormField>
+                  <FormField label="Suffix" labelClassName="text-[11px] text-muted">
+                    {(fieldProps) => (
+                      <input
+                        {...fieldProps}
+                        type="text"
+                        maxLength={MAX_BATES_AFFIX_LEN}
+                        value={batesSuffix}
+                        onChange={(e) => setBatesSuffix(e.target.value)}
+                        placeholder="optional"
+                        className="w-full h-8 px-2 rounded-lg border border-input-border bg-background text-xs font-mono text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors"
+                      />
+                    )}
+                  </FormField>
+                  <FormField label="Digits" labelClassName="text-[11px] text-muted">
+                    {(fieldProps) => (
+                      <input
+                        {...fieldProps}
+                        type="number"
+                        min={MIN_BATES_DIGITS}
+                        max={MAX_BATES_DIGITS}
+                        value={batesDigits}
+                        onChange={(e) => handleBatesDigitsChange(e.target.value)}
+                        className="w-full h-8 px-2 rounded-lg border border-input-border bg-background text-xs font-mono text-foreground focus:outline-none focus:border-accent transition-colors"
+                      />
+                    )}
+                  </FormField>
+                </div>
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                <FormField label="Prefix" labelClassName="text-[11px] text-muted">
-                  {(fieldProps) => (
-                    <input
-                      {...fieldProps}
-                      type="text"
-                      maxLength={MAX_BATES_AFFIX_LEN}
-                      value={batesPrefix}
-                      onChange={(e) => setBatesPrefix(e.target.value)}
-                      placeholder="EXH-"
-                      className="w-full h-8 px-2 rounded-lg border border-input-border bg-background text-xs font-mono text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors"
-                    />
-                  )}
-                </FormField>
-                <FormField label="Suffix" labelClassName="text-[11px] text-muted">
-                  {(fieldProps) => (
-                    <input
-                      {...fieldProps}
-                      type="text"
-                      maxLength={MAX_BATES_AFFIX_LEN}
-                      value={batesSuffix}
-                      onChange={(e) => setBatesSuffix(e.target.value)}
-                      placeholder="optional"
-                      className="w-full h-8 px-2 rounded-lg border border-input-border bg-background text-xs font-mono text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors"
-                    />
-                  )}
-                </FormField>
-                <FormField label="Digits" labelClassName="text-[11px] text-muted">
-                  {(fieldProps) => (
-                    <input
-                      {...fieldProps}
-                      type="number"
-                      min={MIN_BATES_DIGITS}
-                      max={MAX_BATES_DIGITS}
-                      value={batesDigits}
-                      onChange={(e) => handleBatesDigitsChange(e.target.value)}
-                      className="w-full h-8 px-2 rounded-lg border border-input-border bg-background text-xs font-mono text-foreground focus:outline-none focus:border-accent transition-colors"
-                    />
-                  )}
-                </FormField>
-                <FormField label="Start numbering at" labelClassName="text-[11px] text-muted">
-                  {(fieldProps) => (
-                    <input
-                      {...fieldProps}
-                      type="number"
-                      min={1}
-                      max={1000000}
-                      value={startNumber}
-                      onChange={(e) => handleStartNumberChange(e.target.value)}
-                      className="w-full h-8 px-2 rounded-lg border border-input-border bg-background text-xs font-mono text-foreground focus:outline-none focus:border-accent transition-colors"
-                    />
-                  )}
-                </FormField>
-              </div>
-            </div>
+            ) : (
+              <button
+                type="button"
+                aria-expanded={false}
+                onClick={() => setBatesDisclosureOpen(true)}
+                className="flex w-full items-center justify-between gap-2 rounded-xl border border-border bg-surface/40 px-2.5 py-2 text-xs font-medium text-muted hover:text-foreground hover:border-input-border transition-colors cursor-pointer"
+              >
+                <span>Bates Sequence</span>
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              </button>
+            )}
 
-            {/* Skip Cover + Pages to Number + Date Format */}
+            {/* Skip Cover + Pages to Number + Start Numbering At + Conditional Date Format */}
             <div className="flex items-center justify-between gap-2 py-2 px-2.5 rounded-lg bg-background border border-border">
               <div className="flex items-center gap-2 min-w-0">
                 <button
@@ -1319,6 +1391,25 @@ export default function AddPageNumbersPage() {
                   />
                 )}
               </FormField>
+              <FormField
+                label="Start numbering at"
+                labelClassName="text-xs font-medium text-foreground"
+              >
+                {(fieldProps) => (
+                  <input
+                    {...fieldProps}
+                    type="number"
+                    min={PAGE_NUMBER_START_MIN}
+                    max={PAGE_NUMBER_START_MAX}
+                    value={startNumber}
+                    onChange={(e) => handleStartNumberChange(e.target.value)}
+                    className="w-full h-9 px-2.5 rounded-lg border border-input-border bg-surface text-xs font-mono text-foreground focus:outline-none focus:border-accent transition-colors"
+                  />
+                )}
+              </FormField>
+            </div>
+
+            {hasDateToken && (
               <FormField label="Date format" labelClassName="text-xs font-medium text-foreground">
                 {(fieldProps) => (
                   <select
@@ -1335,7 +1426,7 @@ export default function AddPageNumbersPage() {
                   </select>
                 )}
               </FormField>
-            </div>
+            )}
 
             {numPages !== null && pagesTrimmed !== '' && !pagesValid && (
               <p className="text-xs text-danger leading-relaxed -mt-2">

@@ -1,13 +1,13 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Loader2, Plus, ShieldAlert, SlidersHorizontal, X } from 'lucide-react'
 import FormField from '@/components/tool/FormField'
 import SegmentedControl from '@/components/tool/SegmentedControl'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
+import { overlayInspectError, useMetadataInspect } from '@/hooks/useMetadataInspect'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
-import { networkErrorMessage, parseJobError } from '@/lib/job-errors'
 import {
   INVALID_PDF_NAME_RE,
   MAX_CUSTOM_METADATA_ENTRIES,
@@ -140,120 +140,66 @@ function customRowsToRecord(rows: CustomFieldRow[]): Record<string, string> {
 export default function MetadataPage() {
   const [file, setFile] = useState<File | null>(null)
   const [mode, setMode] = useState<MetadataMode>('edit')
-  const [inspectData, setInspectData] = useState<MetadataInspectData | null>(null)
-  const [isInspecting, setIsInspecting] = useState(false)
-  const [inspectError, setInspectError] = useState<string | null>(null)
-  const [inspectErrorCode, setInspectErrorCode] = useState<string | null>(null)
 
   const [standardFields, setStandardFields] = useState<StandardFields>({ ...EMPTY_STANDARD_FIELDS })
   const [customRows, setCustomRows] = useState<CustomFieldRow[]>([])
   const [clearXmp, setClearXmp] = useState(false)
   const [validationError, setValidationError] = useState<string | null>(null)
 
-  const inspectAbortRef = useRef<AbortController | null>(null)
   const nextRowIdRef = useRef(1)
 
   const job = useFileJob<MetadataApplyArgs>(metadataApplySubmitter)
 
-  const runInspect = useCallback(async (targetFile: File) => {
-    inspectAbortRef.current?.abort()
-    const controller = new AbortController()
-    inspectAbortRef.current = controller
-
-    setIsInspecting(true)
-    setInspectError(null)
-    setInspectErrorCode(null)
-    setInspectData(null)
+  const handleInspectSuccess = useCallback((payload: MetadataInspectData) => {
+    setStandardFields({
+      title: payload.title ?? '',
+      author: payload.author ?? '',
+      subject: payload.subject ?? '',
+      keywords: payload.keywords ?? '',
+      creator: payload.creator ?? '',
+      producer: payload.producer ?? '',
+      creation_date: payload.creation_date ?? '',
+      mod_date: payload.mod_date ?? '',
+    })
+    const entries = Object.entries(payload.custom ?? {})
+    setCustomRows(
+      entries.map(([key, value]) => ({
+        id: `custom-${nextRowIdRef.current++}`,
+        key,
+        value,
+      })),
+    )
+    setClearXmp(false)
     setValidationError(null)
-
-    try {
-      const res = await submitJob(
-        '/api/v1/metadata/inspect',
-        buildSingleFileFormData(targetFile),
-        controller.signal,
-      )
-      if (controller.signal.aborted) return
-
-      if (!res.ok) {
-        const { message, code } = await parseJobError(res)
-        if (controller.signal.aborted) return
-        setInspectError(message)
-        setInspectErrorCode(code)
-        return
-      }
-
-      const payload = (await res.json()) as MetadataInspectData
-      if (controller.signal.aborted) return
-
-      setInspectData(payload)
-      setStandardFields({
-        title: payload.title ?? '',
-        author: payload.author ?? '',
-        subject: payload.subject ?? '',
-        keywords: payload.keywords ?? '',
-        creator: payload.creator ?? '',
-        producer: payload.producer ?? '',
-        creation_date: payload.creation_date ?? '',
-        mod_date: payload.mod_date ?? '',
-      })
-      const entries = Object.entries(payload.custom ?? {})
-      setCustomRows(
-        entries.map(([key, value]) => ({
-          id: `custom-${nextRowIdRef.current++}`,
-          key,
-          value,
-        })),
-      )
-      setClearXmp(false)
-    } catch (err) {
-      if ((err as { name?: string } | null)?.name === 'AbortError') return
-      setInspectError(networkErrorMessage())
-      setInspectErrorCode(null)
-    } finally {
-      if (inspectAbortRef.current === controller) {
-        setIsInspecting(false)
-      }
-    }
   }, [])
 
-  useEffect(() => {
-    return () => {
-      inspectAbortRef.current?.abort()
-    }
-  }, [])
+  const metadataInspect = useMetadataInspect<MetadataInspectData>('/api/v1/metadata/inspect', {
+    onSuccess: handleInspectSuccess,
+  })
+  const { reset: resetJob } = job
+  const { data: audit, inspect: inspectFile, reset: resetInspect } = metadataInspect
 
   const handleFileAccepted = useCallback(
     (nextFile: File) => {
-      job.reset()
+      resetJob()
       setFile(nextFile)
       setMode('edit')
-      void runInspect(nextFile)
+      setValidationError(null)
+      void inspectFile(nextFile)
     },
-    [job, runInspect],
+    [inspectFile, resetJob],
   )
 
   const handleReset = useCallback(() => {
-    inspectAbortRef.current?.abort()
+    resetInspect()
     setFile(null)
     setMode('edit')
-    setInspectData(null)
-    setIsInspecting(false)
-    setInspectError(null)
-    setInspectErrorCode(null)
     setStandardFields({ ...EMPTY_STANDARD_FIELDS })
     setCustomRows([])
     setClearXmp(false)
     setValidationError(null)
-    job.reset()
-  }, [job])
-
-  const handleRetry = useCallback(() => {
-    if (inspectError && file) {
-      void runInspect(file)
-      return
-    }
-    job.reset()
-  }, [file, inspectError, job, runInspect])
+    resetJob()
+  }, [resetInspect, resetJob])
 
   const updateStandardField = (key: MetadataStandardFieldKey, value: string) => {
     setStandardFields((prev) => ({ ...prev, [key]: value }))
@@ -285,7 +231,7 @@ export default function MetadataPage() {
   }
 
   const pendingChanges = useMemo<PendingChangeRow[]>(() => {
-    if (!inspectData) return []
+    if (!audit) return []
 
     const formatFieldValue = (key: MetadataStandardFieldKey, value: string): string =>
       key === 'creation_date' || key === 'mod_date' ? formatPdfDateForDisplay(value) : value
@@ -293,7 +239,7 @@ export default function MetadataPage() {
     if (mode === 'scrub') {
       const changes: PendingChangeRow[] = []
       for (const key of METADATA_STANDARD_FIELD_KEYS) {
-        const orig = inspectData[key] ?? ''
+        const orig = audit[key] ?? ''
         if (orig) {
           changes.push({
             field: METADATA_STANDARD_FIELD_LABELS[key],
@@ -302,30 +248,30 @@ export default function MetadataPage() {
           })
         }
       }
-      for (const [key, orig] of Object.entries(inspectData.custom ?? {})) {
+      for (const [key, orig] of Object.entries(audit.custom ?? {})) {
         changes.push({ field: key, original: orig || '(empty)', next: '(stripped)' })
       }
-      if (inspectData.has_xmp) {
+      if (audit.has_xmp) {
         changes.push({ field: 'Hidden metadata', original: 'Present', next: '(stripped)' })
       }
-      if (inspectData.embedded_files > 0) {
+      if (audit.embedded_files > 0) {
         changes.push({
           field: 'Embedded files',
-          original: `${inspectData.embedded_files} detected`,
+          original: `${audit.embedded_files} detected`,
           next: '0 (stripped)',
         })
       }
-      if (inspectData.javascript > 0) {
+      if (audit.javascript > 0) {
         changes.push({
           field: 'Interactive scripts',
-          original: `${inspectData.javascript} detected`,
+          original: `${audit.javascript} detected`,
           next: '0 (stripped)',
         })
       }
-      if (inspectData.thumbnails > 0) {
+      if (audit.thumbnails > 0) {
         changes.push({
           field: 'Page thumbnails',
-          original: `${inspectData.thumbnails} detected`,
+          original: `${audit.thumbnails} detected`,
           next: '0 (stripped)',
         })
       }
@@ -334,7 +280,7 @@ export default function MetadataPage() {
 
     const changes: PendingChangeRow[] = []
     for (const key of METADATA_STANDARD_FIELD_KEYS) {
-      const orig = inspectData[key] ?? ''
+      const orig = audit[key] ?? ''
       const next = standardFields[key] ?? ''
       if (orig !== next) {
         changes.push({
@@ -345,7 +291,7 @@ export default function MetadataPage() {
       }
     }
 
-    const origCustom = inspectData.custom ?? {}
+    const origCustom = audit.custom ?? {}
     const nextCustom = customRowsToRecord(customRows)
     const allCustomKeys = new Set([...Object.keys(origCustom), ...Object.keys(nextCustom)])
     for (const key of allCustomKeys) {
@@ -364,12 +310,12 @@ export default function MetadataPage() {
       }
     }
 
-    if (clearXmp && inspectData.has_xmp) {
+    if (clearXmp && audit.has_xmp) {
       changes.push({ field: 'Hidden metadata', original: 'Present', next: '(removed)' })
     }
 
     return changes
-  }, [clearXmp, customRows, inspectData, mode, standardFields])
+  }, [audit, clearXmp, customRows, mode, standardFields])
 
   const customValidationError = useMemo(
     () => (mode === 'edit' ? validateCustomRows(customRows) : null),
@@ -377,7 +323,7 @@ export default function MetadataPage() {
   )
 
   const handleSubmit = async () => {
-    if (!file || isInspecting || !inspectData) return
+    if (!file || metadataInspect.isInspecting || !audit) return
     if (mode === 'edit') {
       const err = validateCustomRows(customRows)
       if (err) {
@@ -389,7 +335,7 @@ export default function MetadataPage() {
     const submittedStandard: Partial<StandardFields> = { ...standardFields }
     for (const dateKey of ['creation_date', 'mod_date'] as const) {
       const currentValue = standardFields[dateKey]
-      const originalValue = inspectData[dateKey] ?? ''
+      const originalValue = audit[dateKey] ?? ''
       if (currentValue === originalValue && isUnparseablePdfDate(currentValue)) {
         delete submittedStandard[dateKey]
       }
@@ -403,21 +349,14 @@ export default function MetadataPage() {
     })
   }
 
-  const effectiveJob = useMemo(() => {
-    if (inspectError && !job.isError) {
-      return {
-        ...job,
-        isError: true,
-        submitError: inspectError,
-        errorCode: inspectErrorCode,
-      }
-    }
-    return job
-  }, [inspectError, inspectErrorCode, job])
+  const inspectOverlay = useMemo(
+    () => overlayInspectError(job, metadataInspect, file),
+    [file, job, metadataInspect],
+  )
 
-  const fileMeta = inspectData
-    ? `${inspectData.num_pages} ${inspectData.num_pages === 1 ? 'page' : 'pages'}`
-    : isInspecting
+  const fileMeta = audit
+    ? `${audit.num_pages} ${audit.num_pages === 1 ? 'page' : 'pages'}`
+    : metadataInspect.isInspecting
       ? 'Inspecting metadata...'
       : undefined
 
@@ -432,12 +371,12 @@ export default function MetadataPage() {
         file={file}
         onFileAccepted={handleFileAccepted}
         onReset={handleReset}
-        onRetry={handleRetry}
+        onRetry={inspectOverlay.retry}
         fileMeta={fileMeta}
-        job={effectiveJob}
+        job={inspectOverlay.job}
         onSubmit={handleSubmit}
         submitLabel={mode === 'scrub' ? 'Scrub metadata' : 'Apply metadata changes'}
-        submitDisabled={isInspecting || !inspectData || Boolean(customValidationError)}
+        submitDisabled={metadataInspect.isInspecting || !audit || Boolean(customValidationError)}
         validationError={validationError ?? customValidationError}
         hasUnsavedChanges={pendingChanges.length > 0 && !job.isDone}
         submitHint={
@@ -475,7 +414,7 @@ export default function MetadataPage() {
         }
         downloadLabel={mode === 'scrub' ? 'Download Clean PDF' : 'Download Updated PDF'}
         enablePdfPreview
-        errorTitle={inspectError ? 'Could Not Inspect PDF' : 'Metadata Update Failed'}
+        errorTitle={inspectOverlay.hasInspectError ? 'Could Not Inspect PDF' : 'Metadata Update Failed'}
         settings={
           <div className="flex flex-col gap-3">
             <SegmentedControl
@@ -496,7 +435,7 @@ export default function MetadataPage() {
               }
             />
 
-            {isInspecting ? (
+            {metadataInspect.isInspecting ? (
               <div className="rounded-xl border border-border bg-surface-2/50 p-6 flex items-center justify-center gap-2.5 text-xs text-muted">
                 <Loader2 className="h-4 w-4 animate-spin text-accent-text" aria-hidden="true" />
                 <span>Inspecting PDF metadata and active content...</span>
@@ -732,7 +671,7 @@ export default function MetadataPage() {
                   )}
                 </div>
 
-                {inspectData?.has_xmp && (
+                {audit?.has_xmp && (
                   <label className="border-t border-border pt-2.5 flex items-start gap-2 cursor-pointer select-none">
                     <input
                       type="checkbox"
@@ -754,15 +693,15 @@ export default function MetadataPage() {
         }
         preview={{
           title: 'Document audit',
-          aside: inspectData ? (
+          aside: audit ? (
             <span className="font-mono text-xs text-muted">
-              {inspectData.pdf_version} · {inspectData.num_pages}{' '}
-              {inspectData.num_pages === 1 ? 'page' : 'pages'}
+              {audit.pdf_version} · {audit.num_pages}{' '}
+              {audit.num_pages === 1 ? 'page' : 'pages'}
             </span>
           ) : undefined,
           children: (
             <div className="p-5 flex flex-col gap-5">
-              {isInspecting || !inspectData ? (
+              {metadataInspect.isInspecting || !audit ? (
                 <div className="py-12 flex flex-col items-center justify-center gap-2 text-xs text-muted">
                   <Loader2 className="h-5 w-5 animate-spin text-accent-text" aria-hidden="true" />
                   <span>Analyzing document properties and hidden metadata...</span>
@@ -773,7 +712,7 @@ export default function MetadataPage() {
                     <div className="py-2.5 flex items-center justify-between gap-4 text-xs">
                       <span className="text-muted">Hidden metadata</span>
                       <span className="font-mono text-foreground">
-                        {inspectData.has_xmp
+                        {audit.has_xmp
                           ? mode === 'scrub' || clearXmp
                             ? 'Present (will be removed)'
                             : 'Present (preserved)'
@@ -785,11 +724,11 @@ export default function MetadataPage() {
                       <span className="text-muted">Embedded files</span>
                       <span
                         className={`font-mono ${
-                          inspectData.embedded_files > 0 ? 'text-warning' : 'text-foreground'
+                          audit.embedded_files > 0 ? 'text-warning' : 'text-foreground'
                         }`}
                       >
-                        {inspectData.embedded_files > 0
-                          ? `${inspectData.embedded_files} detected${mode === 'scrub' ? ' (will be removed)' : ''}`
+                        {audit.embedded_files > 0
+                          ? `${audit.embedded_files} detected${mode === 'scrub' ? ' (will be removed)' : ''}`
                           : 'None detected'}
                       </span>
                     </div>
@@ -798,11 +737,11 @@ export default function MetadataPage() {
                       <span className="text-muted">Interactive scripts</span>
                       <span
                         className={`font-mono ${
-                          inspectData.javascript > 0 ? 'text-warning' : 'text-foreground'
+                          audit.javascript > 0 ? 'text-warning' : 'text-foreground'
                         }`}
                       >
-                        {inspectData.javascript > 0
-                          ? `${inspectData.javascript} detected${mode === 'scrub' ? ' (will be removed)' : ''}`
+                        {audit.javascript > 0
+                          ? `${audit.javascript} detected${mode === 'scrub' ? ' (will be removed)' : ''}`
                           : 'None detected'}
                       </span>
                     </div>
@@ -810,8 +749,8 @@ export default function MetadataPage() {
                     <div className="py-2.5 flex items-center justify-between gap-4 text-xs">
                       <span className="text-muted">Page thumbnails</span>
                       <span className="font-mono text-foreground">
-                        {inspectData.thumbnails > 0
-                          ? `${inspectData.thumbnails} detected${mode === 'scrub' ? ' (will be removed)' : ''}`
+                        {audit.thumbnails > 0
+                          ? `${audit.thumbnails} detected${mode === 'scrub' ? ' (will be removed)' : ''}`
                           : 'None detected'}
                       </span>
                     </div>
@@ -863,7 +802,7 @@ export default function MetadataPage() {
 
                   <div
                     className={`rounded-r-lg border-l-2 border-warning px-4 py-3 flex items-start gap-3 ${
-                      inspectData.has_signatures ? 'bg-warning-subtle' : 'bg-surface-2/60'
+                      audit.has_signatures ? 'bg-warning-subtle' : 'bg-surface-2/60'
                     }`}
                   >
                     <AlertTriangle
@@ -874,7 +813,7 @@ export default function MetadataPage() {
                       <span className="font-semibold text-foreground">
                         Digital signature notice:
                       </span>{' '}
-                      {inspectData.has_signatures
+                      {audit.has_signatures
                         ? 'This PDF carries a digital signature. Modifying metadata or scrubbing active content will invalidate the existing signature.'
                         : 'Editing properties or removing hidden data creates a new file version and clears any existing digital signature.'}
                     </p>

@@ -47,6 +47,7 @@ _GPS_IFD_TAG = ExifTags.IFD.GPSInfo
 _XMP_APP1_PREFIX = b"http://ns.adobe.com/xap/1.0/\x00"
 _PHOTOSHOP_APP13_PREFIX = b"Photoshop 3.0\x00"
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_PNG_XMP_KEY = b"XML:com.adobe.xmp"
 _PNG_MAX_CHUNK_LENGTH = 0x7FFFFFFF
 _MAX_TAG_VALUE_LEN = 240
 
@@ -210,6 +211,23 @@ def _scan_png_chunks(fp: Any) -> _PngMetadataScan:
         has_xmp = False
         exif_bytes: bytes | None = None
 
+        def _record_text(k_str: str, v_str: str) -> None:
+            nonlocal text_memory
+            text_memory += len(v_str)
+            if text_memory > max_text_memory:
+                raise Image.DecompressionBombError(
+                    f"Too much memory used in PNG text chunks: {text_memory}>{max_text_memory}"
+                )
+            text[k_str] = v_str
+
+        def _record_latin1_text(k: bytes, v: bytes) -> None:
+            nonlocal has_xmp
+            if not k:
+                return
+            _record_text(k.decode("latin-1", "strict"), v.decode("latin-1", "replace"))
+            if k == _PNG_XMP_KEY:
+                has_xmp = True
+
         while True:
             header = fp.read(8)
             if len(header) == 0:
@@ -237,27 +255,10 @@ def _scan_png_chunks(fp: Any) -> _PngMetadataScan:
                     raise EOFError("Truncated PNG chunk")
 
                 if chunk_type == b"tEXt":
-                    try:
-                        k, v = payload.split(b"\x00", 1)
-                    except ValueError:
-                        k, v = payload, b""
-                    if k:
-                        k_str = k.decode("latin-1", "strict")
-                        v_str = v.decode("latin-1", "replace")
-                        text_memory += len(v_str)
-                        if text_memory > max_text_memory:
-                            raise Image.DecompressionBombError(
-                                f"Too much memory used in PNG text chunks: "
-                                f"{text_memory}>{max_text_memory}"
-                            )
-                        text[k_str] = v_str
-                        if k == b"XML:com.adobe.xmp":
-                            has_xmp = True
+                    k, _, v = payload.partition(b"\x00")
+                    _record_latin1_text(k, v)
                 elif chunk_type == b"zTXt":
-                    try:
-                        k, v = payload.split(b"\x00", 1)
-                    except ValueError:
-                        k, v = payload, b""
+                    k, _, v = payload.partition(b"\x00")
                     comp_method = v[0] if v else 0
                     if comp_method != 0:
                         raise SyntaxError(f"Unknown compression method {comp_method} in zTXt chunk")
@@ -265,18 +266,7 @@ def _scan_png_chunks(fp: Any) -> _PngMetadataScan:
                         decompressed = _safe_png_zlib_decompress(v[1:], max_text_chunk)
                     except zlib.error:
                         decompressed = b""
-                    if k:
-                        k_str = k.decode("latin-1", "strict")
-                        v_str = decompressed.decode("latin-1", "replace")
-                        text_memory += len(v_str)
-                        if text_memory > max_text_memory:
-                            raise Image.DecompressionBombError(
-                                f"Too much memory used in PNG text chunks: "
-                                f"{text_memory}>{max_text_memory}"
-                            )
-                        text[k_str] = v_str
-                        if k == b"XML:com.adobe.xmp":
-                            has_xmp = True
+                    _record_latin1_text(k, decompressed)
                 elif chunk_type == b"iTXt":
                     if b"\x00" in payload:
                         k, rest = payload.split(b"\x00", 1)
@@ -295,7 +285,7 @@ def _scan_png_chunks(fp: Any) -> _PngMetadataScan:
                                     else:
                                         decompressed_ok = False
                                 if decompressed_ok:
-                                    if k == b"XML:com.adobe.xmp":
+                                    if k == _PNG_XMP_KEY:
                                         has_xmp = True
                                     try:
                                         k_str = k.decode("latin-1", "strict")
@@ -305,13 +295,7 @@ def _scan_png_chunks(fp: Any) -> _PngMetadataScan:
                                     except UnicodeError:
                                         pass
                                     else:
-                                        text_memory += len(v_str)
-                                        if text_memory > max_text_memory:
-                                            raise Image.DecompressionBombError(
-                                                f"Too much memory used in PNG text chunks: "
-                                                f"{text_memory}>{max_text_memory}"
-                                            )
-                                        text[k_str] = v_str
+                                        _record_text(k_str, v_str)
                 else:  # b"eXIf"
                     exif_bytes = b"Exif\x00\x00" + payload
             else:

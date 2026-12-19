@@ -47,6 +47,7 @@ const TARGET_PRESETS_KB = [100, 200, 500, 1024] as const
 
 export default function CompressPage() {
   const [file, setFile] = useState<File | null>(null)
+  const [batchActive, setBatchActive] = useState(false)
   const [presetId, setPresetId] = useState<CompressionPresetId>(DEFAULT_COMPRESSION_PRESET)
   const [mode, setMode] = useState<'preset' | 'target'>('preset')
   // Keep the raw text so the field can be cleared. Number('') is 0, which made a leading
@@ -91,11 +92,23 @@ export default function CompressPage() {
 
   const handleReset = () => {
     setFile(null)
+    setBatchActive(false)
+    setPresetId(DEFAULT_COMPRESSION_PRESET)
+    setMode('preset')
+    setTargetKb('200')
     setShowAdvanced(false)
     setGrayscale(false)
     setLinearize(false)
     job.reset()
   }
+
+  const hasUnsavedChanges =
+    (Boolean(file) || batchActive) &&
+    (presetId !== DEFAULT_COMPRESSION_PRESET ||
+      mode !== 'preset' ||
+      targetKb !== '200' ||
+      grayscale ||
+      linearize)
 
   return (
     <ToolShell
@@ -104,6 +117,8 @@ export default function CompressPage() {
         subtitle="Reduce file size with balanced quality for sharing and storage."
         file={file}
         onFileAccepted={setFile}
+        onBatchModeChange={setBatchActive}
+        hasUnsavedChanges={hasUnsavedChanges}
         supportsBatch
         batch={{
           endpoint: '/api/v1/compress',

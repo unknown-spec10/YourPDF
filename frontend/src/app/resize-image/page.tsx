@@ -220,6 +220,12 @@ export default function ResizeImagePage() {
     job.reset()
   }
 
+  const handleBatchEscalate = () => {
+    setFile(null)
+    setSourceDims(null)
+    job.reset()
+  }
+
   const missingDimensions = mode === 'pixels' && !width && !height
   const invalidPixels =
     mode === 'pixels' &&
@@ -316,6 +322,7 @@ export default function ResizeImagePage() {
         operation: 'resized',
       }}
       onReset={handleReset}
+      onBatchEscalate={handleBatchEscalate}
       onRetry={job.reset}
       hasUnsavedChanges={hasUnsavedChanges}
       fileMeta={fileMeta}

@@ -78,6 +78,11 @@ export default function PdfToImagesPage() {
     job.reset()
   }
 
+  const handleBatchEscalate = () => {
+    setFile(null)
+    job.reset()
+  }
+
   const isZip = (job.fileName ?? '').toLowerCase().endsWith('.zip')
   const showQuality = format === 'jpg' || format === 'webp'
   const formatLabel = IMAGE_FORMAT_LABELS[format]
@@ -116,6 +121,7 @@ export default function PdfToImagesPage() {
         operation: 'images',
       }}
       onReset={handleReset}
+      onBatchEscalate={handleBatchEscalate}
       onRetry={job.reset}
       fileMeta={fileMeta}
       job={job}

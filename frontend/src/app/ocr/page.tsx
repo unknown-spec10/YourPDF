@@ -178,6 +178,12 @@ export default function OcrPage() {
     job.reset()
   }
 
+  const handleBatchEscalate = () => {
+    setFile(null)
+    clearReturnError()
+    job.reset()
+  }
+
   return (
     <ToolShell
         icon={<Eye className="h-5 w-5" />}
@@ -207,6 +213,7 @@ export default function OcrPage() {
           operation: 'ocr',
         }}
         onReset={handleReset}
+        onBatchEscalate={handleBatchEscalate}
         onRetry={handleRetry}
         fileMeta={`${preprocess ? 'Clean + ' : ''}${commaLanguageLabels || 'No language'}`}
         job={job}

@@ -89,6 +89,11 @@ export default function OfficeToPdfPage({
     onReset?.()
   }
 
+  const handleBatchEscalate = () => {
+    setFile(null)
+    job.reset()
+  }
+
   return (
     <ToolShell
         icon={icon}
@@ -99,8 +104,9 @@ export default function OfficeToPdfPage({
         dropzoneText={dropzoneText}
         file={file}
         onFileAccepted={setFile}
-        supportsBatch={supportsBatch}
-        batch={batch}
+        {...(supportsBatch
+          ? { supportsBatch: true as const, batch, onBatchEscalate: handleBatchEscalate }
+          : { supportsBatch: false as const })}
         onReset={handleReset}
         onRetry={job.reset}
         fileMeta={extension}

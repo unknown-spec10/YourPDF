@@ -97,6 +97,11 @@ export default function CompressPage() {
     job.reset()
   }
 
+  const handleBatchEscalate = () => {
+    setFile(null)
+    job.reset()
+  }
+
   return (
     <ToolShell
         icon={<Settings className="h-5 w-5" />}
@@ -117,6 +122,7 @@ export default function CompressPage() {
           operation: 'compressed',
         }}
         onReset={handleReset}
+        onBatchEscalate={handleBatchEscalate}
         onRetry={job.reset}
         fileMeta={fileMeta}
         job={job}

@@ -156,6 +156,12 @@ export default function ProtectPage() {
     job.reset()
   }
 
+  const handleBatchEscalate = () => {
+    setFile(null)
+    setShowPreviewPassword(false)
+    job.reset()
+  }
+
   const hasPermissionsProtection = hasOwnerPassword || hasRestrictions
   const hasUnsavedChanges =
     Boolean(file) &&
@@ -226,6 +232,7 @@ export default function ProtectPage() {
           operation: 'protected',
         }}
         onReset={handleReset}
+        onBatchEscalate={handleBatchEscalate}
         onRetry={job.reset}
         hasUnsavedChanges={hasUnsavedChanges}
         fileMeta={fileMeta}

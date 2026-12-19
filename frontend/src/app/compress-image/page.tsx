@@ -98,6 +98,11 @@ export default function CompressImagePage() {
     job.reset()
   }
 
+  const handleBatchEscalate = () => {
+    setFile(null)
+    job.reset()
+  }
+
   return (
     <ToolShell
       icon={<ImageIcon className="h-5 w-5" />}
@@ -118,6 +123,7 @@ export default function CompressImagePage() {
         operation: 'compressed',
       }}
       onReset={handleReset}
+      onBatchEscalate={handleBatchEscalate}
       onRetry={job.reset}
       job={job}
       onSubmit={handleSubmit}

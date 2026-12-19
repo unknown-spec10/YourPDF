@@ -68,6 +68,12 @@ export default function RepairPage() {
     job.reset()
   }
 
+  const handleBatchEscalate = () => {
+    setFile(null)
+    clearReturnError()
+    job.reset()
+  }
+
   const deepRebuildUsed =
     job.noticeCode === 'REPAIR_DEEP_REBUILD' ||
     job.noticeCode === 'REPAIR_DEEP_REBUILD_SIGNATURES_INVALIDATED'
@@ -86,6 +92,7 @@ export default function RepairPage() {
           operation: 'repaired',
         }}
         onReset={handleReset}
+        onBatchEscalate={handleBatchEscalate}
         onRetry={job.reset}
         fileMeta={mode === 'deep' ? 'Deep rebuild' : 'Automatic staged repair'}
         job={job}

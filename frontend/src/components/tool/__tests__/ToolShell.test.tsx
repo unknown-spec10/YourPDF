@@ -199,7 +199,27 @@ function makeFiles(count: number): File[] {
   )
 }
 
+const defaultBatchConfig = {
+  endpoint: '/api/v1/compress',
+  buildFormData: (file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    return form
+  },
+  concurrency: 2,
+  operation: 'compressed',
+}
+
 function renderShell(overrides: Partial<Parameters<typeof ToolShell>[0]> = {}) {
+  const {
+    supportsBatch = true,
+    batch = defaultBatchConfig,
+    onBatchEscalate = vi.fn(),
+    ...rest
+  } = overrides
+  const batchProps = supportsBatch
+    ? { supportsBatch: true as const, batch, onBatchEscalate }
+    : { supportsBatch: false as const, batch }
   return render(
     <ToolShell
       icon={<span />}
@@ -216,18 +236,8 @@ function renderShell(overrides: Partial<Parameters<typeof ToolShell>[0]> = {}) {
       doneBody="Ready"
       downloadLabel="Download PDF"
       errorTitle="Failed"
-      supportsBatch
-      batch={{
-        endpoint: '/api/v1/compress',
-        buildFormData: (file) => {
-          const form = new FormData()
-          form.append('file', file)
-          return form
-        },
-        concurrency: 2,
-        operation: 'compressed',
-      }}
-      {...overrides}
+      {...rest}
+      {...batchProps}
     />,
   )
 }
@@ -991,6 +1001,7 @@ describe('ToolShell file picker', () => {
         downloadLabel="Download PDF"
         errorTitle="Failed"
         supportsBatch
+        onBatchEscalate={vi.fn()}
         batch={{
           endpoint: '/api/v1/compress',
           buildFormData: (file) => {
@@ -2286,6 +2297,106 @@ describe('ToolShell single-file batch escalation', () => {
     expect(onBatchEscalate).not.toHaveBeenCalled()
     expect(screen.queryByTestId('batch-queue')).toBeNull()
     expect(onReset).not.toHaveBeenCalled()
+  })
+
+  it('invokes onBatchEscalate when pasting multiple files onto an active single-file workspace', async () => {
+    const loaded = new File(['%PDF-1.4'], 'first.pdf', { type: 'application/pdf', lastModified: 100 })
+    const pastedA = new File(['%PDF-1.4'], 'pasted-a.pdf', { type: 'application/pdf', lastModified: 200 })
+    const pastedB = new File(['%PDF-1.4'], 'pasted-b.pdf', { type: 'application/pdf', lastModified: 300 })
+    const onReset = vi.fn()
+    const onBatchEscalate = vi.fn()
+
+    renderShell({
+      file: loaded,
+      onReset,
+      onBatchEscalate,
+      settings: <div data-testid="preserved-settings">Balanced preset</div>,
+    })
+
+    fireEvent.paste(window, { clipboardData: { files: [pastedA, pastedB] } })
+
+    const queue = await screen.findByTestId('batch-queue')
+    expect(queue.children).toHaveLength(2)
+    expect(screen.getByText('pasted-a.pdf')).toBeInTheDocument()
+    expect(screen.getByText('pasted-b.pdf')).toBeInTheDocument()
+    expect(screen.getByTestId('preserved-settings')).toBeInTheDocument()
+    expect(onBatchEscalate).toHaveBeenCalledTimes(1)
+    expect(mocks.clearHandoff).toHaveBeenCalledWith('/compress')
+    expect(onReset).not.toHaveBeenCalled()
+  })
+
+  it('waits for confirmation before invoking onBatchEscalate on multi-file paste with unsaved changes', async () => {
+    const loaded = new File(['%PDF-1.4'], 'first.pdf', { type: 'application/pdf', lastModified: 100 })
+    const pastedA = new File(['%PDF-1.4'], 'pasted-a.pdf', { type: 'application/pdf', lastModified: 200 })
+    const pastedB = new File(['%PDF-1.4'], 'pasted-b.pdf', { type: 'application/pdf', lastModified: 300 })
+    const onReset = vi.fn()
+    const onBatchEscalate = vi.fn()
+
+    renderShell({
+      file: loaded,
+      onReset,
+      onBatchEscalate,
+      hasUnsavedChanges: true,
+    })
+
+    fireEvent.paste(window, { clipboardData: { files: [pastedA, pastedB] } })
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+    expect(onBatchEscalate).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('batch-queue')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+    expect(onBatchEscalate).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('batch-queue')).toBeNull()
+
+    fireEvent.paste(window, { clipboardData: { files: [pastedA, pastedB] } })
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and replace' }))
+
+    const queue = await screen.findByTestId('batch-queue')
+    expect(queue.children).toHaveLength(2)
+    expect(onBatchEscalate).toHaveBeenCalledTimes(1)
+    expect(onReset).not.toHaveBeenCalled()
+  })
+
+  it('does not invoke onBatchEscalate when pasting multiple files onto an empty dropzone', async () => {
+    const pastedA = new File(['%PDF-1.4'], 'pasted-a.pdf', { type: 'application/pdf', lastModified: 200 })
+    const pastedB = new File(['%PDF-1.4'], 'pasted-b.pdf', { type: 'application/pdf', lastModified: 300 })
+    const onBatchEscalate = vi.fn()
+
+    renderShell({
+      file: null,
+      onBatchEscalate,
+    })
+
+    fireEvent.paste(window, { clipboardData: { files: [pastedA, pastedB] } })
+
+    const queue = await screen.findByTestId('batch-queue')
+    expect(queue.children).toHaveLength(2)
+    expect(onBatchEscalate).not.toHaveBeenCalled()
+  })
+
+  it('requires onBatchEscalate at compile time whenever supportsBatch is true', () => {
+    const invalidMissingEscalate = () => (
+      // @ts-expect-error supportsBatch requires onBatchEscalate
+      <ToolShell
+        icon={<span />}
+        title="Compress PDF"
+        subtitle="Reduce size"
+        file={null}
+        onFileAccepted={vi.fn()}
+        onReset={vi.fn()}
+        job={baseJob}
+        onSubmit={vi.fn()}
+        submitLabel="Compress PDF"
+        busyMessage="Compressing..."
+        doneTitle="Done"
+        doneBody="Ready"
+        downloadLabel="Download PDF"
+        errorTitle="Failed"
+        supportsBatch
+        batch={defaultBatchConfig}
+      />
+    )
+    expect(typeof invalidMissingEscalate).toBe('function')
   })
 
   it('stays in single-file mode and shows a notice when escalated files are invalid, oversized, or duplicates', async () => {

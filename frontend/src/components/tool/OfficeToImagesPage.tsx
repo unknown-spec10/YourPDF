@@ -125,6 +125,11 @@ export default function OfficeToImagesPage({
     job.reset()
   }
 
+  const handleBatchEscalate = () => {
+    setFile(null)
+    job.reset()
+  }
+
   return (
     <ToolShell
       icon={icon}
@@ -150,6 +155,7 @@ export default function OfficeToImagesPage({
         operation: 'images',
       }}
       onReset={handleReset}
+      onBatchEscalate={handleBatchEscalate}
       onRetry={job.reset}
       fileMeta={fileMeta}
       job={job}

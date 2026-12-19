@@ -94,6 +94,11 @@ export default function PdfToDocxPage() {
     job.reset()
   }
 
+  const handleBatchEscalate = () => {
+    setFile(null)
+    job.reset()
+  }
+
   return (
     <>
       <ToolShell
@@ -116,6 +121,7 @@ export default function PdfToDocxPage() {
           operation: 'converted',
         }}
         onReset={handleReset}
+        onBatchEscalate={handleBatchEscalate}
         onRetry={job.reset}
         fileMeta={fileMeta}
         job={job}

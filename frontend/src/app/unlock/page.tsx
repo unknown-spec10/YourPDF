@@ -60,6 +60,12 @@ export default function UnlockPage() {
     job.reset()
   }
 
+  const handleBatchEscalate = () => {
+    setFile(null)
+    clearReturnError()
+    job.reset()
+  }
+
   return (
     <ToolShell
         icon={<Unlock className="h-5 w-5" />}
@@ -75,6 +81,7 @@ export default function UnlockPage() {
           operation: 'unlocked',
         }}
         onReset={handleReset}
+        onBatchEscalate={handleBatchEscalate}
         onRetry={job.reset}
         fileMeta="encrypted — preview locked"
         job={job}

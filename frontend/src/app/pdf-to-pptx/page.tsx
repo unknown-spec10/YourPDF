@@ -82,6 +82,10 @@ export default function PdfToPptxPage() {
     ocr.reset()
   }
 
+  const handleBatchEscalate = () => {
+    setFile(null)
+  }
+
   return (
     <PdfToOfficePage<SlideMode>
       endpoint="/api/v1/pdf-to-pptx"
@@ -98,6 +102,7 @@ export default function PdfToPptxPage() {
       fileUrl={fileUrl}
       onFileChange={handleFileChange}
       onReset={handleReset}
+      onBatchEscalate={handleBatchEscalate}
       fileMeta={(selectedOption) =>
         `${isAllPages ? 'All pages' : `Pages ${effectivePages}`} · ${selectedOption.label}${
           selectedOption.value === 'editable' ? ` · ${ocrSummary}` : ''

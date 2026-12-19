@@ -120,6 +120,11 @@ export default function ConvertImagePage() {
     job.reset()
   }
 
+  const handleBatchEscalate = () => {
+    setFile(null)
+    job.reset()
+  }
+
   const formats: { value: ImageFormat; label: string; desc: string }[] = [
     { value: 'png', label: 'PNG', desc: 'Lossless' },
     { value: 'jpg', label: 'JPG/JPEG', desc: 'Compact' },
@@ -167,6 +172,7 @@ export default function ConvertImagePage() {
         operation: 'converted',
       }}
       onReset={handleReset}
+      onBatchEscalate={handleBatchEscalate}
       onRetry={job.reset}
       fileMeta={`to ${targetFormat.toUpperCase()}`}
       job={job}

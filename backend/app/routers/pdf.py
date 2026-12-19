@@ -28,6 +28,7 @@ from app.pdf_signatures import signature_headers_bytes, signature_headers_for
 from app.tasks import (
     MAX_SIGN_ASSETS,
     add_page_numbers_task,
+    apply_bookmarks_task,
     apply_metadata_task,
     apply_pdf_edits_task,
     apply_redaction_task,
@@ -42,6 +43,7 @@ from app.tasks import (
     flatten_pdf_task,
     html_to_pdf_task,
     images_to_pdf_task,
+    inspect_bookmarks_task,
     inspect_forms_task,
     inspect_metadata_task,
     markdown_to_pdf_task,
@@ -71,6 +73,7 @@ from app.tasks import (
     workflow_task,
 )
 from app.tasks.common import FileArtifact, cleanup_paths, output_filename, resolve_path
+from app.tasks.pdf.bookmarks.spec import parse_bookmarks_payload
 from app.tasks.pdf.edit.spec import MAX_EDIT_ASSETS, parse_annotations, parse_form_updates
 from app.tasks.pdf.enhance_scan.spec import parse_bool, parse_options
 from app.tasks.pdf.inline_ocr import InlineOcrResultBase, validate_doc_ocr_options
@@ -414,6 +417,39 @@ def metadata_apply(
         standard_fields=spec.standard_fields,
         custom_fields=spec.custom_fields,
         clear_xmp=spec.clear_xmp,
+        original_filename=file.filename,
+    )
+    headers = signature_headers_for(result.signatures_invalidated)
+    return file_response(result.output, result.download_name, headers=headers)
+
+
+@router.post("/bookmarks/inspect")
+def bookmarks_inspect(file: UploadFile = File(...)):
+    validate_pdf_upload(file)
+    relative_path = save_upload_file(file, ".pdf")
+    result = inspect_bookmarks_task(relative_path)
+    return JSONResponse(
+        content={
+            "num_pages": result.num_pages,
+            "has_signatures": result.has_signatures,
+            "bookmarks": result.bookmarks,
+            "detected_headings": result.detected_headings,
+        }
+    )
+
+
+@router.post("/bookmarks/apply")
+def bookmarks_apply(
+    file: UploadFile = File(...),
+    bookmarks: str = Form(...),
+):
+    parsed_bookmarks = parse_bookmarks_payload(bookmarks)
+    validate_pdf_upload(file)
+
+    relative_path = save_upload_file(file, ".pdf")
+    result = apply_bookmarks_task(
+        relative_path,
+        bookmarks=parsed_bookmarks,
         original_filename=file.filename,
     )
     headers = signature_headers_for(result.signatures_invalidated)

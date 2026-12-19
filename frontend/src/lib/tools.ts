@@ -2,6 +2,7 @@ import type { ComponentType } from 'react'
 import { AGGREGATE_TOOL_HREFS } from '@/lib/toolRoutes'
 import {
   AlignLeft,
+  Bookmark,
   Crop,
   Eye,
   FileCode2,
@@ -453,6 +454,29 @@ export const PDF_TOOLS: Tool[] = [
     chainPriority: 8,
     acceptsPdf: true,
     supportsMultiFile: true,
+  },
+  {
+    name: 'Edit Bookmarks',
+    description:
+      'Inspect, create, rename, nest, reorder, and delete clickable PDF bookmarks with a live page preview.',
+    href: '/bookmarks',
+    suite: 'pdf',
+    tone: 'organize',
+    keywords: [
+      'bookmarks',
+      'bookmark',
+      'outline',
+      'toc',
+      'table of contents',
+      'chapters',
+      'headings',
+      'sections',
+      'navigation',
+    ],
+    icon: Bookmark,
+    accepts: ['pdf'],
+    chainPriority: 9,
+    acceptsPdf: true,
   },
   {
     name: 'Multiple Pages per Sheet',

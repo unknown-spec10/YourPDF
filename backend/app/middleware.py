@@ -631,6 +631,8 @@ API_ROUTE_LANES: dict[str, ApiLane] = {
     "/edit/apply": LANE_HEAVY,
     "/metadata/inspect": LANE_HEAVY,
     "/metadata/apply": LANE_HEAVY,
+    "/bookmarks/inspect": LANE_HEAVY,
+    "/bookmarks/apply": LANE_HEAVY,
     "/flatten": LANE_HEAVY,
     "/nup": LANE_HEAVY,
     "/workflow/run": LANE_HEAVY,

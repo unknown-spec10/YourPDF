@@ -292,6 +292,11 @@ WORKER_BOUNDARIES = [
     ),
     (
         "backend/app/routers/pdf.py",
+        "backend/app/tasks/pdf/bookmarks/task.py",
+        [r"^\s*(from|import)\s+(pymupdf|fitz)\b", r"bookmarks\.engine", r"bookmarks import engine"],
+    ),
+    (
+        "backend/app/routers/pdf.py",
         "backend/app/tasks/pdf/compare/task.py",
         [
             r"^\s*(from|import)\s+(pymupdf|fitz|numpy)\b",

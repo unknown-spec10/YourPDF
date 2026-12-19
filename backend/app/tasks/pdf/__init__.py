@@ -24,6 +24,8 @@ from importlib import import_module
 # was lazy, `import app.tasks.pdf.markdown.engine` executed this package's __init__, which loaded
 # every PDF task — including pdf2docx and OpenCV (~1 s and ~100 MB per worker start).
 _LAZY = {
+    "BookmarkApplyResult": "app.tasks.pdf.bookmarks",
+    "BookmarkInspectResult": "app.tasks.pdf.bookmarks",
     "CompareTextResult": "app.tasks.pdf.compare",
     "CompareVisualResult": "app.tasks.pdf.compare",
     "EditPdfResult": "app.tasks.pdf.edit",
@@ -50,6 +52,7 @@ _LAZY = {
     "_pdf_text_layout": "app.tasks.pdf.text",
     "_run_ocrmypdf": "app.tasks.pdf.ocr",
     "add_page_numbers_task": "app.tasks.pdf.annotate",
+    "apply_bookmarks_task": "app.tasks.pdf.bookmarks",
     "apply_metadata_task": "app.tasks.pdf.metadata",
     "apply_pdf_edits_task": "app.tasks.pdf.edit",
     "apply_redaction_task": "app.tasks.pdf.redact",
@@ -65,6 +68,7 @@ _LAZY = {
     "flatten_pdf_task": "app.tasks.pdf.flatten",
     "html_to_pdf_task": "app.tasks.pdf.web_to_pdf",
     "images_to_pdf_task": "app.tasks.pdf.rasterise",
+    "inspect_bookmarks_task": "app.tasks.pdf.bookmarks",
     "inspect_forms_task": "app.tasks.pdf.edit",
     "inspect_metadata_task": "app.tasks.pdf.metadata",
     "markdown_to_pdf_task": "app.tasks.pdf.web_to_pdf",
@@ -95,6 +99,8 @@ _LAZY = {
 }
 
 __all__ = [
+    "BookmarkApplyResult",
+    "BookmarkInspectResult",
     "CompareTextResult",
     "CompareVisualResult",
     "EditPdfResult",
@@ -121,6 +127,7 @@ __all__ = [
     "_pdf_text_layout",
     "_run_ocrmypdf",
     "add_page_numbers_task",
+    "apply_bookmarks_task",
     "apply_metadata_task",
     "apply_pdf_edits_task",
     "apply_redaction_task",
@@ -136,6 +143,7 @@ __all__ = [
     "flatten_pdf_task",
     "html_to_pdf_task",
     "images_to_pdf_task",
+    "inspect_bookmarks_task",
     "inspect_forms_task",
     "inspect_metadata_task",
     "markdown_to_pdf_task",

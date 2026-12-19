@@ -324,6 +324,7 @@ const UNLOCK_ACTION_VERBS: Record<string, string> = {
   '/sign': 'signing',
   '/crop-pdf': 'cropping',
   '/organize': 'organizing',
+  '/bookmarks': 'editing bookmarks',
   '/compare': 'comparing',
   '/merge': 'merging',
   '/nup': 'arranging pages per sheet',

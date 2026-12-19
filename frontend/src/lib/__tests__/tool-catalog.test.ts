@@ -161,10 +161,11 @@ describe('tool catalog', () => {
     }
   })
 
-  it('chain targets cover all 27 PDF-accepting tools and exclude non-PDF inputs', () => {
+  it('chain targets cover all 28 PDF-accepting tools and exclude non-PDF inputs', () => {
     const hrefs = new Set(CHAIN_TARGETS.map((target) => target.href))
 
-    expect(CHAIN_TARGETS).toHaveLength(27)
+    expect(CHAIN_TARGETS).toHaveLength(28)
+    expect(hrefs.has('/bookmarks')).toBe(true)
     expect(hrefs.has('/nup')).toBe(true)
     expect(hrefs.has('/resize-pdf')).toBe(true)
     expect(hrefs.has('/pdf-to-xlsx')).toBe(true)

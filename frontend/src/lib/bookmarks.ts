@@ -1,0 +1,324 @@
+export const MAX_BOOKMARKS = 2000
+export const MAX_BOOKMARK_TITLE_LENGTH = 200
+export const MAX_BOOKMARK_HISTORY = 50
+
+export interface BookmarkItem {
+  id: string
+  level: number
+  title: string
+  page: number
+}
+
+export interface ApiBookmarkEntry {
+  level: number
+  title: string
+  page: number
+}
+
+export interface BookmarkInspectResponse {
+  num_pages: number
+  has_signatures: boolean
+  bookmarks: ApiBookmarkEntry[]
+  detected_headings: ApiBookmarkEntry[]
+}
+
+export interface BookmarkValidationIssue {
+  id: string | null
+  field: 'title' | 'page' | 'level' | 'count'
+  message: string
+}
+
+export type DropPosition = 'before' | 'inside' | 'after'
+
+const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]+/g
+
+export function sanitizeBookmarkTitle(raw: string): string {
+  return raw.replace(CONTROL_CHARS_RE, ' ').trim()
+}
+
+/**
+ * Enforce PyMuPDF outline nesting rules: the first entry must be level 1, and each
+ * subsequent entry may increase depth by at most 1 level.
+ */
+export function normalizeBookmarkLevels(items: BookmarkItem[]): BookmarkItem[] {
+  let prevLevel = 0
+  return items.map((item) => {
+    let level = Math.max(1, Math.floor(item.level || 1))
+    if (prevLevel === 0) {
+      level = 1
+    } else if (level > prevLevel + 1) {
+      level = prevLevel + 1
+    }
+    prevLevel = level
+    return level === item.level ? item : { ...item, level }
+  })
+}
+
+/**
+ * Return the exclusive end index of the subtree rooted at `index` (the item itself plus
+ * all consecutive following items with strictly greater `level`).
+ */
+export function getSubtreeEndIndex(items: readonly BookmarkItem[], index: number): number {
+  if (index < 0 || index >= items.length) return index
+  const rootLevel = items[index].level
+  let end = index + 1
+  while (end < items.length && items[end].level > rootLevel) {
+    end += 1
+  }
+  return end
+}
+
+export function hasBookmarkChildren(items: readonly BookmarkItem[], index: number): boolean {
+  return index >= 0 && index + 1 < items.length && items[index + 1].level > items[index].level
+}
+
+export function isHiddenByCollapse(
+  items: readonly BookmarkItem[],
+  index: number,
+  collapsedIds: ReadonlySet<string>,
+): boolean {
+  if (collapsedIds.size === 0 || index <= 0) return false
+  let requiredLevel = items[index].level
+  for (let i = index - 1; i >= 0; i -= 1) {
+    if (items[i].level < requiredLevel) {
+      if (collapsedIds.has(items[i].id)) {
+        return true
+      }
+      requiredLevel = items[i].level
+      if (requiredLevel <= 1) break
+    }
+  }
+  return false
+}
+
+export function canIndentBookmark(items: readonly BookmarkItem[], index: number): boolean {
+  return index > 0 && index < items.length && items[index].level <= items[index - 1].level
+}
+
+export function canOutdentBookmark(items: readonly BookmarkItem[], index: number): boolean {
+  return index >= 0 && index < items.length && items[index].level > 1
+}
+
+export function addSiblingBookmark(
+  items: readonly BookmarkItem[],
+  selectedIndex: number,
+  newItem: Omit<BookmarkItem, 'level'>,
+): { items: BookmarkItem[]; insertedIndex: number } {
+  if (items.length === 0 || selectedIndex < 0 || selectedIndex >= items.length) {
+    const next = [...items, { ...newItem, level: 1 }]
+    return { items: next, insertedIndex: next.length - 1 }
+  }
+  const insertAt = getSubtreeEndIndex(items, selectedIndex)
+  const level = items[selectedIndex].level
+  const next = [
+    ...items.slice(0, insertAt),
+    { ...newItem, level },
+    ...items.slice(insertAt),
+  ]
+  return { items: normalizeBookmarkLevels(next), insertedIndex: insertAt }
+}
+
+export function addChildBookmark(
+  items: readonly BookmarkItem[],
+  parentIndex: number,
+  newItem: Omit<BookmarkItem, 'level'>,
+): { items: BookmarkItem[]; insertedIndex: number } {
+  if (parentIndex < 0 || parentIndex >= items.length) {
+    return addSiblingBookmark(items, -1, newItem)
+  }
+  const insertAt = getSubtreeEndIndex(items, parentIndex)
+  const level = items[parentIndex].level + 1
+  const next = [
+    ...items.slice(0, insertAt),
+    { ...newItem, level },
+    ...items.slice(insertAt),
+  ]
+  return { items: normalizeBookmarkLevels(next), insertedIndex: insertAt }
+}
+
+export function indentBookmark(items: readonly BookmarkItem[], index: number): BookmarkItem[] {
+  if (!canIndentBookmark(items, index)) return [...items]
+  const end = getSubtreeEndIndex(items, index)
+  return items.map((item, i) => (i >= index && i < end ? { ...item, level: item.level + 1 } : item))
+}
+
+export function outdentBookmark(items: readonly BookmarkItem[], index: number): BookmarkItem[] {
+  if (!canOutdentBookmark(items, index)) return [...items]
+  const rootLevel = items[index].level
+  const end = getSubtreeEndIndex(items, index)
+  // Following siblings at the old rootLevel become children of this item unless we keep them valid;
+  // shifting the subtree up by 1 level preserves all relative nesting cleanly.
+  const next = items.map((item, i) => {
+    if (i >= index && i < end) {
+      return { ...item, level: Math.max(1, item.level - 1) }
+    }
+    return item
+  })
+  // If any immediate item after `end` was at `rootLevel`, it is now a valid child of `rootLevel - 1`.
+  void rootLevel
+  return normalizeBookmarkLevels(next)
+}
+
+export function deleteBookmarkSubtree(
+  items: readonly BookmarkItem[],
+  index: number,
+): BookmarkItem[] {
+  if (index < 0 || index >= items.length) return [...items]
+  const end = getSubtreeEndIndex(items, index)
+  const next = [...items.slice(0, index), ...items.slice(end)]
+  return normalizeBookmarkLevels(next)
+}
+
+/**
+ * Move the subtree rooted at `fromIndex` relative to `toIndex` ('before', 'inside', or 'after').
+ * Dropping a bookmark onto itself or one of its own descendants is a safe no-op.
+ */
+export function moveBookmarkSubtree(
+  items: readonly BookmarkItem[],
+  fromIndex: number,
+  toIndex: number,
+  position: DropPosition,
+): BookmarkItem[] {
+  if (
+    fromIndex < 0 ||
+    fromIndex >= items.length ||
+    toIndex < 0 ||
+    toIndex >= items.length
+  ) {
+    return [...items]
+  }
+  const fromEnd = getSubtreeEndIndex(items, fromIndex)
+  if (toIndex >= fromIndex && toIndex < fromEnd) {
+    return [...items]
+  }
+
+  const targetId = items[toIndex].id
+  const targetLevel = items[toIndex].level
+  const movedSlice = items.slice(fromIndex, fromEnd)
+  const movedRootLevel = movedSlice[0].level
+
+  const remaining = [...items.slice(0, fromIndex), ...items.slice(fromEnd)]
+  const newTargetIndex = remaining.findIndex((item) => item.id === targetId)
+  if (newTargetIndex === -1) return [...items]
+
+  let insertAt: number
+  let desiredRootLevel: number
+
+  if (position === 'before') {
+    insertAt = newTargetIndex
+    desiredRootLevel = targetLevel
+  } else if (position === 'inside') {
+    insertAt = getSubtreeEndIndex(remaining, newTargetIndex)
+    desiredRootLevel = targetLevel + 1
+  } else {
+    insertAt = getSubtreeEndIndex(remaining, newTargetIndex)
+    desiredRootLevel = targetLevel
+  }
+
+  const levelDelta = desiredRootLevel - movedRootLevel
+  const adjustedMoved = movedSlice.map((item) => ({
+    ...item,
+    level: Math.max(1, item.level + levelDelta),
+  }))
+
+  const combined = [
+    ...remaining.slice(0, insertAt),
+    ...adjustedMoved,
+    ...remaining.slice(insertAt),
+  ]
+  return normalizeBookmarkLevels(combined)
+}
+
+export function generatePerPageBookmarks(
+  numPages: number,
+  createId: () => string,
+): BookmarkItem[] {
+  const count = Math.max(0, Math.min(numPages, MAX_BOOKMARKS))
+  const result: BookmarkItem[] = []
+  for (let page = 1; page <= count; page += 1) {
+    result.push({
+      id: createId(),
+      level: 1,
+      title: `Page ${page}`,
+      page,
+    })
+  }
+  return result
+}
+
+export function validateBookmarks(
+  items: readonly BookmarkItem[],
+  numPages: number,
+): BookmarkValidationIssue[] {
+  const issues: BookmarkValidationIssue[] = []
+  if (items.length > MAX_BOOKMARKS) {
+    issues.push({
+      id: null,
+      field: 'count',
+      message: `At most ${MAX_BOOKMARKS.toLocaleString()} bookmarks are allowed per document.`,
+    })
+  }
+
+  let prevLevel = 0
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i]
+    const label = `Bookmark #${i + 1}`
+
+    if (i === 0 && item.level !== 1) {
+      issues.push({
+        id: item.id,
+        field: 'level',
+        message: 'The first bookmark must be at level 1.',
+      })
+    } else if (i > 0 && item.level > prevLevel + 1) {
+      issues.push({
+        id: item.id,
+        field: 'level',
+        message: `${label} jumps from level ${prevLevel} to level ${item.level}.`,
+      })
+    }
+    prevLevel = item.level
+
+    const cleanedTitle = sanitizeBookmarkTitle(item.title)
+    if (!cleanedTitle) {
+      issues.push({
+        id: item.id,
+        field: 'title',
+        message: `${label} needs a title.`,
+      })
+    } else if (cleanedTitle.length > MAX_BOOKMARK_TITLE_LENGTH) {
+      issues.push({
+        id: item.id,
+        field: 'title',
+        message: `${label} title must be ${MAX_BOOKMARK_TITLE_LENGTH} characters or fewer.`,
+      })
+    }
+
+    if (!Number.isInteger(item.page) || item.page < 1 || (numPages > 0 && item.page > numPages)) {
+      issues.push({
+        id: item.id,
+        field: 'page',
+        message:
+          numPages > 0
+            ? `${label} page must be between 1 and ${numPages}.`
+            : `${label} page must be 1 or greater.`,
+      })
+    }
+  }
+
+  return issues
+}
+
+export function serializeBookmarksForApi(items: readonly BookmarkItem[]): ApiBookmarkEntry[] {
+  return items.map((item) => ({
+    level: item.level,
+    title: sanitizeBookmarkTitle(item.title),
+    page: item.page,
+  }))
+}
+
+export function bookmarksSignature(items: readonly BookmarkItem[]): string {
+  return JSON.stringify(
+    items.map((item) => [item.level, item.title, item.page]),
+  )
+}

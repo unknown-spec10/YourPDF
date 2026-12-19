@@ -154,6 +154,14 @@ export default function ExtractTextPage() {
     setCopied(false)
   }
 
+  const handleBatchEscalate = () => {
+    setFile(null)
+    clearOcrError()
+    setSearchQuery('')
+    setCopied(false)
+    job.reset()
+  }
+
   const handleAdjustSettings = () => {
     clearOcrError()
     setSearchQuery('')
@@ -422,6 +430,7 @@ export default function ExtractTextPage() {
           jsonName: (forFile) => outputFileName('extracted', forFile.name, '.txt'),
         }}
         onReset={handleReset}
+        onBatchEscalate={handleBatchEscalate}
         onRetry={handleAdjustSettings}
         fileMeta={fileMeta}
         job={shellJob}

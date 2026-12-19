@@ -123,6 +123,13 @@ export default function PdfToMarkdownPage() {
     job.reset()
   }
 
+  const handleBatchEscalate = () => {
+    setFile(null)
+    clearOcrError()
+    setCopied(false)
+    setTab('preview')
+    job.reset()
+  }
   const hasUnsavedChanges =
     (Boolean(file) || batchActive) &&
     (effectivePages.toLowerCase() !== 'all' || includeImages || !pageSeparators)
@@ -340,6 +347,7 @@ export default function PdfToMarkdownPage() {
         jsonName: (forFile) => outputFileName('markdown', forFile.name, '.md'),
       }}
       onReset={handleReset}
+      onBatchEscalate={handleBatchEscalate}
       onRetry={handleRetry}
       replaceAccept="application/pdf,.pdf"
       fileMeta={`${pages || 'all'} pages${includeImages ? ' · images in ZIP' : ''}`}

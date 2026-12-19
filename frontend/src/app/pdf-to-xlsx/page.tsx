@@ -78,6 +78,11 @@ export default function PdfToXlsxPage() {
     ocr.reset()
   }
 
+  const handleBatchEscalate = () => {
+    setFile(null)
+    clearOcrError()
+  }
+
   const getDoneOverride = ({
     file: doneFile,
     noticeCode,
@@ -152,6 +157,7 @@ export default function PdfToXlsxPage() {
       fileUrl={fileUrl}
       onFileChange={handleFileChange}
       onReset={handleReset}
+      onBatchEscalate={handleBatchEscalate}
       onBatchModeChange={setBatchActive}
       hasUnsavedChanges={effectivePages.toLowerCase() !== 'all' || ocr.hasChanges}
       fileMeta={(selectedOption) =>

@@ -105,6 +105,10 @@ export default function CompressImagePage() {
     job.reset()
   }
 
+  const handleBatchEscalate = () => {
+    setFile(null)
+    job.reset()
+  }
   const hasUnsavedChanges =
     (Boolean(file) || batchActive) &&
     (mode !== 'preset' ||
@@ -135,6 +139,7 @@ export default function CompressImagePage() {
         operation: 'compressed',
       }}
       onReset={handleReset}
+      onBatchEscalate={handleBatchEscalate}
       onRetry={job.reset}
       job={job}
       onSubmit={handleSubmit}

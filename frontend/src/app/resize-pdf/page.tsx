@@ -257,6 +257,15 @@ export default function ResizePdfPage() {
     setFile(null)
     setPageSizes({})
     setCurrentPage(1)
+    setPagesInput('all')
+    setFormError(null)
+    job.reset()
+  }
+
+  const handleBatchEscalate = () => {
+    setFile(null)
+    setPageSizes({})
+    setCurrentPage(1)
     setFormError(null)
     job.reset()
   }
@@ -346,6 +355,7 @@ export default function ResizePdfPage() {
         operation: 'resized',
       }}
       onReset={handleReset}
+      onBatchEscalate={handleBatchEscalate}
       onRetry={job.reset}
       hasUnsavedChanges={hasUnsavedChanges}
       fileMeta={fileMetaParts.join(' · ')}

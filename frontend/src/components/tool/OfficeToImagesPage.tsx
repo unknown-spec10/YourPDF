@@ -130,6 +130,10 @@ export default function OfficeToImagesPage({
     job.reset()
   }
 
+  const handleBatchEscalate = () => {
+    setFile(null)
+    job.reset()
+  }
   const hasUnsavedChanges =
     (Boolean(file) || batchActive) &&
     (format !== 'png' ||
@@ -164,6 +168,7 @@ export default function OfficeToImagesPage({
         operation: 'images',
       }}
       onReset={handleReset}
+      onBatchEscalate={handleBatchEscalate}
       onRetry={job.reset}
       fileMeta={fileMeta}
       job={job}

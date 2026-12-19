@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { Key, Unlock } from 'lucide-react'
 import {
   ReturnContinueButton,
@@ -69,6 +69,18 @@ export default function UnlockPage() {
     job.reset()
   }
 
+  const handleBatchModeChange = useCallback(
+    (active: boolean) => {
+      if (active) clearReturnTool()
+    },
+    [clearReturnTool],
+  )
+
+  const handleBatchEscalate = () => {
+    setFile(null)
+    job.reset()
+  }
+
   return (
     <ToolShell
         icon={<Unlock className="h-5 w-5" />}
@@ -83,8 +95,9 @@ export default function UnlockPage() {
           concurrency: LIGHT_BATCH_CONCURRENCY,
           operation: 'unlocked',
         }}
-        onBatchEscalate={clearReturnTool}
         onReset={handleReset}
+        onBatchModeChange={handleBatchModeChange}
+        onBatchEscalate={handleBatchEscalate}
         onRetry={job.reset}
         fileMeta="encrypted — preview locked"
         job={job}

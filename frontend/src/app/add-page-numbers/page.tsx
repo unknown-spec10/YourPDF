@@ -701,6 +701,14 @@ export default function AddPageNumbersPage() {
     job.reset()
   }
 
+  const handleBatchEscalate = () => {
+    setFile(null)
+    setViewedPage(1)
+    setFormError(null)
+    setIsZoomOpen(false)
+    job.reset()
+  }
+
   const buildOverlayStyle = (effectivePosition: PageNumberPosition) =>
     ({
       top: effectivePosition.startsWith('top')
@@ -851,6 +859,7 @@ export default function AddPageNumbersPage() {
           operation: continuousBates ? 'bates' : 'numbered',
         }}
         onBatchModeChange={setBatchModeActive}
+        onBatchEscalate={handleBatchEscalate}
         onReset={handleReset}
         onRetry={job.reset}
         hasUnsavedChanges={hasUnsavedChanges}

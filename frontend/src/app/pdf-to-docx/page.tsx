@@ -95,6 +95,10 @@ export default function PdfToDocxPage() {
     job.reset()
   }
 
+  const handleBatchEscalate = () => {
+    setFile(null)
+    job.reset()
+  }
   const hasUnsavedChanges =
     (Boolean(file) || batchActive) &&
     (effectivePages.toLowerCase() !== 'all' || ocr.hasChanges)
@@ -122,6 +126,7 @@ export default function PdfToDocxPage() {
           operation: 'converted',
         }}
         onReset={handleReset}
+        onBatchEscalate={handleBatchEscalate}
         onRetry={job.reset}
         fileMeta={fileMeta}
         job={job}

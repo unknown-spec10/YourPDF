@@ -124,6 +124,10 @@ export default function ConvertImagePage() {
     job.reset()
   }
 
+  const handleBatchEscalate = () => {
+    setFile(null)
+    job.reset()
+  }
   const hasUnsavedChanges =
     (Boolean(file) || batchActive) &&
     (targetFormat !== 'png' ||
@@ -181,6 +185,7 @@ export default function ConvertImagePage() {
         operation: 'converted',
       }}
       onReset={handleReset}
+      onBatchEscalate={handleBatchEscalate}
       onRetry={job.reset}
       fileMeta={`to ${targetFormat.toUpperCase()}`}
       job={job}

@@ -84,6 +84,10 @@ export default function PdfToImagesPage() {
     job.reset()
   }
 
+  const handleBatchEscalate = () => {
+    setFile(null)
+    job.reset()
+  }
   const hasUnsavedChanges =
     (Boolean(file) || batchActive) &&
     (mode !== 'pages' ||
@@ -132,6 +136,7 @@ export default function PdfToImagesPage() {
         operation: 'images',
       }}
       onReset={handleReset}
+      onBatchEscalate={handleBatchEscalate}
       onRetry={job.reset}
       fileMeta={fileMeta}
       job={job}

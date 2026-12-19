@@ -102,6 +102,10 @@ export default function CompressPage() {
     job.reset()
   }
 
+  const handleBatchEscalate = () => {
+    setFile(null)
+    job.reset()
+  }
   const hasUnsavedChanges =
     (Boolean(file) || batchActive) &&
     (presetId !== DEFAULT_COMPRESSION_PRESET ||
@@ -132,6 +136,7 @@ export default function CompressPage() {
           operation: 'compressed',
         }}
         onReset={handleReset}
+        onBatchEscalate={handleBatchEscalate}
         onRetry={job.reset}
         fileMeta={fileMeta}
         job={job}

@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { ChevronDown, ChevronUp, Eye } from 'lucide-react'
 import OcrLanguagePicker from '@/components/ocr/OcrLanguagePicker'
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
@@ -197,6 +197,18 @@ export default function OcrPage() {
     job.reset()
   }
 
+  const handleBatchModeChange = useCallback(
+    (active: boolean) => {
+      setBatchActive(active)
+      if (active) clearReturnTool()
+    },
+    [clearReturnTool],
+  )
+
+  const handleBatchEscalate = () => {
+    setFile(null)
+    job.reset()
+  }
   const hasUnsavedChanges =
     (Boolean(file) || batchActive) &&
     (selectedLanguages.length !== 1 ||
@@ -219,8 +231,7 @@ export default function OcrPage() {
         file={file}
         onFileAccepted={handleFileAccepted}
         onFileUnlocked={handleFileUnlocked}
-        onBatchEscalate={clearReturnTool}
-        onBatchModeChange={setBatchActive}
+        onBatchModeChange={handleBatchModeChange}
         hasUnsavedChanges={hasUnsavedChanges}
         supportsBatch
         batch={{
@@ -243,6 +254,7 @@ export default function OcrPage() {
           operation: 'ocr',
         }}
         onReset={handleReset}
+        onBatchEscalate={handleBatchEscalate}
         onRetry={handleRetry}
         fileMeta={`${preprocess ? 'Clean + ' : ''}${commaLanguageLabels || 'No language'}`}
         job={job}

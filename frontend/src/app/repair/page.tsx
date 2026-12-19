@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { FileText, Wrench } from 'lucide-react'
 import {
   ReturnContinueButton,
@@ -86,6 +86,18 @@ export default function RepairPage() {
     job.reset()
   }
 
+  const handleBatchModeChange = useCallback(
+    (active: boolean) => {
+      if (active) clearReturnTool()
+    },
+    [clearReturnTool],
+  )
+
+  const handleBatchEscalate = () => {
+    setFile(null)
+    job.reset()
+  }
+
   const deepRebuildUsed =
     job.noticeCode === 'REPAIR_DEEP_REBUILD' ||
     job.noticeCode === 'REPAIR_DEEP_REBUILD_SIGNATURES_INVALIDATED'
@@ -104,8 +116,9 @@ export default function RepairPage() {
           buildFormData: (forFile) => buildSingleFileFormData(forFile, { mode }),
           operation: 'repaired',
         }}
-        onBatchEscalate={clearReturnTool}
         onReset={handleReset}
+        onBatchModeChange={handleBatchModeChange}
+        onBatchEscalate={handleBatchEscalate}
         onRetry={job.reset}
         fileMeta={mode === 'deep' ? 'Deep rebuild' : 'Automatic staged repair'}
         job={job}

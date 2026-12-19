@@ -62,6 +62,7 @@ export interface PdfToOfficePageProps<TMode extends string> {
   ) => PdfToOfficeDoneOverride | null | undefined
   onStateTransition?: () => void
   onReset?: () => void
+  onBatchEscalate?: () => void
   onBatchModeChange?: (active: boolean) => void
   hasUnsavedChanges?: boolean
 }
@@ -102,6 +103,7 @@ export function PdfToOfficePage<TMode extends string>({
   getDoneOverride,
   onStateTransition,
   onReset,
+  onBatchEscalate,
   onBatchModeChange,
   hasUnsavedChanges,
 }: PdfToOfficePageProps<TMode>) {
@@ -189,6 +191,20 @@ export function PdfToOfficePage<TMode extends string>({
     job.reset()
   }
 
+  const handleBatchEscalate = () => {
+    if (isControlledFile) {
+      if (onBatchEscalate) {
+        onBatchEscalate()
+      } else {
+        onFileChange?.(null)
+      }
+    } else {
+      setInternalFile(null)
+      onBatchEscalate?.()
+    }
+    onStateTransition?.()
+    job.reset()
+  }
   const resolvedHasUnsavedChanges =
     (Boolean(file) || batchActive) && (mode !== defaultMode || Boolean(hasUnsavedChanges))
 
@@ -208,6 +224,7 @@ export function PdfToOfficePage<TMode extends string>({
       onFileAccepted={handleFileAccepted}
       supportsBatch
       batch={batch}
+      onBatchEscalate={handleBatchEscalate}
       onReset={handleReset}
       onRetry={handleRetry}
       onBatchModeChange={handleBatchModeChange}

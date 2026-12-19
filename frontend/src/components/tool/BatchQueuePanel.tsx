@@ -123,9 +123,11 @@ export default function BatchQueuePanel({
       if (!currentItem) return
 
       if (currentItem.status === 'queued') {
-        pendingUnlocksRef.current.delete(currentItem.id)
-        batchJob.replaceFile(currentItem.id, unlockedFile)
-        return
+        if (batchJob.replaceFile(currentItem.id, unlockedFile)) {
+          pendingUnlocksRef.current.delete(currentItem.id)
+          return
+        }
+        // The row moved on to processing before this replacement landed; defer below.
       }
 
       const shouldAutoRetry =
@@ -133,7 +135,11 @@ export default function BatchQueuePanel({
         currentItem.errorCode === 'ENCRYPTED_PDF' &&
         canStart
 
-      if (currentItem.status === 'processing' || batchJob.isRunning) {
+      if (
+        currentItem.status === 'processing' ||
+        currentItem.status === 'queued' ||
+        batchJob.isRunning
+      ) {
         const previous = pendingUnlocksRef.current.get(currentItem.id)
         pendingUnlocksRef.current.set(currentItem.id, {
           file: unlockedFile,
@@ -170,7 +176,14 @@ export default function BatchQueuePanel({
     for (const [itemId, entry] of pending) {
       const current = itemsById.get(itemId)
       if (!current) continue
-      batchJob.replaceFile(itemId, entry.file)
+      if (!batchJob.replaceFile(itemId, entry.file)) {
+        const previous = pendingUnlocksRef.current.get(itemId)
+        pendingUnlocksRef.current.set(itemId, {
+          file: entry.file,
+          shouldAutoRetry: Boolean(previous?.shouldAutoRetry) || entry.shouldAutoRetry,
+        })
+        continue
+      }
       const isEncryptedError =
         current.status === 'error' && current.errorCode === 'ENCRYPTED_PDF'
       if (

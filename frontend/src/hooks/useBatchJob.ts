@@ -104,7 +104,8 @@ export interface BatchJob {
   clearZipError: () => void
   addFiles: (incoming: File[]) => AddFilesResult
   removeFile: (id: string) => void
-  replaceFile: (id: string, file: File) => void
+  /** Replace a row file in place. Returns false when the row is processing or gone. */
+  replaceFile: (id: string, file: File) => boolean
   start: () => Promise<void>
   retryFailed: () => Promise<void>
   retryItems: (ids: string[]) => Promise<void>
@@ -376,8 +377,8 @@ export function useBatchJob({
   const replaceFile = useCallback(
     (id: string, nextFile: File) => {
       const target = itemsRef.current.find((item) => item.id === id)
-      if (!target || target.status === 'processing') return
-      if (runningRef.current && target.status !== 'queued') return
+      if (!target || target.status === 'processing') return false
+      if (runningRef.current && target.status !== 'queued') return false
       revoke(target)
       setDownloadedIds((prev) => {
         if (!prev.has(id)) return prev
@@ -392,6 +393,7 @@ export function useBatchJob({
           item.id === id ? { id: item.id, file: nextFile, status: 'queued' } : item,
         ),
       )
+      return true
     },
     [commit, revoke],
   )

@@ -1443,17 +1443,23 @@ describe('useBatchJob', () => {
     const replacementB = new File(['%PDF-1.4 unlocked'], 'b.pdf', { type: 'application/pdf' })
 
     // Processing row and missing row must remain untouched.
+    let processingReplaced = true
+    let missingReplaced = true
     act(() => {
-      result.current.replaceFile(result.current.items[0].id, replacementA)
-      result.current.replaceFile('missing-id', replacementA)
+      processingReplaced = result.current.replaceFile(result.current.items[0].id, replacementA)
+      missingReplaced = result.current.replaceFile('missing-id', replacementA)
     })
+    expect(processingReplaced).toBe(false)
+    expect(missingReplaced).toBe(false)
     expect(result.current.items[0].file).toBe(originalA)
     expect(result.current.items[0].status).toBe('processing')
 
     // Still-queued row updates immediately while the run is active.
+    let queuedReplaced = false
     act(() => {
-      result.current.replaceFile(result.current.items[1].id, replacementB)
+      queuedReplaced = result.current.replaceFile(result.current.items[1].id, replacementB)
     })
+    expect(queuedReplaced).toBe(true)
     expect(result.current.items[1].file).toBe(replacementB)
     expect(result.current.items[1].status).toBe('queued')
 

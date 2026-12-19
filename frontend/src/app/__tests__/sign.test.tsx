@@ -662,6 +662,11 @@ describe('Sign PDF multi-field workspace', () => {
 
     // Place two fields and undo once so both past and future are non-empty
     fireEvent.click(stage, { clientX: 200, clientY: 300 })
+    fireEvent.click(
+      within(screen.getByRole('group', { name: 'Field tools' })).getByRole('button', {
+        name: 'Signature',
+      }),
+    )
     fireEvent.click(stage, { clientX: 300, clientY: 400 })
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
     expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled()
@@ -1060,7 +1065,9 @@ describe('Sign PDF multi-field workspace', () => {
       })
 
       // Place MAX_PLACEMENTS (100) signature fields on page 1
+      const signatureToolBtn = screen.getByRole('button', { name: 'Signature' })
       for (let i = 0; i < MAX_PLACEMENTS; i++) {
+        if (i > 0) fireEvent.click(signatureToolBtn)
         fireEvent.click(stage, {
           clientX: 50 + (i % 10) * 40,
           clientY: 50 + Math.floor(i / 10) * 60,
@@ -1102,7 +1109,151 @@ describe('Sign PDF multi-field workspace', () => {
       rafSpy.mockRestore()
       cancelRafSpy.mockRestore()
     }
-  }, 15_000)
+  }, 30_000)
+
+  it('toggles armed tools off, exposes a Select cursor button, and disarms after placement so empty canvas clicks deselect', async () => {
+    seedSavedSignature()
+
+    render(<SignPage />)
+    dropPdf()
+
+    const stage = await screen.findByTestId('sign-preview-stage')
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 500,
+      height: 700,
+      right: 500,
+      bottom: 700,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    })
+
+    const selectBtn = screen.getByRole('button', { name: 'Select' })
+    const signatureBtn = screen.getByRole('button', { name: 'Signature' })
+    const dateBtn = screen.getByRole('button', { name: 'Date' })
+
+    // Signature starts armed -> clicking Signature again disarms it and activates Select
+    expect(signatureBtn).toHaveAttribute('aria-pressed', 'true')
+    expect(selectBtn).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(signatureBtn)
+    expect(signatureBtn).toHaveAttribute('aria-pressed', 'false')
+    expect(selectBtn).toHaveAttribute('aria-pressed', 'true')
+    expect(stage).toHaveClass('cursor-default')
+
+    // Arm Date, place it on the stage -> Date auto-disarms and Select becomes active
+    fireEvent.click(dateBtn)
+    expect(dateBtn).toHaveAttribute('aria-pressed', 'true')
+    expect(stage).toHaveClass('cursor-crosshair')
+
+    fireEvent.click(stage, { clientX: 250, clientY: 350 })
+    expect(screen.getAllByTestId('placed-field-date')).toHaveLength(1)
+    expect(dateBtn).toHaveAttribute('aria-pressed', 'false')
+    expect(selectBtn).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByLabelText('Date text')).toBeInTheDocument()
+
+    // Clicking empty canvas clears selection instead of stamping a duplicate
+    fireEvent.click(stage, { clientX: 100, clientY: 100 })
+    expect(screen.getAllByTestId('placed-field-date')).toHaveLength(1)
+    expect(screen.queryByLabelText('Date text')).not.toBeInTheDocument()
+
+    // Clicking Select explicitly disarms an armed tool
+    fireEvent.click(dateBtn)
+    expect(dateBtn).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(selectBtn)
+    expect(dateBtn).toHaveAttribute('aria-pressed', 'false')
+    expect(selectBtn).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('handles Escape in priority order: close studio, then disarm tool, then clear selected field', async () => {
+    seedSavedSignature()
+
+    render(<SignPage />)
+    dropPdf()
+
+    const stage = await screen.findByTestId('sign-preview-stage')
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 500,
+      height: 700,
+      right: 500,
+      bottom: 700,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    })
+
+    // Place a Date field (selected), then arm Text, then open the Signature Studio
+    fireEvent.click(screen.getByRole('button', { name: 'Date' }))
+    fireEvent.click(stage, { clientX: 250, clientY: 350 })
+    expect(screen.getByLabelText('Date text')).toBeInTheDocument()
+
+    const textBtn = screen.getByRole('button', { name: 'Text' })
+    fireEvent.click(textBtn)
+    expect(textBtn).toHaveAttribute('aria-pressed', 'true')
+
+    fireEvent.click(screen.getByRole('button', { name: '+ New' }))
+    expect(screen.getByRole('tab', { name: 'Draw' })).toBeInTheDocument()
+
+    // 1st Escape: closes studio only; Text stays armed and Date stays selected
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByRole('tab', { name: 'Draw' })).not.toBeInTheDocument()
+    expect(textBtn).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByLabelText('Date text')).toBeInTheDocument()
+
+    // 2nd Escape: disarms Text tool; Date stays selected
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(textBtn).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByRole('button', { name: 'Select' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByLabelText('Date text')).toBeInTheDocument()
+
+    // 3rd Escape: clears selected field
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByLabelText('Date text')).not.toBeInTheDocument()
+  })
+
+  it('renders Retry and Replace file actions on pageError fallback and recovers when Retry succeeds', async () => {
+    seedSavedSignature()
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, status: 500, blob: async () => new Blob() })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        blob: async () => new Blob(['png'], { type: 'image/png' }),
+      })
+    global.fetch = fetchMock as unknown as typeof fetch
+
+    render(<SignPage />)
+    dropPdf()
+
+    // Initial server fallback fails -> pageError panel renders with Retry and Replace file
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    const errorMsg = await screen.findByText(/Invalid PDF structure/i)
+    const alert = errorMsg.closest('[role="alert"]') as HTMLElement
+    expect(alert).not.toBeNull()
+    const retryBtn = within(alert).getByRole('button', { name: 'Retry' })
+    const replaceBtn = within(alert).getByRole('button', { name: 'Replace file' })
+    expect(retryBtn).toBeInTheDocument()
+    expect(replaceBtn).toBeInTheDocument()
+
+    // Clicking Retry re-attempts rendering and succeeds
+    fireEvent.click(retryBtn)
+    expect(await screen.findByTestId('sign-preview-stage')).toBeInTheDocument()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+
+    // Verify Replace file resets the workspace back to the dropzone when in error state
+    fetchMock.mockResolvedValue({ ok: false, status: 500, blob: async () => new Blob() })
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+    dropPdf()
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
+    const errorMsg2 = await screen.findByText(/Invalid PDF structure/i)
+    const alert2 = errorMsg2.closest('[role="alert"]') as HTMLElement
+    fireEvent.click(within(alert2).getByRole('button', { name: 'Replace file' }))
+    expect(await screen.findByRole('button', { name: /drop/i })).toBeInTheDocument()
+  })
 })
 
 function stubMobileViewport(matches: boolean) {

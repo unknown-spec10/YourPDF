@@ -16,6 +16,7 @@ import {
   Upload,
   Check,
   CalendarDays,
+  MousePointer2,
   Trash2,
   X,
 } from 'lucide-react'
@@ -777,6 +778,7 @@ export default function SignPage() {
   const [stageWidth, setStageWidth] = useState(560)
   const [pageLoading, setPageLoading] = useState(false)
   const [renderError, setRenderError] = useState<string | null>(null)
+  const [renderRetryCount, setRenderRetryCount] = useState(0)
   // Server-rendered page image used only when local pdf.js rendering/parsing
   // fails (the pre-local-preview behavior): pdf.js renders some files poorly
   // that Poppler handles, and placement must not be blocked for them.
@@ -910,6 +912,7 @@ export default function SignPage() {
     setFallbackNumPages(null)
     setPageAspect(null)
     setRenderError(null)
+    setRenderRetryCount(0)
     setServerPageUrl(null)
     setPageLoading(false)
   }, [file])
@@ -925,7 +928,7 @@ export default function SignPage() {
     return () => {
       controller.abort()
     }
-  }, [file, docError, isEncrypted])
+  }, [file, docError, isEncrypted, renderRetryCount])
 
   // Track the rendered stage width so canvas resolution stays crisp on resize.
   useEffect(() => {
@@ -1013,7 +1016,7 @@ export default function SignPage() {
       cancelled = true
       task?.cancel()
     }
-  }, [doc, docPageCount, previewPage, stageWidth])
+  }, [doc, docPageCount, previewPage, stageWidth, renderRetryCount])
 
   // Server-image fallback when local rendering/parsing fails but the file is
   // otherwise usable (pdf.js render failure, or pdf.js parse failure with a
@@ -1050,7 +1053,13 @@ export default function SignPage() {
       alive = false
       if (createdUrl) URL.revokeObjectURL(createdUrl)
     }
-  }, [needsServerFallback, file, previewPage])
+  }, [needsServerFallback, file, previewPage, renderRetryCount])
+
+  const handleRetryPageRender = () => {
+    setRenderError(null)
+    setServerPageUrl(null)
+    setRenderRetryCount((count) => count + 1)
+  }
 
   const job = useFileJob<SignArgs>(signSubmitter)
   const { submit, reset } = job
@@ -1146,10 +1155,21 @@ export default function SignPage() {
     }
   }
 
+  const handleDisarmTool = () => {
+    setFormError(null)
+    setArmedTool(null)
+    setStudioOpen(false)
+  }
+
   const handleSelectTool = (tool: FieldType) => {
     setFormError(null)
     if (tool === 'signature' || tool === 'initials') {
       const matching = savedLibrary.find((a) => a.kind === tool)
+      if (armedTool === tool && (matching || studioOpen)) {
+        setArmedTool(null)
+        setStudioOpen(false)
+        return
+      }
       if (matching) {
         setArmedTool(tool)
         setArmedAssetId(matching.id)
@@ -1160,6 +1180,11 @@ export default function SignPage() {
         setStudioOpen(true)
         setMobileSettingsOpen(true)
       }
+      return
+    }
+    if (armedTool === tool) {
+      setArmedTool(null)
+      setStudioOpen(false)
       return
     }
     setArmedTool(tool)
@@ -1261,6 +1286,7 @@ export default function SignPage() {
   const handleStageClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!placeRef.current) return
     if (!armedTool) {
+      selectedFieldIdRef.current = null
       setSelectedFieldId(null)
       return
     }
@@ -1300,7 +1326,9 @@ export default function SignPage() {
       }
       fieldsRef.current = [...fieldsRef.current, newField]
       dispatchFields({ type: 'add', field: newField })
+      selectedFieldIdRef.current = newField.id
       setSelectedFieldId(newField.id)
+      setArmedTool(null)
       setRepeatSpec('')
       setRepeatError(null)
       setRepeatNotice(null)
@@ -1322,7 +1350,9 @@ export default function SignPage() {
     }
     fieldsRef.current = [...fieldsRef.current, newField]
     dispatchFields({ type: 'add', field: newField })
+    selectedFieldIdRef.current = newField.id
     setSelectedFieldId(newField.id)
+    setArmedTool(null)
     setRepeatSpec('')
     setRepeatError(null)
     setRepeatNotice(null)
@@ -1657,6 +1687,7 @@ export default function SignPage() {
     setFallbackNumPages(null)
     setPageAspect(null)
     setRenderError(null)
+    setRenderRetryCount(0)
     setServerPageUrl(null)
     resetWorkspace()
     reset()
@@ -1719,11 +1750,22 @@ export default function SignPage() {
   )
 
   const handleEscapeOverlay = useCallback(() => {
-    if (!studioOpen) return false
-    setStudioOpen(false)
-    requestAnimationFrame(() => studioToggleRef.current?.focus())
-    return true
-  }, [studioOpen])
+    if (studioOpen) {
+      setStudioOpen(false)
+      requestAnimationFrame(() => studioToggleRef.current?.focus())
+      return true
+    }
+    if (armedTool !== null) {
+      setArmedTool(null)
+      return true
+    }
+    if (selectedFieldId !== null) {
+      selectedFieldIdRef.current = null
+      setSelectedFieldId(null)
+      return true
+    }
+    return false
+  }, [studioOpen, armedTool, selectedFieldId])
 
   const fieldTools: { id: FieldType; label: string; icon: React.ReactNode }[] = [
     { id: 'signature', label: 'Signature', icon: <PenLine className="h-4 w-4" /> },
@@ -1776,6 +1818,19 @@ export default function SignPage() {
                 data-testid="sign-mobile-quick-bar"
                 className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto no-scrollbar py-0.5"
               >
+                <button
+                  type="button"
+                  aria-pressed={armedTool === null}
+                  onClick={handleDisarmTool}
+                  className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
+                    armedTool === null
+                      ? 'border-accent bg-accent/15 text-accent-text'
+                      : 'border-card-border bg-surface text-muted hover:text-foreground'
+                  }`}
+                >
+                  <MousePointer2 className="h-4 w-4" aria-hidden="true" />
+                  <span>Select</span>
+                </button>
                 {fieldTools.map((tool) => {
                   const active = armedTool === tool.id
                   return (
@@ -1859,6 +1914,19 @@ export default function SignPage() {
                 01 — Add fields
               </h2>
               <div className="grid grid-cols-3 gap-2" role="group" aria-label="Field tools">
+                <button
+                  type="button"
+                  aria-pressed={armedTool === null}
+                  onClick={handleDisarmTool}
+                  className={`flex flex-col items-center justify-center gap-1.5 rounded-lg border px-2 py-2.5 text-xs font-medium transition-colors cursor-pointer ${
+                    armedTool === null
+                      ? 'border-accent bg-accent/15 text-accent-text'
+                      : 'border-border bg-surface-2/60 text-muted hover:bg-surface-2 hover:text-foreground'
+                  }`}
+                >
+                  <MousePointer2 className="h-4 w-4" aria-hidden="true" />
+                  <span>Select</span>
+                </button>
                 {fieldTools.map((tool) => {
                   const active = armedTool === tool.id
                   return (
@@ -2468,9 +2536,28 @@ export default function SignPage() {
                     />
                   </div>
                 ) : pageError && !serverPageUrl ? (
-                  <div className="flex min-h-[280px] flex-col items-center justify-center gap-2 text-center">
-                    <AlertTriangle className="h-6 w-6 text-danger" />
+                  <div
+                    role="alert"
+                    className="flex min-h-[280px] flex-col items-center justify-center gap-3 px-4 text-center"
+                  >
+                    <AlertTriangle className="h-6 w-6 text-danger" aria-hidden="true" />
                     <p className="text-sm text-muted max-w-[36ch]">{pageError}</p>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleRetryPageRender}
+                        className="inline-flex h-9 cursor-pointer items-center justify-center rounded-lg border border-border bg-surface px-3.5 text-xs font-medium text-foreground shadow-sm transition-colors hover:bg-surface-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      >
+                        Retry
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleReset}
+                        className="inline-flex h-9 cursor-pointer items-center justify-center rounded-lg border border-border bg-surface-2 px-3.5 text-xs font-medium text-muted transition-colors hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      >
+                        Replace file
+                      </button>
+                    </div>
                   </div>
                 ) : doc || serverPageUrl ? (
                   <div

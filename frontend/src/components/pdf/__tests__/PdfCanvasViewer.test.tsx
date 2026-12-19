@@ -472,6 +472,70 @@ describe('PdfPageCanvas lazy TextLayer, HiDPI pixel caps, and memoization', () =
     unmount()
     expect(registerScrollToPage).toHaveBeenLastCalledWith(null)
   })
+
+  it('reports the most visible page via optional onActivePageChange when scrolling', async () => {
+    const mockDoc = {
+      numPages: 3,
+      getPage: vi.fn().mockResolvedValue({
+        getViewport: () => ({ width: 500, height: 800, scale: 1 }),
+        render: () => ({ promise: Promise.resolve(), cancel: vi.fn() }),
+        getTextContent: () => Promise.resolve({ items: [] }),
+      }),
+    } as unknown as PDFDocumentProxy
+
+    vi.spyOn(pdfjsModule, 'loadPdfjs').mockResolvedValue({
+      getDocument: () => ({
+        promise: Promise.resolve(mockDoc),
+        destroy: vi.fn().mockResolvedValue(undefined),
+      }),
+    } as unknown as Awaited<ReturnType<typeof pdfjsModule.loadPdfjs>>)
+
+    const onActivePageChange = vi.fn()
+    const file = new File(['%PDF-1.4'], 'multi-scroll.pdf', { type: 'application/pdf' })
+    file.arrayBuffer = vi.fn().mockResolvedValue(new ArrayBuffer(8))
+
+    const { container } = render(
+      <PdfCanvasViewer
+        file={file}
+        mode="idle"
+        onActivePageChange={onActivePageChange}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-page-index="2"]')).not.toBeNull()
+    })
+
+    const scrollRegion = container.firstElementChild as HTMLElement
+    const page0 = container.querySelector('[data-page-index="0"]') as HTMLElement
+    const page1 = container.querySelector('[data-page-index="1"]') as HTMLElement
+    const page2 = container.querySelector('[data-page-index="2"]') as HTMLElement
+
+    const makeRect = (top: number, height: number): DOMRect =>
+      ({
+        top,
+        bottom: top + height,
+        left: 0,
+        right: 500,
+        width: 500,
+        height,
+        x: 0,
+        y: top,
+        toJSON: () => ({}),
+      }) as DOMRect
+
+    vi.spyOn(scrollRegion, 'getBoundingClientRect').mockReturnValue(makeRect(0, 600))
+    // Simulate scrolled to page 2 (index 2 covers 500px of viewport, page 1 covers 80px)
+    vi.spyOn(page0, 'getBoundingClientRect').mockReturnValue(makeRect(-1500, 700))
+    vi.spyOn(page1, 'getBoundingClientRect').mockReturnValue(makeRect(-620, 700))
+    vi.spyOn(page2, 'getBoundingClientRect').mockReturnValue(makeRect(100, 700))
+
+    fireEvent.scroll(scrollRegion)
+
+    await waitFor(() => {
+      expect(onActivePageChange).toHaveBeenLastCalledWith(2)
+    })
+  })
 })
 
 describe('PdfPageCanvas shared bidirectional visibility and offscreen eviction', () => {

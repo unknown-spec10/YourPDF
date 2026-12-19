@@ -73,6 +73,7 @@ interface PdfCanvasViewerProps {
   onPointClick?: (pageIndex: number, point: NormalizedPoint) => void
   onTextSelection?: (pageIndex: number, rects: NormalizedRect[]) => void
   onDocumentLoaded?: (pageCount: number) => void
+  onActivePageChange?: (pageIndex: number) => void
   ariaLabel?: string
   textLayerAriaLabel?: (pageNumber: number) => string
   hideZoomControls?: boolean
@@ -685,6 +686,7 @@ export default function PdfCanvasViewer({
   onPointClick,
   onTextSelection,
   onDocumentLoaded,
+  onActivePageChange,
   ariaLabel,
   textLayerAriaLabel,
   hideZoomControls = false,
@@ -701,7 +703,74 @@ export default function PdfCanvasViewer({
     ariaLabel ?? (file.name ? `PDF document viewer: ${file.name}` : 'PDF document viewer')
   const scrollRegionRef = useRef<HTMLDivElement>(null)
   const pageCommittersRef = useRef(new Map<number, () => boolean>())
+  const onActivePageChangeRef = useRef(onActivePageChange)
+  const lastReportedPageRef = useRef<number | null>(null)
   const [containerWidth, setContainerWidth] = useState(0)
+
+  useEffect(() => {
+    onActivePageChangeRef.current = onActivePageChange
+  }, [onActivePageChange])
+
+  useEffect(() => {
+    lastReportedPageRef.current = null
+  }, [file, doc])
+
+  const hasActivePageListener = Boolean(onActivePageChange)
+  useEffect(() => {
+    if (!hasActivePageListener || !doc || pageCount <= 0) return
+    const container = scrollRegionRef.current
+    if (!container) return
+
+    let rafId: number | null = null
+    const reportMostVisiblePage = () => {
+      const containerRect = container.getBoundingClientRect()
+      const pages = container.querySelectorAll<HTMLElement>('[data-page-index]')
+      if (pages.length === 0) return
+      let bestPage: number | null = null
+      let bestOverlap = -1
+      let bestDistance = Number.POSITIVE_INFINITY
+      const containerCenterY = (containerRect.top + containerRect.bottom) / 2
+
+      for (const page of pages) {
+        const indexAttr = page.getAttribute('data-page-index')
+        const pageIndex = indexAttr === null ? Number.NaN : Number.parseInt(indexAttr, 10)
+        if (!Number.isInteger(pageIndex) || pageIndex < 0) continue
+        const rect = page.getBoundingClientRect()
+        const visibleTop = Math.max(containerRect.top, rect.top)
+        const visibleBottom = Math.min(containerRect.bottom, rect.bottom)
+        const overlap = Math.max(0, visibleBottom - visibleTop)
+        const pageCenterY = (rect.top + rect.bottom) / 2
+        const distance = Math.abs(pageCenterY - containerCenterY)
+        if (overlap > bestOverlap || (overlap === bestOverlap && distance < bestDistance)) {
+          bestOverlap = overlap
+          bestDistance = distance
+          bestPage = pageIndex
+        }
+      }
+
+      if (bestPage !== null && bestPage !== lastReportedPageRef.current) {
+        lastReportedPageRef.current = bestPage
+        onActivePageChangeRef.current?.(bestPage)
+      }
+    }
+
+    const scheduleReport = () => {
+      if (rafId !== null) return
+      rafId = requestAnimationFrame(() => {
+        rafId = null
+        reportMostVisiblePage()
+      })
+    }
+
+    reportMostVisiblePage()
+    container.addEventListener('scroll', scheduleReport, { passive: true })
+    return () => {
+      container.removeEventListener('scroll', scheduleReport)
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId)
+      }
+    }
+  }, [hasActivePageListener, doc, pageCount, zoom, containerWidth])
 
   useEffect(() => {
     const node = scrollRegionRef.current

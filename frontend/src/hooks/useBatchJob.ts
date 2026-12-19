@@ -107,6 +107,7 @@ export interface BatchJob {
   replaceFile: (id: string, file: File) => void
   start: () => Promise<void>
   retryFailed: () => Promise<void>
+  retryItems: (ids: string[]) => Promise<void>
   retryItem: (id: string) => Promise<void>
   rerunAll: () => Promise<void>
   cancel: () => void
@@ -394,9 +395,9 @@ export function useBatchJob({
 
   const replaceFile = useCallback(
     (id: string, nextFile: File) => {
-      if (runningRef.current) return
       const target = itemsRef.current.find((item) => item.id === id)
       if (!target || target.status === 'processing') return
+      if (runningRef.current && target.status !== 'queued') return
       revoke(target)
       setDownloadedIds((prev) => {
         if (!prev.has(id)) return prev
@@ -644,23 +645,41 @@ export function useBatchJob({
     await start()
   }, [commit, start])
 
-  const retryItem = useCallback(
-    async (id: string) => {
+  const retryItems = useCallback(
+    async (ids: string[]) => {
       if (runningRef.current) return
-      const target = itemsRef.current.find((item) => item.id === id)
-      if (!target || (target.status !== 'error' && target.status !== 'queued')) return
+      const requestedIds = new Set(ids)
+      if (requestedIds.size === 0) return
+
+      const targetIds = itemsRef.current
+        .filter(
+          (item) =>
+            requestedIds.has(item.id) &&
+            (item.status === 'error' || item.status === 'queued'),
+        )
+        .map((item) => item.id)
+      if (targetIds.length === 0) return
+
+      const targetSet = new Set(targetIds)
 
       setZipError(null)
       setAddMessage(null)
       setDownloadedIds((prev) => {
-        if (!prev.has(id)) return prev
+        let changed = false
+        for (const id of targetIds) {
+          if (prev.has(id)) {
+            changed = true
+            break
+          }
+        }
+        if (!changed) return prev
         const next = new Set(prev)
-        next.delete(id)
+        for (const id of targetIds) next.delete(id)
         return next
       })
       commit((current) =>
         current.map((item) =>
-          item.id === id
+          targetSet.has(item.id)
             ? {
                 ...item,
                 status: 'queued',
@@ -681,8 +700,19 @@ export function useBatchJob({
       runningRef.current = true
       setIsRunning(true)
 
+      let cursor = 0
+      const workerCount = Math.max(1, Math.min(run.concurrency, targetIds.length))
+      const worker = async () => {
+        while (!cancelledRef.current && token === runTokenRef.current) {
+          const nextId = targetIds[cursor]
+          if (nextId === undefined) return
+          cursor += 1
+          await processItem(nextId, token, run)
+        }
+      }
+
       try {
-        await processItem(id, token, run)
+        await Promise.all(Array.from({ length: workerCount }, () => worker()))
       } finally {
         if (token === runTokenRef.current) {
           runningRef.current = false
@@ -691,6 +721,13 @@ export function useBatchJob({
       }
     },
     [commit, processItem],
+  )
+
+  const retryItem = useCallback(
+    async (id: string) => {
+      await retryItems([id])
+    },
+    [retryItems],
   )
 
   const rerunAll = useCallback(async () => {
@@ -856,6 +893,7 @@ export function useBatchJob({
       replaceFile,
       start,
       retryFailed,
+      retryItems,
       retryItem,
       rerunAll,
       cancel,
@@ -879,6 +917,7 @@ export function useBatchJob({
       replaceFile,
       start,
       retryFailed,
+      retryItems,
       retryItem,
       rerunAll,
       cancel,

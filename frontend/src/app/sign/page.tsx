@@ -779,6 +779,7 @@ export default function SignPage() {
   const [pageLoading, setPageLoading] = useState(false)
   const [renderError, setRenderError] = useState<string | null>(null)
   const [renderRetryCount, setRenderRetryCount] = useState(0)
+  const [parseRetryCount, setParseRetryCount] = useState(0)
   // Server-rendered page image used only when local pdf.js rendering/parsing
   // fails (the pre-local-preview behavior): pdf.js renders some files poorly
   // that Poppler handles, and placement must not be blocked for them.
@@ -867,7 +868,11 @@ export default function SignPage() {
     [announce],
   )
 
-  const { doc, pageCount: docPageCount, error: docError, isEncrypted } = usePdfDocument(file)
+  const { doc, pageCount: docPageCount, error: docError, isEncrypted } = usePdfDocument(
+    file,
+    undefined,
+    parseRetryCount,
+  )
   const numPages = docPageCount > 0 ? docPageCount : fallbackNumPages
   const pageError = docError || renderError
 
@@ -913,6 +918,7 @@ export default function SignPage() {
     setPageAspect(null)
     setRenderError(null)
     setRenderRetryCount(0)
+    setParseRetryCount(0)
     setServerPageUrl(null)
     setPageLoading(false)
   }, [file])
@@ -1059,6 +1065,9 @@ export default function SignPage() {
     setRenderError(null)
     setServerPageUrl(null)
     setRenderRetryCount((count) => count + 1)
+    if (docError && !isEncrypted) {
+      setParseRetryCount((count) => count + 1)
+    }
   }
 
   const job = useFileJob<SignArgs>(signSubmitter)
@@ -1688,6 +1697,7 @@ export default function SignPage() {
     setPageAspect(null)
     setRenderError(null)
     setRenderRetryCount(0)
+    setParseRetryCount(0)
     setServerPageUrl(null)
     resetWorkspace()
     reset()
@@ -2536,12 +2546,11 @@ export default function SignPage() {
                     />
                   </div>
                 ) : pageError && !serverPageUrl ? (
-                  <div
-                    role="alert"
-                    className="flex min-h-[280px] flex-col items-center justify-center gap-3 px-4 text-center"
-                  >
-                    <AlertTriangle className="h-6 w-6 text-danger" aria-hidden="true" />
-                    <p className="text-sm text-muted max-w-[36ch]">{pageError}</p>
+                  <div className="flex min-h-[280px] flex-col items-center justify-center gap-3 px-4 text-center">
+                    <div role="alert" className="flex flex-col items-center gap-2">
+                      <AlertTriangle className="h-6 w-6 text-danger" aria-hidden="true" />
+                      <p className="text-sm text-muted max-w-[36ch]">{pageError}</p>
+                    </div>
                     <div className="flex flex-wrap items-center justify-center gap-2">
                       <button
                         type="button"

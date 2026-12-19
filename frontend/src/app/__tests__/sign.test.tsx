@@ -10,12 +10,43 @@ const mocks = vi.hoisted(() => ({
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
   encryptedFile: null as File | null,
+  retryableFile: null as File | null,
+  parseRetryKeys: [] as number[],
 }))
 
 vi.mock('@/components/pdf/usePdfDocument', () => ({
-  usePdfDocument: (file: File | null) => {
+  usePdfDocument: (file: File | null, _onLoaded?: (pageCount: number) => void, reloadKey = 0) => {
     if (!file) {
       return { doc: null, pageCount: 0, error: null, isEncrypted: false, loading: false }
+    }
+    if (file === mocks.retryableFile) {
+      mocks.parseRetryKeys.push(reloadKey)
+      if (reloadKey === 0) {
+        return {
+          doc: null,
+          pageCount: 0,
+          error: 'Invalid PDF structure.',
+          isEncrypted: false,
+          loading: false,
+        }
+      }
+      return {
+        doc: {
+          numPages: 1,
+          getPage: async () => ({
+            getViewport: ({ scale = 1 }: { scale?: number } = {}) => ({
+              width: 500 * scale,
+              height: 700 * scale,
+              scale,
+            }),
+            render: () => ({ promise: Promise.resolve(), cancel: vi.fn() }),
+          }),
+        },
+        pageCount: 1,
+        error: null,
+        isEncrypted: false,
+        loading: false,
+      }
     }
     if (file === mocks.encryptedFile) {
       return {
@@ -107,6 +138,8 @@ describe('Sign PDF multi-field workspace', () => {
     vi.clearAllMocks()
     localStorage.clear()
     mocks.encryptedFile = null
+    mocks.retryableFile = null
+    mocks.parseRetryKeys.length = 0
     mocks.pdfPageCount.mockResolvedValue(4)
     mocks.submitJob.mockResolvedValue(pdfResponse())
     URL.createObjectURL = vi.fn(() => 'blob:page-preview')
@@ -1203,7 +1236,14 @@ describe('Sign PDF multi-field workspace', () => {
     expect(textBtn).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByLabelText('Date text')).toBeInTheDocument()
 
-    // 2nd Escape: disarms Text tool; Date stays selected
+    // Escape inside the editable Date field is ignored.
+    const dateInput = screen.getByLabelText('Date text')
+    dateInput.focus()
+    fireEvent.keyDown(dateInput, { key: 'Escape' })
+    expect(textBtn).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByLabelText('Date text')).toBeInTheDocument()
+
+    // 2nd Escape (outside the field): disarms Text tool; Date stays selected
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(textBtn).toHaveAttribute('aria-pressed', 'false')
     expect(screen.getByRole('button', { name: 'Select' })).toHaveAttribute('aria-pressed', 'true')
@@ -1234,8 +1274,9 @@ describe('Sign PDF multi-field workspace', () => {
     const errorMsg = await screen.findByText(/Invalid PDF structure/i)
     const alert = errorMsg.closest('[role="alert"]') as HTMLElement
     expect(alert).not.toBeNull()
-    const retryBtn = within(alert).getByRole('button', { name: 'Retry' })
-    const replaceBtn = within(alert).getByRole('button', { name: 'Replace file' })
+    expect(within(alert).queryByRole('button')).toBeNull()
+    const retryBtn = screen.getByRole('button', { name: 'Retry' })
+    const replaceBtn = screen.getByRole('button', { name: 'Replace file' })
     expect(retryBtn).toBeInTheDocument()
     expect(replaceBtn).toBeInTheDocument()
 
@@ -1251,8 +1292,35 @@ describe('Sign PDF multi-field workspace', () => {
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
     const errorMsg2 = await screen.findByText(/Invalid PDF structure/i)
     const alert2 = errorMsg2.closest('[role="alert"]') as HTMLElement
-    fireEvent.click(within(alert2).getByRole('button', { name: 'Replace file' }))
+    expect(within(alert2).queryByRole('button')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Replace file' }))
     expect(await screen.findByRole('button', { name: /drop/i })).toBeInTheDocument()
+  })
+
+  it('retries local PDF.js parsing on Retry before using the server fallback', async () => {
+    seedSavedSignature()
+    const retryableFile = new File(['%PDF-broken'], 'recoverable.pdf', {
+      type: 'application/pdf',
+    })
+    mocks.retryableFile = retryableFile
+    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 500, blob: async () => new Blob() })
+    global.fetch = fetchMock as unknown as typeof fetch
+
+    render(<SignPage />)
+    const dropzone = screen.getByRole('button', { name: /drop/i })
+    fireEvent.drop(dropzone, { dataTransfer: { files: [retryableFile], types: ['Files'] } })
+
+    const errorMsg = await screen.findByText(/Invalid PDF structure/i)
+    expect(errorMsg.closest('[role="alert"]')).not.toBeNull()
+    expect(mocks.parseRetryKeys[0]).toBe(0)
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+
+    expect(await screen.findByTestId('sign-preview-stage')).toBeInTheDocument()
+    expect(mocks.parseRetryKeys.at(-1)).toBe(1)
+    // Local parse recovered, so the server-image fallback is not requested again.
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 })
 

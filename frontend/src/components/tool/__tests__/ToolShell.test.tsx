@@ -1125,6 +1125,29 @@ describe('ToolShell keyboard shortcuts', () => {
     expect(onReset).not.toHaveBeenCalled()
   })
 
+  it('ignores Escape overlay handling while typing in an editable field', async () => {
+    const onEscapeOverlay = vi.fn(() => true)
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      job: {
+        ...baseJob,
+        isDone: true,
+        downloadUrl: 'blob:result',
+        fileName: 'compressed_doc.pdf',
+        resultBlob: new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+      },
+      onEscapeOverlay,
+    })
+
+    const filenameInput = await screen.findByRole('textbox', { name: 'Output filename' })
+    filenameInput.focus()
+    fireEvent.keyDown(filenameInput, { key: 'Escape' })
+    expect(onEscapeOverlay).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(onEscapeOverlay).toHaveBeenCalledTimes(1)
+  })
+
   it('skips Escape reset while a batch job is running even when escapeClears is true', async () => {
     const onReset = vi.fn()
     vi.stubGlobal(

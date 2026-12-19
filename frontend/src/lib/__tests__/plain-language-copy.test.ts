@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { relative, resolve } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
@@ -15,6 +15,7 @@ const FRONTEND_ROOT = existsSync(resolve(process.cwd(), 'src', 'app'))
   ? process.cwd()
   : resolve(process.cwd(), 'frontend')
 const APP_DIR = resolve(FRONTEND_ROOT, 'src', 'app')
+const COMPONENTS_DIR = resolve(FRONTEND_ROOT, 'src', 'components')
 const WORKFLOWS_LIB = resolve(FRONTEND_ROOT, 'src', 'lib', 'workflows.ts')
 const DOMAIN_COPY_LIBS = [
   'metadata.ts',
@@ -32,16 +33,34 @@ function toolPageFiles(): string[] {
   })
 }
 
+function componentFiles(dir: string = COMPONENTS_DIR): string[] {
+  if (!existsSync(dir)) return []
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const fullPath = resolve(dir, entry.name)
+    if (entry.isDirectory()) {
+      if (entry.name === '__tests__') return []
+      return componentFiles(fullPath)
+    }
+    if (!entry.isFile()) return []
+    if (!/\.tsx?$/.test(entry.name) || /\.test\.tsx?$/.test(entry.name)) return []
+    return [fullPath]
+  })
+}
+
 function uiCopyFiles(): Array<{ path: string; rel: string }> {
   return [
     ...toolPageFiles().map((file) => ({
       path: file,
       rel: file.replace(`${APP_DIR}/`, ''),
     })),
+    ...componentFiles().map((file) => ({
+      path: file,
+      rel: relative(FRONTEND_ROOT, file).replaceAll('\\', '/'),
+    })),
     { path: WORKFLOWS_LIB, rel: 'lib/workflows.ts' },
     ...DOMAIN_COPY_LIBS.map((file) => ({
       path: file,
-      rel: file.replace(`${FRONTEND_ROOT}/`, '').replaceAll('\\', '/'),
+      rel: relative(FRONTEND_ROOT, file).replaceAll('\\', '/'),
     })),
   ]
 }
@@ -69,6 +88,9 @@ const BANNED_TERMS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
   { label: 'PDF delimiter', pattern: /\bpdf delimiter/i },
   { label: 'byte stream', pattern: /\bbyte stream\b/i },
   { label: 'stream re-encoding', pattern: /\b(?:re-encod(?:e|ed|ing)\s+streams?|streams?\s+(?:were\s+)?re-encoded)\b/i },
+  { label: 'synchronous request', pattern: /\bsynchronous request\b/i },
+  { label: 'one request per file', pattern: /\bone request per file\b/i },
+  { label: 'Concurrency:', pattern: /\b(?:Concurrency:|concurrency:\s*(?:\{|\d))/ },
 ]
 
 const BANNED_UI_DIRECTIONAL: ReadonlyArray<{ label: string; pattern: RegExp }> = [
@@ -80,6 +102,8 @@ describe('plain-language copy guardrails', () => {
     const files = uiCopyFiles()
     expect(files.length).toBeGreaterThan(1)
     expect(files.some((entry) => entry.rel === 'lib/workflows.ts')).toBe(true)
+    expect(files.some((entry) => entry.rel === 'src/components/tool/ToolShell.tsx')).toBe(true)
+    expect(files.some((entry) => entry.rel === 'src/components/web-to-pdf/WebToPdfWorkspace.tsx')).toBe(true)
     for (const name of ['metadata.ts', 'pageNumbers.ts', 'protect.ts', 'watermark.ts']) {
       expect(files.some((entry) => entry.rel.endsWith(`/lib/${name}`))).toBe(true)
     }

@@ -310,4 +310,74 @@ describe('Edit Metadata page', () => {
     expect(submitted.author).toBe('Sam Lee')
     expect('creation_date' in submitted).toBe(false)
   })
+
+  it('retries failed PDF inspection via Try again and hydrates metadata fields on recovery', async () => {
+    let inspectAttempts = 0
+    mocks.submitJob.mockImplementation(async (endpoint: string) => {
+      if (endpoint === '/api/v1/metadata/inspect') {
+        inspectAttempts += 1
+        if (inspectAttempts === 1) {
+          return jsonResponse(
+            { detail: 'This PDF could not be read. It may be corrupt or truncated.' },
+            400,
+          )
+        }
+        return jsonResponse(MOCK_INSPECT_PAYLOAD)
+      }
+      throw new Error(`Unexpected endpoint: ${endpoint}`)
+    })
+
+    render(<MetadataPage />)
+    uploadPdf('corrupt.pdf')
+
+    expect(await screen.findByText('Could Not Inspect PDF')).toBeInTheDocument()
+    expect(
+      screen.getByText('This PDF could not be read. It may be corrupt or truncated.'),
+    ).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /Try again/i }))
+
+    const authorInput = await screen.findByLabelText('Author')
+    expect(authorInput).toHaveValue('J. Vance')
+    expect(inspectAttempts).toBe(2)
+    expect(screen.getByRole('button', { name: 'Apply metadata changes' })).toBeEnabled()
+  })
+
+  it('aborts in-flight PDF inspection on reset and ignores stale response', async () => {
+    let capturedSignal: AbortSignal | undefined
+    let resolveInspect!: (res: ReturnType<typeof jsonResponse>) => void
+    mocks.submitJob.mockImplementation(
+      (endpoint: string, _formData: FormData, signal?: AbortSignal) => {
+        if (endpoint === '/api/v1/metadata/inspect') {
+          capturedSignal = signal
+          return new Promise((resolve) => {
+            resolveInspect = resolve
+          })
+        }
+        throw new Error(`Unexpected endpoint: ${endpoint}`)
+      },
+    )
+
+    render(<MetadataPage />)
+    uploadPdf('slow.pdf')
+
+    await waitFor(() => {
+      expect(screen.getByText(/Inspecting PDF metadata and active content/i)).toBeInTheDocument()
+    })
+    expect(capturedSignal?.aborted).toBe(false)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+
+    await waitFor(() => {
+      expect(capturedSignal?.aborted).toBe(true)
+    })
+    expect(await screen.findByRole('button', { name: /drop/i })).toBeInTheDocument()
+
+    // Late resolution from the aborted request should not hydrate the form or show an error
+    resolveInspect(jsonResponse(MOCK_INSPECT_PAYLOAD))
+    await waitFor(() => {
+      expect(screen.queryByLabelText('Author')).not.toBeInTheDocument()
+      expect(screen.queryByText('Could Not Inspect PDF')).not.toBeInTheDocument()
+    })
+  })
 })

@@ -108,7 +108,7 @@ export default function DropZone({
     multiple,
   })
 
-  const shownError = localError ?? error
+  const shownError = error ?? localError
   const hasError = Boolean(shownError) || isDragReject
   // The heading is the aria-describedby target while hasError, so it must carry
   // the rejection reason during a rejected drag — not "Release to upload",

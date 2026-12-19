@@ -299,8 +299,6 @@ describe('/add-page-numbers workspace', () => {
     const continuousSwitch = screen.getByRole('switch', {
       name: /Continuous numbering across batch/,
     })
-    expect(continuousSwitch).toHaveAttribute('aria-checked', 'false')
-    fireEvent.click(continuousSwitch)
     expect(continuousSwitch).toHaveAttribute('aria-checked', 'true')
 
     fireEvent.change(screen.getByLabelText('Footer Center template'), {
@@ -318,9 +316,9 @@ describe('/add-page-numbers workspace', () => {
       .getAllByRole('link', { name: /Download/i })
       .map((link) => link.getAttribute('download'))
     expect(downloadLinks.sort()).toEqual([
-      'bates_exhibit_a.pdf',
-      'bates_exhibit_b.pdf',
-      'bates_exhibit_c.pdf',
+      'numbered_exhibit_a.pdf',
+      'numbered_exhibit_b.pdf',
+      'numbered_exhibit_c.pdf',
     ])
 
     const byName = new Map<string, FormData>()
@@ -352,7 +350,7 @@ describe('/add-page-numbers workspace', () => {
     }
   })
 
-  it('defaults multi-file batches to per-file numbering with numbered output prefix', async () => {
+  it('defaults multi-file batches to continuous numbering and restarts per file when toggled off', async () => {
     const fetchMock = makeBatchFetchMock({ omitContentDisposition: true })
     vi.stubGlobal('fetch', fetchMock)
 
@@ -362,6 +360,8 @@ describe('/add-page-numbers workspace', () => {
     const continuousSwitch = await screen.findByRole('switch', {
       name: /Continuous numbering across batch/,
     })
+    expect(continuousSwitch).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(continuousSwitch)
     expect(continuousSwitch).toHaveAttribute('aria-checked', 'false')
 
     fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
@@ -430,9 +430,9 @@ describe('/add-page-numbers workspace', () => {
     dropPdfs(['first.pdf', 'second.pdf', 'third.pdf'])
 
     expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
-    fireEvent.click(
+    expect(
       await screen.findByRole('switch', { name: /Continuous numbering across batch/ }),
-    )
+    ).toHaveAttribute('aria-checked', 'true')
     fireEvent.change(screen.getByLabelText('Pages to number'), { target: { value: '' } })
 
     fireEvent.click(screen.getByRole('button', { name: 'Process 3 files' }))
@@ -499,9 +499,9 @@ describe('/add-page-numbers workspace', () => {
     fireEvent.drop(dropzone, { dataTransfer: { files, types: ['Files'] } })
 
     expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
-    fireEvent.click(
+    expect(
       await screen.findByRole('switch', { name: /Continuous numbering across batch/ }),
-    )
+    ).toHaveAttribute('aria-checked', 'true')
     fireEvent.click(screen.getByRole('button', { name: 'Process 3 files' }))
 
     await waitFor(() => expect(baseFetchMock).toHaveBeenCalledTimes(2))
@@ -531,6 +531,12 @@ describe('/add-page-numbers workspace', () => {
     expect(byName.get('exhibit_1.pdf')?.get('total_number')).toBe('8')
     expect(byName.get('exhibit_3.pdf')?.get('start_number')).toBe('5')
     expect(byName.get('exhibit_3.pdf')?.get('total_number')).toBe('8')
+ 
+    // Removing the unreadable row clears the stale warning immediately.
+    fireEvent.click(screen.getByRole('button', { name: 'Remove locked_exhibit.pdf' }))
+    expect(
+      screen.queryByText(/Excluded unreadable file "locked_exhibit\.pdf"/),
+    ).not.toBeInTheDocument()
   })
 
   it('guards Remove, Replace, and beforeunload when settings are modified, and clears on completion', async () => {

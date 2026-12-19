@@ -1,11 +1,12 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { Image as ImageIcon, Loader2, Shield, SlidersHorizontal } from 'lucide-react'
 import ImageResultCompare from '@/components/compare/ImageResultCompare'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useImagePreview } from '@/hooks/useImagePreview'
+import { overlayInspectError, useMetadataInspect } from '@/hooks/useMetadataInspect'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
 import {
@@ -17,7 +18,6 @@ import {
   formatScrubDoneBody,
   type ImageMetadataInspectData,
 } from '@/lib/image-metadata'
-import { networkErrorMessage, parseJobError } from '@/lib/job-errors'
 import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
 import { IMAGE_ACCEPT } from '@/lib/uploads'
 
@@ -59,124 +59,47 @@ function AuditThumbnail({ file }: { file: File | null }) {
 export default function ImageMetadataPage() {
   const [file, setFile] = useState<File | null>(null)
   const [preserveIcc, setPreserveIcc] = useState(true)
-  const [inspectData, setInspectData] = useState<ImageMetadataInspectData | null>(null)
-  const [isInspecting, setIsInspecting] = useState(false)
-  const [inspectError, setInspectError] = useState<string | null>(null)
-  const [inspectErrorCode, setInspectErrorCode] = useState<string | null>(null)
 
-  const inspectAbortRef = useRef<AbortController | null>(null)
   const job = useFileJob<ScrubImageArgs>(scrubImageSubmitter)
+  const metadataInspect = useMetadataInspect<ImageMetadataInspectData>('/api/v1/image/metadata/inspect')
+  const { reset: resetJob } = job
+  const { data: audit, inspect: inspectFile, reset: resetInspect } = metadataInspect
 
-  const runInspect = useCallback(async (targetFile: File) => {
-    inspectAbortRef.current?.abort()
-    const controller = new AbortController()
-    inspectAbortRef.current = controller
-
-    setIsInspecting(true)
-    setInspectError(null)
-    setInspectErrorCode(null)
-    setInspectData(null)
-
-    try {
-      const res = await submitJob(
-        '/api/v1/image/metadata/inspect',
-        buildSingleFileFormData(targetFile),
-        controller.signal,
-      )
-      if (controller.signal.aborted) return
-
-      if (!res.ok) {
-        const { message, code } = await parseJobError(res)
-        if (controller.signal.aborted) return
-        setInspectError(message)
-        setInspectErrorCode(code)
-        return
-      }
-
-      const payload = (await res.json()) as ImageMetadataInspectData
-      if (controller.signal.aborted) return
-      setInspectData(payload)
-    } catch {
-      if (controller.signal.aborted) return
-      setInspectError(networkErrorMessage())
-      setInspectErrorCode(null)
-    } finally {
-      if (inspectAbortRef.current === controller) {
-        setIsInspecting(false)
-      }
-    }
-  }, [])
-
-  useEffect(() => {
-    return () => {
-      inspectAbortRef.current?.abort()
-      inspectAbortRef.current = null
-    }
-  }, [])
-
-  const handleFileAccepted = (nextFile: File) => {
-    setFile(nextFile)
-    job.reset()
-    void runInspect(nextFile)
-  }
+  const handleFileAccepted = useCallback(
+    (nextFile: File) => {
+      setFile(nextFile)
+      resetJob()
+      void inspectFile(nextFile)
+    },
+    [inspectFile, resetJob],
+  )
 
   const handleReset = useCallback(() => {
-    inspectAbortRef.current?.abort()
-    inspectAbortRef.current = null
+    resetInspect()
     setFile(null)
-    setInspectData(null)
-    setInspectError(null)
-    setInspectErrorCode(null)
-    setIsInspecting(false)
-    job.reset()
-  }, [job.reset])
-
-  const handleBatchEscalate = useCallback(() => {
-    inspectAbortRef.current?.abort()
-    inspectAbortRef.current = null
-    setFile(null)
-    setIsInspecting(false)
-    setInspectError(null)
-    setInspectErrorCode(null)
-    setInspectData(null)
-    job.reset()
-  }, [job.reset])
-
-  const handleRetry = useCallback(() => {
-    if (inspectError && file) {
-      void runInspect(file)
-      return
-    }
-    job.reset()
-  }, [file, inspectError, job.reset, runInspect])
+    resetJob()
+  }, [resetInspect, resetJob])
 
   const handleSubmit = async () => {
-    if (!file || isInspecting || !inspectData) return
+    if (!file || metadataInspect.isInspecting || !audit) return
     await job.submit({ file, preserveIccProfile: preserveIcc })
   }
 
-  const effectiveJob = useMemo(() => {
-    if (inspectError && !job.isError) {
-      return {
-        ...job,
-        isError: true,
-        submitError: inspectError,
-        errorCode: inspectErrorCode,
-      }
-    }
-    return job
-  }, [inspectError, inspectErrorCode, job])
+  const inspectOverlay = useMemo(
+    () => overlayInspectError(job, metadataInspect, file),
+    [file, job, metadataInspect],
+  )
 
-  const fileMeta = inspectData
-    ? `${inspectData.format} · ${inspectData.width} × ${inspectData.height}`
-    : isInspecting
+  const fileMeta = audit
+    ? `${audit.format} · ${audit.width} × ${audit.height}`
+    : metadataInspect.isInspecting
       ? 'Inspecting metadata…'
       : undefined
 
-  const hiddenSummary = inspectData ? formatHiddenSummary(inspectData) : null
+  const hiddenSummary = audit ? formatHiddenSummary(audit) : null
   const doneBody = useMemo(
-    () => formatScrubDoneBody(inspectData, preserveIcc),
-    [inspectData, preserveIcc],
+    () => formatScrubDoneBody(audit, preserveIcc),
+    [audit, preserveIcc],
   )
 
   return (
@@ -199,13 +122,13 @@ export default function ImageMetadataPage() {
         concurrency: LIGHT_BATCH_CONCURRENCY,
         operation: 'scrubbed',
       }}
-      onBatchEscalate={handleBatchEscalate}
+      onBatchEscalate={handleReset}
       onReset={handleReset}
-      onRetry={handleRetry}
-      job={effectiveJob}
+      onRetry={inspectOverlay.retry}
+      job={inspectOverlay.job}
       onSubmit={handleSubmit}
       submitLabel="Scrub metadata"
-      submitDisabled={Boolean(file) && (isInspecting || !inspectData)}
+      submitDisabled={Boolean(file) && (metadataInspect.isInspecting || !audit)}
       busyMessage="Scrubbing image metadata..."
       doneTitle="Metadata scrubbed"
       doneBody={doneBody}
@@ -213,7 +136,7 @@ export default function ImageMetadataPage() {
       doneCompare={
         <ImageResultCompare beforeFile={file} afterBlob={job.resultBlob} alt="Scrubbed image" />
       }
-      errorTitle={inspectError && !job.isError ? 'Could not inspect image' : 'Scrubbing failed'}
+      errorTitle={inspectOverlay.hasInspectError ? 'Could not inspect image' : 'Scrubbing failed'}
       settings={
         <div className="flex flex-col gap-4">
           <div className="flex flex-col gap-1.5">
@@ -249,20 +172,20 @@ export default function ImageMetadataPage() {
       }
       preview={{
         title: 'Image audit',
-        aside: inspectData ? (
+        aside: audit ? (
           <span className="font-mono text-xs text-muted tabular-nums">
-            {inspectData.format} · {inspectData.width} × {inspectData.height} ·{' '}
-            {formatBytes(inspectData.file_size)}
+            {audit.format} · {audit.width} × {audit.height} ·{' '}
+            {formatBytes(audit.file_size)}
           </span>
         ) : undefined,
         children: (
           <div className="flex flex-col gap-4 sm:gap-5 min-w-0">
-            {isInspecting ? (
+            {metadataInspect.isInspecting ? (
               <div className="py-12 flex flex-col items-center justify-center gap-2 text-xs text-muted">
                 <Loader2 className="h-5 w-5 animate-spin text-accent-text" aria-hidden="true" />
                 <span>Checking photo for location, camera, and hidden metadata…</span>
               </div>
-            ) : inspectData ? (
+            ) : audit ? (
               <>
                 <div className="flex items-start gap-3 sm:gap-4 min-w-0">
                   <AuditThumbnail file={file} />
@@ -273,10 +196,10 @@ export default function ImageMetadataPage() {
                       </span>
                       <span
                         className={`font-mono sm:text-right break-words min-w-0 ${
-                          inspectData.has_gps ? 'text-warning' : 'text-foreground'
+                          audit.has_gps ? 'text-warning' : 'text-foreground'
                         }`}
                       >
-                        {formatGpsSummary(inspectData.gps, inspectData.has_gps)}
+                        {formatGpsSummary(audit.gps, audit.has_gps)}
                       </span>
                     </div>
 
@@ -285,7 +208,7 @@ export default function ImageMetadataPage() {
                         Camera &amp; lens
                       </span>
                       <span className="font-mono text-foreground sm:text-right break-words min-w-0">
-                        {formatCameraSummary(inspectData.camera)}
+                        {formatCameraSummary(audit.camera)}
                       </span>
                     </div>
 
@@ -307,7 +230,7 @@ export default function ImageMetadataPage() {
                         Color profile
                       </span>
                       <span className="font-mono text-foreground sm:text-right break-words min-w-0">
-                        {formatColorProfileSummary(inspectData, preserveIcc)}
+                        {formatColorProfileSummary(audit, preserveIcc)}
                       </span>
                     </div>
                   </div>
@@ -315,11 +238,11 @@ export default function ImageMetadataPage() {
 
                 <div className="flex flex-col gap-2.5 min-w-0">
                   <h3 className="text-xs font-semibold text-foreground">
-                    {inspectData.tags.length > 0
-                      ? `Detected tags (${inspectData.tags.length})`
+                    {audit.tags.length > 0
+                      ? `Detected tags (${audit.tags.length})`
                       : 'Detected tags'}
                   </h3>
-                  {inspectData.tags.length === 0 ? (
+                  {audit.tags.length === 0 ? (
                     <div className="rounded-lg border border-border bg-surface-2/40 px-3.5 py-4 text-xs text-muted">
                       No location, camera, or hidden metadata tags were detected. Scrubbing will
                       still save a fresh, metadata-free copy.
@@ -331,7 +254,7 @@ export default function ImageMetadataPage() {
                         className="flex flex-col gap-2 sm:hidden min-w-0"
                         data-testid="detected-tags-mobile"
                       >
-                        {inspectData.tags.map((item) => {
+                        {audit.tags.map((item) => {
                           const label = formatImageMetadataTagLabel(item.tag)
                           return (
                             <div
@@ -375,7 +298,7 @@ export default function ImageMetadataPage() {
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-border">
-                            {inspectData.tags.map((item) => {
+                            {audit.tags.map((item) => {
                               const label = formatImageMetadataTagLabel(item.tag)
                               return (
                                 <tr key={item.tag}>

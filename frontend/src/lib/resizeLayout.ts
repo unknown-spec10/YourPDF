@@ -5,26 +5,29 @@
  * `/resize-pdf` and validation in Custom Workflows match server-generated PDF geometry.
  */
 
+import {
+  DEFAULT_MAX_MARGIN_PT,
+  DEFAULT_PAGE_SIZE_PT,
+  PAGE_ORIENTATION_OPTIONS,
+  STANDARD_PAPER_DIMENSIONS_PT,
+  type PageOrientation,
+} from '@/lib/pageGeometry'
+
 export type ResizePaperSize = 'a4' | 'letter' | 'legal' | 'a3' | 'a5' | 'custom'
 export type ResizePresetPaperSize = Exclude<ResizePaperSize, 'custom'>
 export type ResizeUnit = 'mm' | 'in' | 'pt'
-export type ResizeOrientation = 'auto' | 'portrait' | 'landscape'
+export type ResizeOrientation = PageOrientation
 export type ResizeScaleMode = 'fit' | 'fill' | 'center'
 
 export const PT_PER_INCH = 72
 export const PT_PER_MM = 72 / 25.4
 
-export const RESIZE_MAX_MARGIN_PT = 300
+export const RESIZE_MAX_MARGIN_PT = DEFAULT_MAX_MARGIN_PT
 export const RESIZE_MIN_CUSTOM_PT = 36
 export const RESIZE_MAX_CUSTOM_PT = 14400
 
-export const RESIZE_PAPER_DIMENSIONS_PT: Record<ResizePresetPaperSize, readonly [number, number]> = {
-  a4: [595.276, 841.89],
-  letter: [612, 792],
-  legal: [612, 1008],
-  a3: [841.89, 1190.55],
-  a5: [419.528, 595.276],
-}
+export const RESIZE_PAPER_DIMENSIONS_PT: Record<ResizePresetPaperSize, readonly [number, number]> =
+  STANDARD_PAPER_DIMENSIONS_PT
 
 export const RESIZE_PAPER_PRESETS: readonly {
   value: ResizePaperSize
@@ -45,11 +48,8 @@ export const RESIZE_UNIT_OPTIONS: readonly { value: ResizeUnit; label: string }[
   { value: 'pt', label: 'pt' },
 ]
 
-export const RESIZE_ORIENTATION_OPTIONS: readonly { value: ResizeOrientation; label: string }[] = [
-  { value: 'auto', label: 'Auto' },
-  { value: 'portrait', label: 'Portrait' },
-  { value: 'landscape', label: 'Landscape' },
-]
+export const RESIZE_ORIENTATION_OPTIONS: readonly { value: ResizeOrientation; label: string }[] =
+  PAGE_ORIENTATION_OPTIONS
 
 export const RESIZE_SCALE_MODE_OPTIONS: readonly { value: ResizeScaleMode; label: string }[] = [
   { value: 'fit', label: 'Scale to fit' },
@@ -146,8 +146,8 @@ export function resolveResizeTargetDimensions({
   customHeight,
   unit,
   orientation,
-  srcWidth = 595.276,
-  srcHeight = 841.89,
+  srcWidth = DEFAULT_PAGE_SIZE_PT.width,
+  srcHeight = DEFAULT_PAGE_SIZE_PT.height,
 }: {
   paperSize: ResizePaperSize
   customWidth?: number | null
@@ -157,8 +157,10 @@ export function resolveResizeTargetDimensions({
   srcWidth?: number
   srcHeight?: number
 }): { targetWidth: number; targetHeight: number } {
-  const safeSrcW = Number.isFinite(srcWidth) && srcWidth > 0 ? srcWidth : 595.276
-  const safeSrcH = Number.isFinite(srcHeight) && srcHeight > 0 ? srcHeight : 841.89
+  const safeSrcW =
+    Number.isFinite(srcWidth) && srcWidth > 0 ? srcWidth : DEFAULT_PAGE_SIZE_PT.width
+  const safeSrcH =
+    Number.isFinite(srcHeight) && srcHeight > 0 ? srcHeight : DEFAULT_PAGE_SIZE_PT.height
 
   if (paperSize === 'custom') {
     const rawW =
@@ -201,8 +203,8 @@ export function resolveResizePageGeometry({
   orientation,
   scaleMode,
   margin,
-  srcWidth = 595.276,
-  srcHeight = 841.89,
+  srcWidth = DEFAULT_PAGE_SIZE_PT.width,
+  srcHeight = DEFAULT_PAGE_SIZE_PT.height,
 }: {
   paperSize: ResizePaperSize
   customWidth?: number | null
@@ -214,8 +216,10 @@ export function resolveResizePageGeometry({
   srcWidth?: number
   srcHeight?: number
 }): ResizePageGeometry {
-  const safeSrcW = Number.isFinite(srcWidth) && srcWidth > 0 ? srcWidth : 595.276
-  const safeSrcH = Number.isFinite(srcHeight) && srcHeight > 0 ? srcHeight : 841.89
+  const safeSrcW =
+    Number.isFinite(srcWidth) && srcWidth > 0 ? srcWidth : DEFAULT_PAGE_SIZE_PT.width
+  const safeSrcH =
+    Number.isFinite(srcHeight) && srcHeight > 0 ? srcHeight : DEFAULT_PAGE_SIZE_PT.height
   const safeMargin = Number.isFinite(margin) && margin >= 0 ? margin : 0
 
   const { targetWidth, targetHeight } = resolveResizeTargetDimensions({

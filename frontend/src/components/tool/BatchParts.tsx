@@ -104,11 +104,9 @@ export function BatchItemRow({
   route = '',
   busyChainTarget = null,
   isRecovering = false,
-  isUnlocking = false,
   isOcrBusy = false,
   retryDisabled = false,
   recoveryDisabled = false,
-  unlockDisabled = false,
   ocrDisabled = false,
   undownloadedDoneCount = 0,
   isDownloaded = false,
@@ -119,24 +117,19 @@ export function BatchItemRow({
   onRemove,
   onChain,
   onRecover,
-  onUnlock,
   onInlineUnlock,
   onInlineUnlockBusyChange,
-  onRepair,
   onOcr,
 }: {
   item: BatchItem
   route?: string
   busyChainTarget?: string | null
   isRecovering?: boolean
-  isUnlocking?: boolean
   isOcrBusy?: boolean
   /** Single-item retry is disabled while a batch run is already in flight. */
   retryDisabled?: boolean
   /** Recovery handoff navigates away and discards the queue; disabled while the batch is running. */
   recoveryDisabled?: boolean
-  /** Legacy alias for `recoveryDisabled`. */
-  unlockDisabled?: boolean
   /** Running OCR navigates away and discards the queue; disabled while the batch is running. */
   ocrDisabled?: boolean
   /** Finished items not yet downloaded; warns before leaving the queue. */
@@ -152,10 +145,8 @@ export function BatchItemRow({
   onRemove: (id: string) => void
   onChain?: (item: BatchItem, href: string) => void
   onRecover?: (item: BatchItem, code: RecoveryCode) => void
-  onUnlock?: (item: BatchItem) => void
   onInlineUnlock?: (item: BatchItem, unlockedFile: File) => void
   onInlineUnlockBusyChange?: (itemId: string, busy: boolean) => void
-  onRepair?: (item: BatchItem) => void
   onOcr?: (item: BatchItem) => void
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
@@ -248,33 +239,22 @@ export function BatchItemRow({
     item.status !== 'processing' &&
     (isEncryptedError || (isPreScanLocked && unlockOpen))
   const triggerUnlockFallback = useMemo(() => {
-    if (normalizedRoute === '/unlock') return null
-    if (onUnlock) return () => onUnlock(item)
-    if (onRecover) return () => onRecover(item, 'ENCRYPTED_PDF')
-    return null
-  }, [item, normalizedRoute, onRecover, onUnlock])
+    if (normalizedRoute === '/unlock' || !onRecover) return null
+    return () => onRecover(item, 'ENCRYPTED_PDF')
+  }, [item, normalizedRoute, onRecover])
 
   const recoveryCode: RecoveryCode | null =
     item.status === 'error' && isRecoveryCode(item.errorCode) ? item.errorCode : null
   const recoveryMeta = recoveryCode ? RECOVERY_ACTION_META[recoveryCode] : null
   const triggerRecovery = useMemo(() => {
-    if (!recoveryCode) return null
-    if (recoveryCode === 'ENCRYPTED_PDF') {
-      if (onUnlock) return () => onUnlock(item)
-      if (onRecover) return () => onRecover(item, 'ENCRYPTED_PDF')
-      return null
-    }
-    if (onRepair) return () => onRepair(item)
-    if (onRecover) return () => onRecover(item, 'CORRUPT_PDF')
-    return null
-  }, [item, onRecover, onRepair, onUnlock, recoveryCode])
+    if (!recoveryCode || !onRecover) return null
+    return () => onRecover(item, recoveryCode)
+  }, [item, onRecover, recoveryCode])
   const canRecover =
     Boolean(recoveryMeta) &&
     normalizedRoute !== recoveryMeta?.excludedRoute &&
     Boolean(triggerRecovery) &&
     !(recoveryCode === 'ENCRYPTED_PDF' && canInlineUnlock)
-  const effectiveIsRecovering = isRecovering || isUnlocking
-  const effectiveRecoveryDisabled = recoveryDisabled || unlockDisabled
   const RecoveryIcon = recoveryMeta?.Icon ?? Unlock
   const unlockPanelId = `batch-unlock-${item.id}`
   const canOcr =
@@ -490,9 +470,9 @@ export function BatchItemRow({
                 {canRecover && recoveryMeta && triggerRecovery ? (
                   <button
                     type="button"
-                    disabled={effectiveIsRecovering || effectiveRecoveryDisabled}
+                    disabled={isRecovering || recoveryDisabled}
                     title={
-                      effectiveRecoveryDisabled && !effectiveIsRecovering
+                      recoveryDisabled && !isRecovering
                         ? recoveryMeta.disabledTooltip
                         : undefined
                     }
@@ -507,7 +487,7 @@ export function BatchItemRow({
                     className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-accent px-2.5 text-[11px] font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:opacity-50 cursor-pointer"
                   >
                     <RecoveryIcon className="h-3 w-3" aria-hidden="true" />
-                    <span>{effectiveIsRecovering ? 'Opening...' : recoveryMeta.buttonLabel}</span>
+                    <span>{isRecovering ? 'Opening...' : recoveryMeta.buttonLabel}</span>
                   </button>
                 ) : null}
               </div>
@@ -518,7 +498,7 @@ export function BatchItemRow({
           triggerRecovery &&
           confirmRecovery &&
           undownloadedDoneCount > 0 &&
-          !effectiveRecoveryDisabled ? (
+          !recoveryDisabled ? (
             <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface px-2.5 py-2 text-[11px] text-foreground">
               <p className="min-w-0 flex-1 text-muted">
                 {undownloadedDoneCount} finished{' '}
@@ -528,7 +508,7 @@ export function BatchItemRow({
               <div className="flex shrink-0 items-center gap-1.5">
                 <button
                   type="button"
-                  disabled={effectiveIsRecovering}
+                  disabled={isRecovering}
                   onClick={() => {
                     setConfirmRecovery(false)
                     triggerRecovery()
@@ -625,7 +605,7 @@ export function BatchItemRow({
             route={route}
             actionVerb={unlockActionVerb}
             compact
-            disabled={effectiveRecoveryDisabled || item.status === 'processing'}
+            disabled={recoveryDisabled || item.status === 'processing'}
             chooseAnotherLabel="Remove file"
             onChooseAnotherFile={() => onRemove(item.id)}
             onUnlockBusyChange={(busy) => onInlineUnlockBusyChange?.(item.id, busy)}
@@ -646,18 +626,18 @@ export function BatchItemRow({
                   }
                 : undefined
             }
-            fallbackBusy={effectiveIsRecovering}
+            fallbackBusy={isRecovering}
             hideFallbackButton={
               Boolean(triggerUnlockFallback) &&
               confirmRecovery &&
               undownloadedDoneCount > 0 &&
-              !effectiveRecoveryDisabled
+              !recoveryDisabled
             }
           />
           {triggerUnlockFallback &&
           confirmRecovery &&
           undownloadedDoneCount > 0 &&
-          !effectiveRecoveryDisabled ? (
+          !recoveryDisabled ? (
             <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface px-2.5 py-2 text-[11px] text-foreground">
               <p className="min-w-0 flex-1 text-muted">
                 {undownloadedDoneCount} finished{' '}
@@ -667,7 +647,7 @@ export function BatchItemRow({
               <div className="flex shrink-0 items-center gap-1.5">
                 <button
                   type="button"
-                  disabled={effectiveIsRecovering}
+                  disabled={isRecovering}
                   onClick={() => {
                     setConfirmRecovery(false)
                     triggerUnlockFallback()

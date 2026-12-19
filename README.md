@@ -42,7 +42,7 @@ downloads the result as a blob.
 - **Compress** — Ghostscript size reduction (`quality`). If the result would be larger, the original bytes are returned with an `X-Job-Notice` explaining it.
 - **PDF to Images** — PNG/JPG per page (`format`, `dpi`, `pages`); one selected page returns a direct image, otherwise a ZIP.
 - **Images to PDF** — PNG/JPG to PDF via img2pdf.
-- **Extract Text** — layout-preserving extraction; JSON in the browser, or a `.txt` download when `export_txt=true`.
+- **Extract Text** - layout-preserving extraction with page ranges and inline OCR (`auto`/`always`/`off`, scan cleanup); JSON in the browser, or a `.txt` download when `export_txt=true`.
 - **PDF to Markdown** — headings, lists, tables and optional images from the native text layer; scanned pages are reported so you can OCR first.
 - **Compare PDF** — page-aligned word diff (text mode) or a 150 DPI pixel diff (visual mode) between two versions, with changed regions highlighted and a per-pair change count.
 - **Markdown to PDF** — GFM Markdown with task lists, tables and three CSS presets, rendered by WeasyPrint.

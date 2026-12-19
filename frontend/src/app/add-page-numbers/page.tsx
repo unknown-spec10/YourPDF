@@ -273,7 +273,7 @@ const addPageNumbersSubmitter = async (args: AddPageNumbersArgs): Promise<Respon
 export default function AddPageNumbersPage() {
   const [file, setFile] = useState<File | null>(null)
   const [batchModeActive, setBatchModeActive] = useState(false)
-  const [continuousBates, setContinuousBates] = useState(false)
+  const [continuousBates, setContinuousBates] = useState(true)
   const [batesDisclosureOpen, setBatesDisclosureOpen] = useState(false)
   const [batchSkippedFiles, setBatchSkippedFiles] = useState<string[]>([])
   const [pageMode, setPageMode] = useState<PageNumberMode>('single')
@@ -701,10 +701,14 @@ export default function AddPageNumbersPage() {
     }
   }, [])
 
+  const handleBatchFilesChange = useCallback(() => {
+    setBatchSkippedFiles((prev) => (prev.length === 0 ? prev : []))
+  }, [])
+
   const handleReset = () => {
     setFile(null)
     setBatchModeActive(false)
-    setContinuousBates(false)
+    setContinuousBates(true)
     setBatesDisclosureOpen(false)
     setBatchSkippedFiles([])
     setPageMode('single')
@@ -729,6 +733,14 @@ export default function AddPageNumbersPage() {
     setFormError(null)
     setIsZoomOpen(false)
     pageCountCacheRef.current.clear()
+    job.reset()
+  }
+
+  const handleBatchEscalate = () => {
+    setFile(null)
+    setViewedPage(1)
+    setFormError(null)
+    setIsZoomOpen(false)
     job.reset()
   }
 
@@ -857,7 +869,7 @@ export default function AddPageNumbersPage() {
       pagesTrimmed.toLowerCase() !== 'all' ||
       startNumber !== 1 ||
       fileStartNumber !== 1 ||
-      continuousBates !== false ||
+      continuousBates !== true ||
       marginDirty ||
       fontName !== 'Helvetica' ||
       fontSize !== 10 ||
@@ -879,9 +891,11 @@ export default function AddPageNumbersPage() {
           endpoint: '/api/v1/add-page-numbers',
           buildFormData: buildBatchFormData,
           concurrency: LIGHT_BATCH_CONCURRENCY,
-          operation: hasBatesToken ? 'bates' : 'numbered',
+          operation: 'numbered',
         }}
         onBatchModeChange={handleBatchModeChange}
+        onBatchEscalate={handleBatchEscalate}
+        onBatchFilesChange={handleBatchFilesChange}
         onReset={handleReset}
         onRetry={job.reset}
         hasUnsavedChanges={hasUnsavedChanges}
@@ -908,7 +922,7 @@ export default function AddPageNumbersPage() {
         }
         downloadLabel="Download PDF"
         enablePdfPreview
-        previewFileName={outputFileName(hasBatesToken ? 'bates' : 'numbered', file?.name)}
+        previewFileName={outputFileName('numbered', file?.name)}
         enableResultCompare
         errorTitle="Numbering Failed"
 

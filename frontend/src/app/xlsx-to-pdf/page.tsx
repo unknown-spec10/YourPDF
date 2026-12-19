@@ -31,6 +31,7 @@ export default function XlsxToPdfPage() {
       busyMessage="Converting spreadsheet to PDF..."
       doneBody="Your spreadsheet PDF is ready. Click the button below to download."
       extraParams={extraParams}
+      hasUnsavedChanges={orientation !== 'auto' || fitToPage !== 'none'}
       onReset={() => {
         setOrientation('auto')
         setFitToPage('none')
@@ -67,8 +68,8 @@ export default function XlsxToPdfPage() {
 
           <p className="text-xs text-muted leading-relaxed">
             Keep worksheet setting converts the workbook as-is using each sheet&apos;s saved
-            print setup. Custom orientation or scaling rewrites the workbook first, which may
-            drop advanced Excel features such as charts, images, macros, or pivot tables.
+            print setup. Custom orientation or scaling updates only each sheet&apos;s print setup
+            while keeping charts, images, styles, themes, and pivot tables unchanged.
           </p>
         </div>
       }

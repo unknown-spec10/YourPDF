@@ -135,7 +135,7 @@ interface JobState {
   fileName: string | null
 }
 
-export interface ToolShellProps {
+interface ToolShellBaseProps {
   // Header
   icon: ReactNode
   title: string
@@ -145,11 +145,6 @@ export interface ToolShellProps {
   accept?: Accept
   dropzoneText?: string
   dropzoneHint?: ReactNode
-  /** Opt into per-file batch mode. Requires `batch`. One file keeps the single-file UX. */
-  supportsBatch?: boolean
-  batch?: BatchConfig
-  /** Invoked when single-file mode escalates into batch mode without calling `onReset`. */
-  onBatchEscalate?: () => void
   /** Reports whether the batch queue is currently active (used for deferred option fetches). */
   onBatchModeChange?: (active: boolean) => void
 
@@ -272,6 +267,22 @@ export interface ToolShellProps {
    */
   editorMode?: boolean
 }
+
+type ToolShellBatchProps =
+  | {
+      /** Opt into per-file batch mode. Requires `batch` and `onBatchEscalate`. One file keeps the single-file UX. */
+      supportsBatch: true
+      batch: BatchConfig
+      /** Invoked when single-file mode escalates into batch mode without calling `onReset`. */
+      onBatchEscalate: () => void
+    }
+  | {
+      supportsBatch?: false
+      batch?: BatchConfig
+      onBatchEscalate?: () => void
+    }
+
+export type ToolShellProps = ToolShellBaseProps & ToolShellBatchProps
 
 /**
  * Stand-in config for the tools that do not support batch mode.
@@ -968,13 +979,23 @@ export default function ToolShell({
       const incoming = validateIncoming(raw)
       if (incoming.length === 0) return
       if (batchEnabled && (batchMode || incoming.length > 1)) {
+        if (!batchMode) void clearHandoff(route)
         batchJob.addFiles(incoming)
         return
       }
       if (onFileAccepted) onFileAccepted(incoming[0])
       else if (onFilesAccepted) onFilesAccepted([incoming[0]])
     },
-    [batchEnabled, batchMode, validateIncoming, batchJob, onFileAccepted, onFilesAccepted],
+    [
+      batchEnabled,
+      batchMode,
+      validateIncoming,
+      batchJob,
+      onFileAccepted,
+      onFilesAccepted,
+      route,
+      onBatchEscalate,
+    ],
   )
 
   const batchZipName = outputFileName(
@@ -1362,7 +1383,13 @@ export default function ToolShell({
         return
       }
       if (batchEnabled && incoming.length > 1) {
-        const applyBatch = () => batchJob.addFiles(incoming)
+        const applyBatch = () => {
+          void clearHandoff(route)
+          batchJob.addFiles(incoming)
+          if (selected[0]) {
+            onBatchEscalate?.()
+          }
+        }
         if (selected[0]) {
           guardAction(
             {
@@ -1409,10 +1436,13 @@ export default function ToolShell({
       batchJob,
       selected,
       guardAction,
+      route,
+      onBatchEscalate,
       title,
       route,
       onFileAccepted,
       onFilesAccepted,
+      onBatchEscalate,
       editorMode,
     ],
   )

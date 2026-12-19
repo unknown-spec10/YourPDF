@@ -372,7 +372,18 @@ describe('ToolShell batch mode across all 10 image and conversion routes', () =>
 
   it('extract-text requests export_txt=true in batch mode and produces .txt outputs', async () => {
     mocks.pathname = '/extract-text'
-    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url).includes('/api/v1/ocr/languages')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({
+            languages: [{ code: 'eng', label: 'English' }],
+            max_languages: 3,
+          }),
+        }
+      }
       const file = (init?.body as FormData).get('file') as File
       const stem = file.name.replace(/\.pdf$/, '')
       return makeBinaryResponse('text/plain', `extracted_${stem}.txt`)
@@ -397,9 +408,18 @@ describe('ToolShell batch mode across all 10 image and conversion routes', () =>
     expect(screen.getByLabelText('ZIP filename')).toHaveValue('extracted_contract')
     expect(screen.getByRole('link', { name: 'Download extracted_contract.txt' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Download extracted_invoice.txt' })).toBeInTheDocument()
-    for (const [url, init] of fetchMock.mock.calls) {
+    const extractCalls = fetchMock.mock.calls.filter(([url]) =>
+      String(url).includes('/api/v1/extract-text'),
+    )
+    expect(extractCalls).toHaveLength(2)
+    for (const [url, init] of extractCalls) {
       expect(url).toContain('/api/v1/extract-text')
-      expect((init?.body as FormData).get('export_txt')).toBe('true')
+      const form = init?.body as FormData
+      expect(form.get('export_txt')).toBe('true')
+      expect(form.get('pages')).toBe('all')
+      expect(form.get('ocr_mode')).toBe('auto')
+      expect(form.get('language')).toBe('eng')
+      expect(form.get('preprocess')).toBe('true')
     }
   })
 })

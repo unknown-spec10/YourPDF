@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   buildEditedFileName,
+  extensionFromMime,
   outputFileName,
   sanitizeFileStem,
   splitFileName,
@@ -62,5 +63,62 @@ describe('sanitizeFileStem / splitFileName / buildEditedFileName', () => {
     )
     expect(buildEditedFileName('...  ', '.pdf', 'compressed_draft')).toBe('compressed_draft.pdf')
     expect(buildEditedFileName('deck.pdf', '.pdf', 'compressed_draft')).toBe('deck.pdf')
+  })
+})
+
+describe('extensionFromMime', () => {
+  it('resolves all supported MIME types including .xlsx', () => {
+    expect(extensionFromMime('application/pdf')).toBe('.pdf')
+    expect(extensionFromMime('application/zip')).toBe('.zip')
+    expect(extensionFromMime('image/png')).toBe('.png')
+    expect(extensionFromMime('image/jpeg')).toBe('.jpg')
+    expect(extensionFromMime('image/webp')).toBe('.webp')
+    expect(extensionFromMime('image/bmp')).toBe('.bmp')
+    expect(extensionFromMime('image/tiff')).toBe('.tiff')
+    expect(extensionFromMime('image/gif')).toBe('.gif')
+    expect(extensionFromMime('image/svg+xml')).toBe('.svg')
+    expect(extensionFromMime('text/plain')).toBe('.txt')
+    expect(extensionFromMime('text/markdown')).toBe('.md')
+    expect(
+      extensionFromMime(
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      ),
+    ).toBe('.docx')
+    expect(
+      extensionFromMime(
+        'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      ),
+    ).toBe('.pptx')
+    expect(
+      extensionFromMime(
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      ),
+    ).toBe('.xlsx')
+  })
+
+  it('strips MIME parameters and normalizes whitespace and case', () => {
+    expect(extensionFromMime('text/plain; charset=utf-8')).toBe('.txt')
+    expect(extensionFromMime('  APPLICATION/PDF  ')).toBe('.pdf')
+    expect(
+      extensionFromMime(
+        ' APPLICATION/VND.OPENXMLFORMATS-OFFICEDOCUMENT.SPREADSHEETML.SHEET ; charset=binary ',
+      ),
+    ).toBe('.xlsx')
+    expect(extensionFromMime('Image/SVG+XML; charset=utf-8')).toBe('.svg')
+  })
+
+  it('returns the fallback for null, undefined, empty, or unknown MIME types', () => {
+    expect(extensionFromMime(null)).toBe('')
+    expect(extensionFromMime(undefined)).toBe('')
+    expect(extensionFromMime('')).toBe('')
+    expect(extensionFromMime('   ')).toBe('')
+    expect(extensionFromMime('application/octet-stream')).toBe('')
+    expect(extensionFromMime('toString')).toBe('')
+
+    expect(extensionFromMime(null, '.bin')).toBe('.bin')
+    expect(extensionFromMime(undefined, '.bin')).toBe('.bin')
+    expect(extensionFromMime('', '.bin')).toBe('.bin')
+    expect(extensionFromMime('application/octet-stream', '.bin')).toBe('.bin')
+    expect(extensionFromMime('constructor', '.bin')).toBe('.bin')
   })
 })

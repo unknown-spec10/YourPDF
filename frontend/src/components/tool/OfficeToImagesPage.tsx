@@ -70,6 +70,7 @@ export default function OfficeToImagesPage({
   fallbackPreviewCaption,
 }: OfficeToImagesPageProps) {
   const [file, setFile] = useState<File | null>(null)
+  const [batchActive, setBatchActive] = useState(false)
   const [format, setFormat] = useState<OfficeImageFormat>('png')
   const [quality, setQuality] = useState<number>(85)
   const [dpi, setDpi] = useState<number>(150)
@@ -121,9 +122,24 @@ export default function OfficeToImagesPage({
 
   const handleReset = () => {
     setFile(null)
+    setBatchActive(false)
+    setFormat('png')
+    setQuality(85)
+    setDpi(150)
     setPages('all')
     job.reset()
   }
+
+  const handleBatchEscalate = () => {
+    setFile(null)
+    job.reset()
+  }
+  const hasUnsavedChanges =
+    (Boolean(file) || batchActive) &&
+    (format !== 'png' ||
+      quality !== 85 ||
+      dpi !== 150 ||
+      effectivePages.toLowerCase() !== 'all')
 
   return (
     <ToolShell
@@ -136,6 +152,8 @@ export default function OfficeToImagesPage({
       dropzoneHint={dropzoneHint}
       file={file}
       onFileAccepted={setFile}
+      onBatchModeChange={setBatchActive}
+      hasUnsavedChanges={hasUnsavedChanges}
       supportsBatch
       batch={{
         endpoint,
@@ -150,6 +168,7 @@ export default function OfficeToImagesPage({
         operation: 'images',
       }}
       onReset={handleReset}
+      onBatchEscalate={handleBatchEscalate}
       onRetry={job.reset}
       fileMeta={fileMeta}
       job={job}

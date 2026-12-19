@@ -5,6 +5,7 @@ import { MAX_FILE_SIZE_BYTES, MAX_FILE_SIZE_MB } from '@/lib/limits'
 
 const pushMock = vi.hoisted(() => vi.fn())
 const stashFileMock = vi.hoisted(() => vi.fn())
+const clearHandoffMock = vi.hoisted(() => vi.fn())
 const handoffResultFileMock = vi.hoisted(() => vi.fn())
 
 vi.mock('next/navigation', () => ({
@@ -13,6 +14,7 @@ vi.mock('next/navigation', () => ({
 
 vi.mock('@/lib/handoff', () => ({
   stashFile: stashFileMock,
+  clearHandoff: clearHandoffMock,
 }))
 
 vi.mock('@/lib/chainHandoff', () => ({
@@ -349,6 +351,8 @@ describe('useReturnToolHandoff', () => {
   beforeEach(() => {
     pushMock.mockReset()
     stashFileMock.mockReset()
+    clearHandoffMock.mockReset()
+    clearHandoffMock.mockResolvedValue(undefined)
     handoffResultFileMock.mockReset()
     handoffResultFileMock.mockImplementation(async (target, _blob, _name, navigate) => {
       navigate(target)
@@ -547,5 +551,81 @@ describe('useReturnToolHandoff', () => {
     expect(result.current.returnError).toBe(
       'Could not prepare this file for Compress PDF — download it and open it there manually.',
     )
+  })
+
+  it('clears returnTool, returnError, pending handoff, and returnTo query param while preserving other params and hash', async () => {
+    window.history.replaceState({}, '', '/unlock?foo=1&returnTo=%2Fcompress&bar=2#section')
+    handoffResultFileMock.mockRejectedValue(new Error('IndexedDB quota exceeded'))
+    const replaceStateSpy = vi.spyOn(window.history, 'replaceState')
+    const pushStateSpy = vi.spyOn(window.history, 'pushState')
+
+    const blob = new Blob(['%PDF-1.4'], { type: 'application/pdf' })
+    const { result } = renderHook(() =>
+      useReturnToolHandoff({
+        excludeRoute: '/unlock',
+        resultBlob: blob,
+        fileName: 'unlocked_doc.pdf',
+        fallbackFileName: 'unlocked_document.pdf',
+        resultLabel: 'unlocked PDF',
+      }),
+    )
+
+    expect(result.current.returnTool?.href).toBe('/compress')
+
+    await act(async () => {
+      await result.current.handleReturnToTool()
+    })
+    expect(result.current.returnError).not.toBeNull()
+
+    replaceStateSpy.mockClear()
+    pushStateSpy.mockClear()
+
+    act(() => {
+      result.current.clearReturnTool()
+    })
+
+    expect(result.current.returnTool).toBeNull()
+    expect(result.current.returnError).toBeNull()
+    expect(clearHandoffMock).toHaveBeenCalledWith('/unlock')
+    expect(window.location.pathname).toBe('/unlock')
+    expect(window.location.search).toBe('?foo=1&bar=2')
+    expect(window.location.hash).toBe('#section')
+    expect(replaceStateSpy).toHaveBeenCalledTimes(1)
+    expect(pushStateSpy).not.toHaveBeenCalled()
+
+    replaceStateSpy.mockRestore()
+    pushStateSpy.mockRestore()
+  })
+
+  it('strips returnTo cleanly when it is the only query parameter and keeps popstate sync working', () => {
+    window.history.replaceState({}, '', '/repair?returnTo=%2Fmerge')
+    const blob = new Blob(['%PDF-1.4'], { type: 'application/pdf' })
+    const { result } = renderHook(() =>
+      useReturnToolHandoff({
+        excludeRoute: '/repair',
+        resultBlob: blob,
+        fileName: 'repaired.pdf',
+        fallbackFileName: 'repaired_document.pdf',
+        resultLabel: 'repaired PDF',
+      }),
+    )
+
+    expect(result.current.returnTool?.href).toBe('/merge')
+
+    act(() => {
+      result.current.clearReturnTool()
+    })
+
+    expect(result.current.returnTool).toBeNull()
+    expect(window.location.pathname).toBe('/repair')
+    expect(window.location.search).toBe('')
+    expect(clearHandoffMock).toHaveBeenCalledWith('/repair')
+
+    act(() => {
+      window.history.replaceState({}, '', '/repair?returnTo=%2Fcompress')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+
+    expect(result.current.returnTool?.href).toBe('/compress')
   })
 })

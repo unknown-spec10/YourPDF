@@ -47,14 +47,20 @@ export default function RepairPage() {
 
   const downloadFileName = outputFileName('repaired', file?.name)
 
-  const { returnTool, isReturning, returnError, clearReturnError, handleReturnToTool } =
-    useReturnToolHandoff({
-      excludeRoute: '/repair',
-      resultBlob: job.resultBlob,
-      fileName: job.fileName,
-      fallbackFileName: downloadFileName,
-      resultLabel: 'repaired PDF',
-    })
+  const {
+    returnTool,
+    isReturning,
+    returnError,
+    clearReturnError,
+    clearReturnTool,
+    handleReturnToTool,
+  } = useReturnToolHandoff({
+    excludeRoute: '/repair',
+    resultBlob: job.resultBlob,
+    fileName: job.fileName,
+    fallbackFileName: downloadFileName,
+    resultLabel: 'repaired PDF',
+  })
 
   const handleSubmit = async () => {
     if (!file) return
@@ -62,9 +68,16 @@ export default function RepairPage() {
     await job.submit({ file, mode })
   }
 
+  const handleFileAccepted = (nextFile: File) => {
+    if (file) {
+      clearReturnTool()
+    }
+    setFile(nextFile)
+  }
+
   const handleReset = () => {
     setFile(null)
-    clearReturnError()
+    clearReturnTool()
     job.reset()
   }
 
@@ -78,13 +91,14 @@ export default function RepairPage() {
         title="Repair PDF"
         subtitle="Recover content and rebuild structure from damaged or corrupt PDF files."
         file={file}
-        onFileAccepted={setFile}
+        onFileAccepted={handleFileAccepted}
         supportsBatch
         batch={{
           endpoint: '/api/v1/repair',
           buildFormData: (forFile) => buildSingleFileFormData(forFile, { mode }),
           operation: 'repaired',
         }}
+        onBatchEscalate={clearReturnTool}
         onReset={handleReset}
         onRetry={job.reset}
         fileMeta={mode === 'deep' ? 'Deep rebuild' : 'Automatic staged repair'}

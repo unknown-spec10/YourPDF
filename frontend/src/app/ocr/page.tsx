@@ -113,15 +113,21 @@ export default function OcrPage() {
   const activeOcrMode =
     OCR_MODE_OPTIONS.find((option) => option.value === ocrMode) ?? OCR_MODE_OPTIONS[0]
 
-  const { returnTool, isReturning, returnError, clearReturnError, handleReturnToTool } =
-    useReturnToolHandoff({
-      excludeRoute: '/ocr',
-      resultBlob: job.resultBlob,
-      fileName: job.fileName,
-      fallbackFileName: downloadFileName,
-      resultLabel: 'searchable PDF',
-      enabled: !isTextOutput,
-    })
+  const {
+    returnTool,
+    isReturning,
+    returnError,
+    clearReturnError,
+    clearReturnTool,
+    handleReturnToTool,
+  } = useReturnToolHandoff({
+    excludeRoute: '/ocr',
+    resultBlob: job.resultBlob,
+    fileName: job.fileName,
+    fallbackFileName: downloadFileName,
+    resultLabel: 'searchable PDF',
+    enabled: !isTextOutput,
+  })
 
   const handleSubmit = async () => {
     if (!file || selectedLanguages.length === 0) return
@@ -160,6 +166,13 @@ export default function OcrPage() {
     job.reset()
   }
 
+  const handleFileAccepted = (nextFile: File) => {
+    if (file) {
+      clearReturnTool()
+    }
+    setFile(nextFile)
+  }
+
   const handleReset = () => {
     setFile(null)
     setSelectedLanguages(['eng'])
@@ -174,7 +187,7 @@ export default function OcrPage() {
     setRemoveShadows(true)
     setOnlyScannedPages(true)
     setDpi(300)
-    clearReturnError()
+    clearReturnTool()
     job.reset()
   }
 
@@ -184,7 +197,8 @@ export default function OcrPage() {
         title='OCR PDF'
         subtitle='Convert scanned PDFs into searchable documents or plain text across 25+ languages.'
         file={file}
-        onFileAccepted={setFile}
+        onFileAccepted={handleFileAccepted}
+        onBatchEscalate={clearReturnTool}
         onBatchModeChange={setBatchActive}
         supportsBatch
         batch={{

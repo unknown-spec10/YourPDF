@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { handoffResultFile, handoffResultFiles } from '@/lib/chainHandoff'
 import { useAppStore } from '@/lib/store'
-import { stashFile } from '@/lib/handoff'
+import { clearHandoff, stashFile } from '@/lib/handoff'
 import { MAX_BATCH_FILES, MAX_FILE_SIZE_BYTES, MAX_FILE_SIZE_MB } from '@/lib/limits'
 import {
   buildOcrHandoffHref,
@@ -379,6 +379,7 @@ export interface UseReturnToolHandoffResult {
   isReturning: boolean
   returnError: string | null
   clearReturnError: () => void
+  clearReturnTool: () => void
   handleReturnToTool: () => Promise<void>
 }
 
@@ -412,6 +413,19 @@ export function useReturnToolHandoff({
   const clearReturnError = useCallback(() => {
     setReturnError(null)
   }, [])
+
+  const clearReturnTool = useCallback(() => {
+    setReturnTool(null)
+    setReturnError(null)
+    void Promise.resolve(clearHandoff(excludeRoute)).catch(() => {})
+    if (typeof window === 'undefined') return
+    const url = new URL(window.location.href)
+    if (!url.searchParams.has('returnTo')) return
+    url.searchParams.delete('returnTo')
+    const nextSearch = url.searchParams.toString()
+    const nextUrl = `${url.pathname}${nextSearch ? `?${nextSearch}` : ''}${url.hash}`
+    window.history.replaceState(window.history.state, '', nextUrl)
+  }, [excludeRoute])
 
   const handleReturnToTool = useCallback(async () => {
     if (!enabled || !returnTool || !resultBlob) return
@@ -447,6 +461,7 @@ export function useReturnToolHandoff({
     isReturning,
     returnError,
     clearReturnError,
+    clearReturnTool,
     handleReturnToTool,
   }
 }

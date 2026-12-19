@@ -314,6 +314,40 @@ describe('usePdfDocument cache', () => {
     expect(destroySecond).toHaveBeenCalledTimes(1)
   })
 
+  it('retries local parsing when reloadKey increments after a failed load', async () => {
+    const firstAttempt = createDeferred<PDFDocumentProxy>()
+    const destroyFirst = vi.fn()
+    const recoveredDoc = makeFakeDoc(6)
+    const destroySecond = vi.fn()
+    pdf.getDocument
+      .mockReturnValueOnce({ promise: firstAttempt.promise, destroy: destroyFirst })
+      .mockReturnValueOnce({ promise: Promise.resolve(recoveredDoc), destroy: destroySecond })
+
+    const { result, rerender, unmount } = renderHook(
+      ({ reloadKey }: { reloadKey: number }) => usePdfDocument('blob:reload-key', undefined, reloadKey),
+      { initialProps: { reloadKey: 0 } },
+    )
+
+    await waitFor(() => expect(pdf.getDocument).toHaveBeenCalledTimes(1))
+    await act(async () => {
+      firstAttempt.reject(new Error('Invalid PDF structure'))
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(result.current.error).toBe('Invalid PDF structure'))
+
+    rerender({ reloadKey: 1 })
+    await waitFor(() => {
+      expect(result.current.doc).toBe(recoveredDoc)
+      expect(result.current.pageCount).toBe(6)
+      expect(result.current.error).toBeNull()
+    })
+    expect(pdf.getDocument).toHaveBeenCalledTimes(2)
+
+    unmount()
+    await flushMicrotasks()
+    expect(destroySecond).toHaveBeenCalledTimes(1)
+  })
+
   it('handles React StrictMode double-invocation without premature destroy or duplicate loads', async () => {
     const deferred = createDeferred<PDFDocumentProxy>()
     const destroy = vi.fn()

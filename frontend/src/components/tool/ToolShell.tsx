@@ -1309,7 +1309,7 @@ export default function ToolShell({
       const typing = isEditableTarget(event.target)
 
       if (event.key === 'Escape') {
-        if (onEscapeOverlayRef.current?.()) {
+        if (!typing && onEscapeOverlayRef.current?.()) {
           event.preventDefault()
           return
         }

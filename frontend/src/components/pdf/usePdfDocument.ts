@@ -186,6 +186,7 @@ function releaseDocument(entry: CacheEntry): void {
 export function usePdfDocument(
   source: PdfSource,
   onDocumentLoaded?: (pageCount: number) => void,
+  reloadKey = 0,
 ): PdfDocumentState {
   const [stateSource, setStateSource] = useState<PdfSource>(null)
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null)
@@ -257,7 +258,7 @@ export function usePdfDocument(
       cancelled = true
       releaseDocument(entry)
     }
-  }, [source])
+  }, [source, reloadKey])
 
   if (source !== stateSource) {
     return {

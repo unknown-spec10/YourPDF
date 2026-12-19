@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
     onDrawBox?: unknown
     onTextSelection?: unknown
     onDocumentLoaded?: unknown
+    onActivePageChange?: (pageIndex: number) => void
     pageOverlayData?: ReadonlyMap<number, unknown>
     renderPageOverlay?: (
       pageIndex: number,
@@ -76,6 +77,7 @@ vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
     onDrawBox,
     onTextSelection,
     onDocumentLoaded,
+    onActivePageChange,
     registerCommitTextSelection,
     registerScrollToPage,
   }: {
@@ -91,6 +93,7 @@ vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
     onDrawBox?: (page: number, rect: { x0: number; y0: number; x1: number; y1: number }) => void
     onTextSelection?: (page: number, rects: { x0: number; y0: number; x1: number; y1: number }[]) => void
     onDocumentLoaded?: (pageCount: number) => void
+    onActivePageChange?: (pageIndex: number) => void
     registerCommitTextSelection?: (commit: (() => boolean) | null) => void
     registerScrollToPage?: (scrollToPage: ((pageIndex: number) => boolean) | null) => void
   }) => {
@@ -99,6 +102,7 @@ vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
       onDrawBox,
       onTextSelection,
       onDocumentLoaded,
+      onActivePageChange,
       pageOverlayData,
       renderPageOverlay,
     }
@@ -931,5 +935,157 @@ describe('Redact page', () => {
 
     fireEvent.click(toolsBtn)
     expect((within(sheet).getByLabelText(/phone · page 4/i) as HTMLInputElement).checked).toBe(false)
+  })
+
+  it('throttles redaction box drag and resize previews with rAF, commits once on pointerup, and restores on pointercancel/lostpointercapture', async () => {
+    let nextRafId = 0
+    const rafCallbacks = new Map<number, FrameRequestCallback>()
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      nextRafId += 1
+      rafCallbacks.set(nextRafId, cb)
+      return nextRafId
+    })
+    const cancelRafSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+      rafCallbacks.delete(id)
+    })
+    const flushRaf = (time: number) => {
+      const entries = Array.from(rafCallbacks.entries())
+      rafCallbacks.clear()
+      for (const [, cb] of entries) cb(time)
+    }
+
+    try {
+      render(<RedactPage />)
+      selectFile()
+      await screen.findByRole('button', { name: /Apply Redaction/ })
+
+      fireEvent.click(await screen.findByRole('button', { name: 'mock draw' }))
+      const box = await screen.findByRole('group', { name: /Redaction box on page 1/ })
+
+      // Start move gesture: initial rect is x0=0.1, y0=0.1, x1=0.3, y1=0.2 (10%, 10%, 20%, 10%)
+      fireEvent.pointerDown(box, { pointerId: 1, button: 0, pointerType: 'mouse', clientX: 100, clientY: 100 })
+      const rendersBeforeMove = mocks.pageRenderCounts.get(0) ?? 0
+
+      // Multiple pointermove events must NOT re-render the page or update reducer inputs
+      fireEvent.pointerMove(box, { pointerId: 1, clientX: 129.75, clientY: 142.1 })
+      fireEvent.pointerMove(box, { pointerId: 1, clientX: 159.5, clientY: 184.2 })
+      expect(mocks.pageRenderCounts.get(0)).toBe(rendersBeforeMove)
+      expect(screen.getByLabelText('X (%)')).toHaveValue(10)
+      expect(screen.getByLabelText('Y (%)')).toHaveValue(10)
+
+      // Flushing rAF applies inline DOM preview styles without triggering a React render
+      expect(rafCallbacks.size).toBe(1)
+      flushRaf(16)
+      expect(box.style.left).toBe('20%')
+      expect(box.style.top).toBe('20%')
+      expect(mocks.pageRenderCounts.get(0)).toBe(rendersBeforeMove)
+
+      // Single commit on pointerup
+      fireEvent.pointerUp(box, { pointerId: 1, clientX: 159.5, clientY: 184.2 })
+      expect(screen.getByLabelText('X (%)')).toHaveValue(20)
+      expect(screen.getByLabelText('Y (%)')).toHaveValue(20)
+
+      // Start a second drag and cancel via pointercancel -> restores styles and adds no undo entry
+      fireEvent.pointerDown(box, { pointerId: 2, button: 0, pointerType: 'mouse', clientX: 100, clientY: 100 })
+      fireEvent.pointerMove(box, { pointerId: 2, clientX: 219, clientY: 268.4 })
+      flushRaf(32)
+      expect(box.style.left).toBe('40%')
+      fireEvent.pointerMove(box, { pointerId: 2, clientX: 225, clientY: 270 })
+      fireEvent.pointerCancel(box, { pointerId: 2 })
+      expect(cancelRafSpy).toHaveBeenCalled()
+      expect(box.style.left).toBe('20%')
+      expect(screen.getByLabelText('X (%)')).toHaveValue(20)
+
+      // Start a resize drag and abort via lostpointercapture -> restores styles cleanly
+      const seHandle = screen.getByTestId('resize-handle-se')
+      fireEvent.pointerDown(seHandle, { pointerId: 3, button: 0, pointerType: 'mouse', clientX: 200, clientY: 200 })
+      fireEvent.pointerMove(seHandle, { pointerId: 3, clientX: 259.5, clientY: 284.2 })
+      flushRaf(48)
+      expect(box.style.width).toBe('30%')
+      fireEvent.lostPointerCapture(seHandle, { pointerId: 3 })
+      expect(box.style.width).toBe('20%')
+      expect(screen.getByLabelText('Width (%)')).toHaveValue(20)
+
+      // Single Undo reverts the committed move back to (10%, 10%)
+      fireEvent.click(screen.getByLabelText('Undo'))
+      expect(screen.getByLabelText('X (%)')).toHaveValue(10)
+      expect(screen.getByLabelText('Y (%)')).toHaveValue(10)
+    } finally {
+      rafSpy.mockRestore()
+      cancelRafSpy.mockRestore()
+    }
+  })
+
+  it('inserts manual redaction boxes on the active visible page, scrolls into view, and disables Clear all when empty', async () => {
+    render(<RedactPage />)
+    selectFile()
+    await screen.findByRole('button', { name: /Apply Redaction/ })
+
+    // Clear all is disabled when zero boxes exist
+    const clearAllBtn = screen.getByLabelText('Clear all')
+    expect(clearAllBtn).toBeDisabled()
+    expect(clearAllBtn).toHaveClass('disabled:opacity-40')
+
+    // Load a 3-page PDF and report page index 2 (Page 3) as active visible page
+    fireEvent.click(screen.getByRole('button', { name: 'mock load 3 pages' }))
+    mocks.capturedViewerProps?.onActivePageChange?.(2)
+
+    mocks.scrollToPage.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: /Add redaction box/ }))
+
+    // Inserted onto Page 3 (index 2) and scrolled into view
+    expect(screen.getByRole('group', { name: /Redaction box on page 3/ })).toBeInTheDocument()
+    expect(mocks.scrollToPage).toHaveBeenCalledWith(2)
+
+    // Clear all is now enabled; clicking it removes all boxes and re-disables Clear all
+    expect(clearAllBtn).toBeEnabled()
+    fireEvent.click(clearAllBtn)
+    expect(clearAllBtn).toBeDisabled()
+  })
+
+  it('defers scrolling for manual redaction box insertion until mobile settings sheet closes', async () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn((query: string) => ({
+        matches: query.includes('1023px'),
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    )
+    if (!HTMLDialogElement.prototype.showModal) {
+      HTMLDialogElement.prototype.showModal = function showModal() {
+        this.setAttribute('open', '')
+      }
+    }
+    if (!HTMLDialogElement.prototype.close) {
+      HTMLDialogElement.prototype.close = function close() {
+        this.removeAttribute('open')
+        this.dispatchEvent(new Event('close'))
+      }
+    }
+
+    render(<RedactPage />)
+    selectFile()
+    await screen.findByRole('button', { name: 'Redaction tools' })
+
+    fireEvent.click(screen.getByRole('button', { name: 'mock load 3 pages' }))
+    mocks.capturedViewerProps?.onActivePageChange?.(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Redaction tools' }))
+    const sheet = screen.getByTestId('mobile-settings-sheet')
+    expect(sheet).toHaveAttribute('open')
+
+    mocks.scrollToPage.mockClear()
+    fireEvent.click(within(sheet).getByRole('button', { name: /Add redaction box/ }))
+    // Scroll is deferred while sheet is open
+    expect(mocks.scrollToPage).not.toHaveBeenCalled()
+
+    // Closing sheet flushes pendingJumpPageRef -> scrolls to page index 1
+    fireEvent.keyDown(sheet, { key: 'Escape' })
+    expect(sheet).not.toHaveAttribute('open')
+    expect(mocks.scrollToPage).toHaveBeenCalledWith(1)
   })
 })

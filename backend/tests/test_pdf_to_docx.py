@@ -134,11 +134,8 @@ def _install_fake_convert_worker(
         assert module == "app.workers.pdf_docx_worker"
         action = request.get("action")
         if action == "layout":
-            layout = pdf_docx_worker.classify_pdf_text_layout(
-                str(request["input_path"]),
-                validate_images=bool(request.get("validate_images", False)),
-            )
-            return WorkerRun(payload={"version": 1, "ok": True, "layout": layout})
+            result = pdf_docx_worker._handler(request, Path(tempfile.gettempdir()))
+            return WorkerRun(payload={"version": 1, "ok": True, **result})
         if action == "validate_images":
             pdf_docx_worker._open_and_validate_images(str(request["input_path"]))
             return WorkerRun(payload={"version": 1, "ok": True, "validated": True})
@@ -779,7 +776,11 @@ def test_pdf_text_layout_exits_early_on_mixed_pdf(tmp_path, monkeypatch):
 
     monkeypatch.setattr(pdf_docx_worker, "page_text_flags", tracking_flags)
 
-    assert pdf_docx_worker.classify_pdf_text_layout(str(pdf_path)) == "mixed"
+    result = pdf_docx_worker._handler(
+        {"action": "layout", "input_path": str(pdf_path)},
+        tmp_path,
+    )
+    assert result["layout"] == "mixed"
     assert inspected == [0, 1]
 
 
@@ -826,10 +827,14 @@ def test_pdf_text_layout_with_scanned_pages_classifications_and_fallback(tmp_pat
         doc.save(scan_path)
     finally:
         doc.close()
-    assert pdf_docx_worker.classify_pdf_text_layout_with_scanned_pages(str(scan_path)) == (
-        "scan",
-        [0, 1, 2],
-    )
+    assert pdf_docx_worker._handler(
+        {"action": "layout", "input_path": str(scan_path), "include_scanned_pages": True},
+        tmp_path,
+    ) == {
+        "layout": "scan",
+        "images_validated": False,
+        "scanned_pages": [0, 1, 2],
+    }
     assert text_tasks._pdf_text_layout_with_scanned_pages(str(scan_path)) == ("scan", [0, 1, 2])
 
     # Digital PDF
@@ -863,19 +868,27 @@ def test_pdf_text_layout_with_scanned_pages_classifications_and_fallback(tmp_pat
         doc.save(mixed_path)
     finally:
         doc.close()
-    assert pdf_docx_worker.classify_pdf_text_layout_with_scanned_pages(str(mixed_path)) == (
-        "mixed",
-        [1, 4],
-    )
+    assert pdf_docx_worker._handler(
+        {"action": "layout", "input_path": str(mixed_path), "include_scanned_pages": True},
+        tmp_path,
+    ) == {
+        "layout": "mixed",
+        "images_validated": False,
+        "scanned_pages": [1, 4],
+    }
     assert text_tasks._pdf_text_layout_with_scanned_pages(str(mixed_path)) == ("mixed", [1, 4])
 
     # Corrupt/unreadable file falls back to ("digital", [])
     corrupt_path = tmp_path / "corrupt.pdf"
     corrupt_path.write_bytes(b"not a valid pdf")
-    assert pdf_docx_worker.classify_pdf_text_layout_with_scanned_pages(str(corrupt_path)) == (
-        "digital",
-        [],
-    )
+    assert pdf_docx_worker._handler(
+        {"action": "layout", "input_path": str(corrupt_path), "include_scanned_pages": True},
+        tmp_path,
+    ) == {
+        "layout": "digital",
+        "images_validated": False,
+        "scanned_pages": [],
+    }
 
 
 def test_layout_worker_handler_early_exit_vs_include_scanned_pages(tmp_path, monkeypatch):

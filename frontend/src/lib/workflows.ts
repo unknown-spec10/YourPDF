@@ -284,6 +284,47 @@ export interface ValidateStepsOptions {
   stepAssets?: Record<string, File | undefined>
 }
 
+function validateOptionalNumberInRange(
+  value: WorkflowOptionValue | undefined,
+  min: number,
+  max: number,
+  errorMessage: string,
+  { integer = false }: { integer?: boolean } = {},
+): { value?: number; error?: string } {
+  if (value === undefined) return {}
+  const raw = String(value).trim()
+  const numeric = Number(value)
+  if (
+    !raw ||
+    typeof value === 'boolean' ||
+    (integer ? !Number.isInteger(numeric) : !Number.isFinite(numeric)) ||
+    numeric < min ||
+    numeric > max
+  ) {
+    return { error: errorMessage }
+  }
+  return { value: numeric }
+}
+
+function validateOptionalPageRange(
+  value: WorkflowOptionValue | undefined,
+  {
+    allowOpenStart,
+    emptyOrLengthError,
+  }: {
+    allowOpenStart: boolean
+    emptyOrLengthError: string
+  },
+): string | undefined {
+  if (value === undefined) return undefined
+  const pages = String(value).trim()
+  if (!pages || pages.length > 200) {
+    return emptyOrLengthError
+  }
+  const parsed = parsePageSpec(pages, null, { allowOpenStart })
+  return !parsed.valid && parsed.error ? parsed.error : undefined
+}
+
 function validateStepFields(
   step: WorkflowStep,
   includePasswords: boolean,
@@ -330,19 +371,13 @@ function validateStepFields(
       if (stepAssets !== undefined && !stepAssets[step.id]) {
         errors.image = 'Attach a PNG, JPG, or WEBP watermark image before running.'
       }
-      if (step.options.image_scale !== undefined) {
-        const raw = String(step.options.image_scale).trim()
-        const scale = Number(step.options.image_scale)
-        if (
-          !raw ||
-          typeof step.options.image_scale === 'boolean' ||
-          !Number.isFinite(scale) ||
-          scale < WATERMARK_IMAGE_SCALE_MIN ||
-          scale > WATERMARK_IMAGE_SCALE_MAX
-        ) {
-          errors.image_scale = 'Watermark scale must be between 5% and 100%.'
-        }
-      }
+      const imageScaleError = validateOptionalNumberInRange(
+        step.options.image_scale,
+        WATERMARK_IMAGE_SCALE_MIN,
+        WATERMARK_IMAGE_SCALE_MAX,
+        'Watermark scale must be between 5% and 100%.',
+      ).error
+      if (imageScaleError) errors.image_scale = imageScaleError
     } else {
       if (!String(step.options.text ?? '').trim()) {
         errors.text = 'Watermark needs some text.'
@@ -360,49 +395,35 @@ function validateStepFields(
           errors.font_name = 'Watermark font is invalid.'
         }
       }
-      if (step.options.font_size !== undefined) {
-        const raw = String(step.options.font_size).trim()
-        const fontSize = Number(step.options.font_size)
-        if (
-          !raw ||
-          !Number.isInteger(fontSize) ||
-          fontSize < WATERMARK_FONT_SIZE_MIN ||
-          fontSize > WATERMARK_FONT_SIZE_MAX
-        ) {
-          errors.font_size = `Watermark font size must be a whole number between ${WATERMARK_FONT_SIZE_MIN} and ${WATERMARK_FONT_SIZE_MAX}.`
-        }
-      }
+      const fontSizeError = validateOptionalNumberInRange(
+        step.options.font_size,
+        WATERMARK_FONT_SIZE_MIN,
+        WATERMARK_FONT_SIZE_MAX,
+        `Watermark font size must be a whole number between ${WATERMARK_FONT_SIZE_MIN} and ${WATERMARK_FONT_SIZE_MAX}.`,
+        { integer: true },
+      ).error
+      if (fontSizeError) errors.font_size = fontSizeError
     }
-    if (step.options.opacity !== undefined) {
-      const raw = String(step.options.opacity).trim()
-      const opacity = Number(step.options.opacity)
-      if (!raw || !Number.isFinite(opacity) || opacity < 0 || opacity > 1) {
-        errors.opacity = 'Watermark opacity must be between 0% and 100%.'
-      }
-    }
-    if (step.options.rotation !== undefined) {
-      const raw = String(step.options.rotation).trim()
-      const rotation = Number(step.options.rotation)
-      if (
-        !raw ||
-        !Number.isInteger(rotation) ||
-        rotation < WATERMARK_ROTATION_MIN ||
-        rotation > WATERMARK_ROTATION_MAX
-      ) {
-        errors.rotation = `Watermark rotation must be a whole number between ${WATERMARK_ROTATION_MIN} and ${WATERMARK_ROTATION_MAX}.`
-      }
-    }
-    if (step.options.pages !== undefined) {
-      const pages = String(step.options.pages).trim()
-      if (!pages || pages.length > 200) {
-        errors.pages = 'Watermark pages must be 1 to 200 characters.'
-      } else {
-        const parsed = parsePageSpec(pages, null, { allowOpenStart: true })
-        if (!parsed.valid && parsed.error) {
-          errors.pages = parsed.error
-        }
-      }
-    }
+    const opacityError = validateOptionalNumberInRange(
+      step.options.opacity,
+      0,
+      1,
+      'Watermark opacity must be between 0% and 100%.',
+    ).error
+    if (opacityError) errors.opacity = opacityError
+    const rotationError = validateOptionalNumberInRange(
+      step.options.rotation,
+      WATERMARK_ROTATION_MIN,
+      WATERMARK_ROTATION_MAX,
+      `Watermark rotation must be a whole number between ${WATERMARK_ROTATION_MIN} and ${WATERMARK_ROTATION_MAX}.`,
+      { integer: true },
+    ).error
+    if (rotationError) errors.rotation = rotationError
+    const pagesError = validateOptionalPageRange(step.options.pages, {
+      allowOpenStart: true,
+      emptyOrLengthError: 'Watermark pages must be 1 to 200 characters.',
+    })
+    if (pagesError) errors.pages = pagesError
     if (step.options.position !== undefined) {
       const position = String(step.options.position).trim()
       if (!WATERMARK_POSITIONS.has(position)) {
@@ -433,41 +454,27 @@ function validateStepFields(
         errors.page_mode = "Page Numbers page mode must be 'single' or 'facing'."
       }
     }
-    if (step.options.pages !== undefined) {
-      const pages = String(step.options.pages).trim()
-      if (!pages || pages.length > 200) {
-        errors.pages = 'Page Numbers pages must be 1 to 200 characters.'
-      } else {
-        const parsed = parsePageSpec(pages, null, { allowOpenStart: true })
-        if (!parsed.valid && parsed.error) {
-          errors.pages = parsed.error
-        }
-      }
-    }
-    if (step.options.skip_first !== undefined) {
-      const raw = String(step.options.skip_first).trim()
-      const skipFirst = Number(step.options.skip_first)
-      if (
-        !raw ||
-        !Number.isInteger(skipFirst) ||
-        skipFirst < 0 ||
-        skipFirst > PAGE_NUMBER_SKIP_FIRST_MAX
-      ) {
-        errors.skip_first = `Page Numbers skip first must be a whole number between 0 and ${PAGE_NUMBER_SKIP_FIRST_MAX}.`
-      }
-    }
-    if (step.options.start_number !== undefined) {
-      const raw = String(step.options.start_number).trim()
-      const startNumber = Number(step.options.start_number)
-      if (
-        !raw ||
-        !Number.isInteger(startNumber) ||
-        startNumber < PAGE_NUMBER_START_MIN ||
-        startNumber > PAGE_NUMBER_START_MAX
-      ) {
-        errors.start_number = `Page Numbers start number must be between ${PAGE_NUMBER_START_MIN} and ${PAGE_NUMBER_START_MAX}.`
-      }
-    }
+    const pagesError = validateOptionalPageRange(step.options.pages, {
+      allowOpenStart: true,
+      emptyOrLengthError: 'Page Numbers pages must be 1 to 200 characters.',
+    })
+    if (pagesError) errors.pages = pagesError
+    const skipFirstError = validateOptionalNumberInRange(
+      step.options.skip_first,
+      0,
+      PAGE_NUMBER_SKIP_FIRST_MAX,
+      `Page Numbers skip first must be a whole number between 0 and ${PAGE_NUMBER_SKIP_FIRST_MAX}.`,
+      { integer: true },
+    ).error
+    if (skipFirstError) errors.skip_first = skipFirstError
+    const startNumberError = validateOptionalNumberInRange(
+      step.options.start_number,
+      PAGE_NUMBER_START_MIN,
+      PAGE_NUMBER_START_MAX,
+      `Page Numbers start number must be between ${PAGE_NUMBER_START_MIN} and ${PAGE_NUMBER_START_MAX}.`,
+      { integer: true },
+    ).error
+    if (startNumberError) errors.start_number = startNumberError
     if (step.options.format_template !== undefined) {
       const template = String(step.options.format_template)
       if (!template.trim() || template.length > PAGE_NUMBER_FORMAT_MAX_LENGTH) {
@@ -521,18 +528,14 @@ function validateStepFields(
         errors.bates_suffix = `Page Numbers Bates suffix must be ${PAGE_NUMBER_BATES_AFFIX_MAX_LENGTH} characters or fewer.`
       }
     }
-    if (step.options.bates_digits !== undefined) {
-      const raw = String(step.options.bates_digits).trim()
-      const digits = Number(step.options.bates_digits)
-      if (
-        !raw ||
-        !Number.isInteger(digits) ||
-        digits < PAGE_NUMBER_BATES_DIGITS_MIN ||
-        digits > PAGE_NUMBER_BATES_DIGITS_MAX
-      ) {
-        errors.bates_digits = `Page Numbers Bates digits must be a whole number between ${PAGE_NUMBER_BATES_DIGITS_MIN} and ${PAGE_NUMBER_BATES_DIGITS_MAX}.`
-      }
-    }
+    const batesDigitsError = validateOptionalNumberInRange(
+      step.options.bates_digits,
+      PAGE_NUMBER_BATES_DIGITS_MIN,
+      PAGE_NUMBER_BATES_DIGITS_MAX,
+      `Page Numbers Bates digits must be a whole number between ${PAGE_NUMBER_BATES_DIGITS_MIN} and ${PAGE_NUMBER_BATES_DIGITS_MAX}.`,
+      { integer: true },
+    ).error
+    if (batesDigitsError) errors.bates_digits = batesDigitsError
     if (step.options.date_format !== undefined) {
       const dateFormat = String(step.options.date_format).trim()
       if (!dateFormat || dateFormat.length > 30 || !PAGE_NUMBER_DATE_FORMATS.has(dateFormat)) {
@@ -545,36 +548,27 @@ function validateStepFields(
         errors.font_name = 'Page Numbers font is invalid.'
       }
     }
-    if (step.options.font_size !== undefined) {
-      const raw = String(step.options.font_size).trim()
-      const fontSize = Number(step.options.font_size)
-      if (
-        !raw ||
-        !Number.isInteger(fontSize) ||
-        fontSize < PAGE_NUMBER_FONT_SIZE_MIN ||
-        fontSize > PAGE_NUMBER_FONT_SIZE_MAX
-      ) {
-        errors.font_size = `Page Numbers font size must be between ${PAGE_NUMBER_FONT_SIZE_MIN} and ${PAGE_NUMBER_FONT_SIZE_MAX}.`
-      }
-    }
+    const fontSizeError = validateOptionalNumberInRange(
+      step.options.font_size,
+      PAGE_NUMBER_FONT_SIZE_MIN,
+      PAGE_NUMBER_FONT_SIZE_MAX,
+      `Page Numbers font size must be between ${PAGE_NUMBER_FONT_SIZE_MIN} and ${PAGE_NUMBER_FONT_SIZE_MAX}.`,
+      { integer: true },
+    ).error
+    if (fontSizeError) errors.font_size = fontSizeError
     if (step.options.color !== undefined) {
       const color = String(step.options.color).trim().toLowerCase()
       if (!PAGE_NUMBER_COLORS.has(color)) {
         errors.color = 'Page Numbers color is invalid.'
       }
     }
-    if (step.options.margin !== undefined) {
-      const raw = String(step.options.margin).trim()
-      const margin = Number(step.options.margin)
-      if (
-        !raw ||
-        !Number.isFinite(margin) ||
-        margin < PAGE_NUMBER_MARGIN_MIN ||
-        margin > PAGE_NUMBER_MARGIN_MAX
-      ) {
-        errors.margin = `Page Numbers margin must be between ${PAGE_NUMBER_MARGIN_MIN} and ${PAGE_NUMBER_MARGIN_MAX} points.`
-      }
-    }
+    const marginError = validateOptionalNumberInRange(
+      step.options.margin,
+      PAGE_NUMBER_MARGIN_MIN,
+      PAGE_NUMBER_MARGIN_MAX,
+      `Page Numbers margin must be between ${PAGE_NUMBER_MARGIN_MIN} and ${PAGE_NUMBER_MARGIN_MAX} points.`,
+    ).error
+    if (marginError) errors.margin = marginError
   }
 
   if (step.tool === 'ocr') {
@@ -603,19 +597,14 @@ function validateStepFields(
         errors[boolKey] = `OCR ${boolKey} must be true or false.`
       }
     }
-    if (step.options.dpi !== undefined) {
-      const raw = String(step.options.dpi).trim()
-      const dpi = Number(step.options.dpi)
-      if (
-        !raw ||
-        typeof step.options.dpi === 'boolean' ||
-        !Number.isInteger(dpi) ||
-        dpi < OCR_ENHANCE_DPI_MIN ||
-        dpi > OCR_ENHANCE_DPI_MAX
-      ) {
-        errors.dpi = `OCR cleanup DPI must be a whole number between ${OCR_ENHANCE_DPI_MIN} and ${OCR_ENHANCE_DPI_MAX}.`
-      }
-    }
+    const dpiError = validateOptionalNumberInRange(
+      step.options.dpi,
+      OCR_ENHANCE_DPI_MIN,
+      OCR_ENHANCE_DPI_MAX,
+      `OCR cleanup DPI must be a whole number between ${OCR_ENHANCE_DPI_MIN} and ${OCR_ENHANCE_DPI_MAX}.`,
+      { integer: true },
+    ).error
+    if (dpiError) errors.dpi = dpiError
   }
 
 
@@ -668,19 +657,14 @@ function validateStepFields(
   }
 
   if (step.tool === 'compress') {
-    if (step.options.target_kb !== undefined) {
-      const raw = String(step.options.target_kb).trim()
-      const target = Number(step.options.target_kb)
-      if (
-        !raw ||
-        typeof step.options.target_kb === 'boolean' ||
-        !Number.isInteger(target) ||
-        target < TARGET_KB_MIN ||
-        target > TARGET_KB_MAX
-      ) {
-        errors.target_kb = `Target size must be between ${TARGET_KB_MIN} and ${TARGET_KB_MAX} KB.`
-      }
-    }
+    const targetKbError = validateOptionalNumberInRange(
+      step.options.target_kb,
+      TARGET_KB_MIN,
+      TARGET_KB_MAX,
+      `Target size must be between ${TARGET_KB_MIN} and ${TARGET_KB_MAX} KB.`,
+      { integer: true },
+    ).error
+    if (targetKbError) errors.target_kb = targetKbError
     if (step.options.grayscale !== undefined && typeof step.options.grayscale !== 'boolean') {
       errors.grayscale = 'Compress grayscale must be true or false.'
     }
@@ -758,17 +742,11 @@ function validateStepFields(
     if (!errors.y0 && !errors.y1 && coords.y0 >= coords.y1) {
       errors.y1 = 'Top and bottom margins must total less than 100%.'
     }
-    if (step.options.pages !== undefined) {
-      const pages = String(step.options.pages).trim()
-      if (!pages || pages.length > 200) {
-        errors.pages = 'Crop pages must be 1 to 200 characters.'
-      } else {
-        const parsed = parsePageSpec(pages, null, { allowOpenStart: true })
-        if (!parsed.valid && parsed.error) {
-          errors.pages = parsed.error
-        }
-      }
-    }
+    const cropPagesError = validateOptionalPageRange(step.options.pages, {
+      allowOpenStart: true,
+      emptyOrLengthError: 'Crop pages must be 1 to 200 characters.',
+    })
+    if (cropPagesError) errors.pages = cropPagesError
   }
 
   if (step.tool === 'metadata') {
@@ -866,32 +844,20 @@ function validateStepFields(
         errors.order = 'Page order must be Left to right, Right to left, or Top to bottom.'
       }
     }
-    if (step.options.margin !== undefined) {
-      const raw = String(step.options.margin).trim()
-      const margin = Number(step.options.margin)
-      if (
-        !raw ||
-        typeof step.options.margin === 'boolean' ||
-        !Number.isFinite(margin) ||
-        margin < 0 ||
-        margin > NUP_MAX_MARGIN_PT
-      ) {
-        errors.margin = `Margin must be between 0 and ${NUP_MAX_MARGIN_PT} pt.`
-      }
-    }
-    if (step.options.spacing !== undefined) {
-      const raw = String(step.options.spacing).trim()
-      const spacing = Number(step.options.spacing)
-      if (
-        !raw ||
-        typeof step.options.spacing === 'boolean' ||
-        !Number.isFinite(spacing) ||
-        spacing < 0 ||
-        spacing > NUP_MAX_SPACING_PT
-      ) {
-        errors.spacing = `Spacing must be between 0 and ${NUP_MAX_SPACING_PT} pt.`
-      }
-    }
+    const nupMarginError = validateOptionalNumberInRange(
+      step.options.margin,
+      0,
+      NUP_MAX_MARGIN_PT,
+      `Margin must be between 0 and ${NUP_MAX_MARGIN_PT} pt.`,
+    ).error
+    if (nupMarginError) errors.margin = nupMarginError
+    const nupSpacingError = validateOptionalNumberInRange(
+      step.options.spacing,
+      0,
+      NUP_MAX_SPACING_PT,
+      `Spacing must be between 0 and ${NUP_MAX_SPACING_PT} pt.`,
+    ).error
+    if (nupSpacingError) errors.spacing = nupSpacingError
     if (step.options.border !== undefined && typeof step.options.border !== 'boolean') {
       errors.border = 'Draw page borders must be on or off.'
     }
@@ -901,17 +867,11 @@ function validateStepFields(
         errors.border_color = 'Border color must be Gray, Black, Blue, or Red.'
       }
     }
-    if (step.options.pages !== undefined) {
-      const pages = String(step.options.pages).trim()
-      if (!pages || pages.length > 200) {
-        errors.pages = 'Pages must be a valid page range like 1-4, 7, or all.'
-      } else {
-        const parsed = parsePageSpec(pages, null, { allowOpenStart: false })
-        if (!parsed.valid && parsed.error) {
-          errors.pages = parsed.error
-        }
-      }
-    }
+    const nupPagesError = validateOptionalPageRange(step.options.pages, {
+      allowOpenStart: false,
+      emptyOrLengthError: 'Pages must be a valid page range like 1-4, 7, or all.',
+    })
+    if (nupPagesError) errors.pages = nupPagesError
     if (
       !errors.pages_per_sheet &&
       !errors.paper_size &&
@@ -972,20 +932,16 @@ function validateStepFields(
       }
     }
     let marginNum = 0
-    if (step.options.margin !== undefined) {
-      const raw = String(step.options.margin).trim()
-      const margin = Number(step.options.margin)
-      if (
-        !raw ||
-        typeof step.options.margin === 'boolean' ||
-        !Number.isFinite(margin) ||
-        margin < 0 ||
-        margin > RESIZE_MAX_MARGIN_PT
-      ) {
-        errors.margin = `Margin must be between 0 and ${RESIZE_MAX_MARGIN_PT} pt.`
-      } else {
-        marginNum = margin
-      }
+    const resizeMarginResult = validateOptionalNumberInRange(
+      step.options.margin,
+      0,
+      RESIZE_MAX_MARGIN_PT,
+      `Margin must be between 0 and ${RESIZE_MAX_MARGIN_PT} pt.`,
+    )
+    if (resizeMarginResult.error) {
+      errors.margin = resizeMarginResult.error
+    } else if (resizeMarginResult.value !== undefined) {
+      marginNum = resizeMarginResult.value
     }
     if (paper === 'custom') {
       const validUnit = RESIZE_UNITS.has(unit) ? (unit as ResizeUnit) : 'mm'
@@ -1020,17 +976,11 @@ function validateStepFields(
         errors.margin = 'Margins leave no drawable area on the target page.'
       }
     }
-    if (step.options.pages !== undefined) {
-      const pages = String(step.options.pages).trim()
-      if (!pages || pages.length > 200) {
-        errors.pages = 'Pages must be a valid page range like 1-4, 7, or all.'
-      } else {
-        const parsed = parsePageSpec(pages, null, { allowOpenStart: false })
-        if (!parsed.valid && parsed.error) {
-          errors.pages = parsed.error
-        }
-      }
-    }
+    const resizePagesError = validateOptionalPageRange(step.options.pages, {
+      allowOpenStart: false,
+      emptyOrLengthError: 'Pages must be a valid page range like 1-4, 7, or all.',
+    })
+    if (resizePagesError) errors.pages = resizePagesError
   }
 
   return errors

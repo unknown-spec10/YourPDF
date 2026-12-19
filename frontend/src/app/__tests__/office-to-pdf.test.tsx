@@ -336,7 +336,7 @@ describe('OfficeToPdfPage routes', () => {
     }
   })
 
-  it('labels saved worksheet defaults clearly, documents the workbook rewrite limitation, and resets layout settings', async () => {
+  it('labels saved worksheet defaults clearly, describes lossless print-setup patching, guards unsaved layout edits, and resets layout settings', async () => {
     mocks.pathname = '/xlsx-to-pdf'
     render(<XlsxToPdfPage />)
     dropFiles([new File(['xlsx'], 'budget.xlsx', { type: XLSX_MIME })])
@@ -346,15 +346,33 @@ describe('OfficeToPdfPage routes', () => {
     expect(orientationSelect.options[0].text).toBe('Keep worksheet setting')
     expect(scalingSelect.options[0].text).toBe('Keep worksheet setting')
     expect(
-      screen.getByText(/may drop advanced Excel features such as charts, images, macros, or pivot tables/i),
+      screen.getByText(
+        /updates only each sheet's print setup while keeping charts, images, styles, themes, and pivot tables unchanged/i,
+      ),
     ).toBeInTheDocument()
+    expect(screen.queryByText(/may drop advanced Excel features/i)).not.toBeInTheDocument()
 
-    fireEvent.change(orientationSelect, { target: { value: 'landscape' } })
-    fireEvent.change(scalingSelect, { target: { value: 'fit_sheet' } })
-    expect(orientationSelect.value).toBe('landscape')
-    expect(scalingSelect.value).toBe('fit_sheet')
+    // Unchanged defaults do not prompt on Remove file
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+    expect(screen.queryByText('Discard unsaved edits?')).not.toBeInTheDocument()
+
+    dropFiles([new File(['xlsx'], 'budget.xlsx', { type: XLSX_MIME })])
+    const orientationSelect2 = (await screen.findByLabelText('Page orientation')) as HTMLSelectElement
+    const scalingSelect2 = screen.getByLabelText('Page scaling') as HTMLSelectElement
+    fireEvent.change(orientationSelect2, { target: { value: 'landscape' } })
+    fireEvent.change(scalingSelect2, { target: { value: 'fit_sheet' } })
+    expect(orientationSelect2.value).toBe('landscape')
+    expect(scalingSelect2.value).toBe('fit_sheet')
+
+    // Modified layout settings trigger dirty-state confirmation
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+    expect(screen.getByLabelText('Page orientation')).toHaveValue('landscape')
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and remove' }))
+
     dropFiles([new File(['xlsx'], 'next.xlsx', { type: XLSX_MIME })])
     expect(await screen.findByLabelText('Page orientation')).toHaveValue('auto')
     expect(screen.getByLabelText('Page scaling')).toHaveValue('none')

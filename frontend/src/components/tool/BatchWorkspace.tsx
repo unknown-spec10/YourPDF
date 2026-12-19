@@ -26,19 +26,16 @@ interface BatchWorkspaceProps {
   unlockActionVerb?: string
   busyChainKey?: string | null
   busyRecoveryItemId?: string | null
-  busyUnlockItemId?: string | null
   busyOcrItemId?: string | null
   chainError?: string | null
   onDismissChainError?: () => void
   recoveryError?: string | null
   onDismissRecoveryError?: () => void
-  unlockError?: string | null
   ocrError?: string | null
   onDismissOcrError?: () => void
   onChainItem?: (item: BatchItem, href: string) => void
   onChainAll?: (items: BatchItem[], href: string) => void
   onRecoverItem?: (item: BatchItem, code: RecoveryCode) => void
-  onUnlockItem?: (item: BatchItem) => void
   onOcrItem?: (item: BatchItem) => void
   onClear: () => void
 }
@@ -63,19 +60,16 @@ export default function BatchWorkspace({
   unlockActionVerb,
   busyChainKey = null,
   busyRecoveryItemId = null,
-  busyUnlockItemId = null,
   busyOcrItemId = null,
   chainError = null,
   onDismissChainError,
   recoveryError = null,
   onDismissRecoveryError,
-  unlockError = null,
   ocrError = null,
   onDismissOcrError,
   onChainItem,
   onChainAll,
   onRecoverItem,
-  onUnlockItem,
   onOcrItem,
   onClear,
 }: BatchWorkspaceProps) {
@@ -130,11 +124,9 @@ export default function BatchWorkspace({
       onChainAll={onChainAll ? (href) => onChainAll(doneItems, href) : undefined}
       busyChainKey={busyChainKey}
       busyRecoveryItemId={busyRecoveryItemId}
-      busyUnlockItemId={busyUnlockItemId}
       busyOcrItemId={busyOcrItemId}
       onChainItem={onChainItem}
       onRecoverItem={onRecoverItem}
-      onUnlockItem={onUnlockItem}
       onOcrItem={onOcrItem}
       validationError={validationError}
       fileNotice={fileNotice}
@@ -142,7 +134,6 @@ export default function BatchWorkspace({
       onDismissChainError={onDismissChainError}
       recoveryError={recoveryError}
       onDismissRecoveryError={onDismissRecoveryError}
-      unlockError={unlockError}
       ocrError={ocrError}
       onDismissOcrError={onDismissOcrError}
       sidebar={

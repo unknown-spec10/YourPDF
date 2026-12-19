@@ -55,7 +55,7 @@ The static layer also owns two policies:
 4. save_upload_file() writes upload_<uuid>.<ext> under tmp/
 5. Task runs inline and returns (bytes, download_name)
 6. Router returns a StreamingResponse with Content-Disposition: attachment
-   (extract-text without export returns {"text": ...} instead)
+   (extract-text without export returns JSON; both accept page ranges and inline OCR)
 7. finally: cleanup_paths(upload, output) — deleted on success and on failure
 ```
 

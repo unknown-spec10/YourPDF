@@ -663,7 +663,7 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
         resetKeys={[deferredContent, mode, isUrlMode, pageSize, orientation, margins, preset]}
         fallbackTitle="Preview could not render"
         fallbackDescription="This document could not be previewed in your browser, but your source is still ready to export."
-        fallbackNote="Click Export PDF on the left to continue without preview."
+        fallbackNote="Select Export PDF to continue without preview."
         fallbackClassName="min-h-[420px] flex-1"
       >
         <LiveHtmlPreview

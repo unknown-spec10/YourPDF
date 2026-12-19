@@ -74,36 +74,6 @@ def _classify_pdf_text_layout_with_status(
     return "mixed", images_validated, scanned_pages
 
 
-def classify_pdf_text_layout(file_path: str, *, validate_images: bool = False) -> str:
-    """Classify a PDF's text layer as ``digital``, ``ocr``, ``scan`` or ``mixed``.
-
-    When ``validate_images`` is true, every embedded image XObject is checked against
-    ``MAX_IMAGE_DIMENSION`` before classifying the text layer so oversized images fail with
-    ``InvalidRequest`` (HTTP 400) before any OCR or conversion work runs.
-    """
-    layout, _, _ = _classify_pdf_text_layout_with_status(file_path, validate_images=validate_images)
-    return layout
-
-
-def classify_pdf_text_layout_with_scanned_pages(
-    file_path: str,
-    *,
-    validate_images: bool = False,
-) -> tuple[str, list[int]]:
-    """Classify a PDF's text layer and return all 0-based pages without any text layer.
-
-    Unlike :func:`classify_pdf_text_layout`, this scans every page so mixed PDFs report
-    each page where ``page_text_flags(page)`` returns ``(False, False)``. Pages with
-    hidden OCR text are excluded from ``scanned_pages``.
-    """
-    layout, _, scanned_pages = _classify_pdf_text_layout_with_status(
-        file_path,
-        validate_images=validate_images,
-        include_scanned_pages=True,
-    )
-    return layout, scanned_pages
-
-
 def _open_and_validate_images(input_path: str) -> None:
     try:
         with pymupdf.open(input_path) as doc:

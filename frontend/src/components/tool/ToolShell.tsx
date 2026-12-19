@@ -922,13 +922,26 @@ export default function ToolShell({
       const incoming = validateIncoming(raw)
       if (incoming.length === 0) return
       if (batchEnabled && (batchMode || incoming.length > 1)) {
+        if (!batchMode) {
+          void clearHandoff(route)
+          onBatchEscalate?.()
+        }
         batchJob.addFiles(incoming)
         return
       }
       if (onFileAccepted) onFileAccepted(incoming[0])
       else if (onFilesAccepted) onFilesAccepted([incoming[0]])
     },
-    [batchEnabled, batchMode, validateIncoming, batchJob, onFileAccepted, onFilesAccepted],
+    [
+      batchEnabled,
+      batchMode,
+      validateIncoming,
+      batchJob,
+      onFileAccepted,
+      onFilesAccepted,
+      route,
+      onBatchEscalate,
+    ],
   )
 
   const batchZipName = outputFileName(
@@ -1326,7 +1339,11 @@ export default function ToolShell({
         return
       }
       if (batchEnabled && incoming.length > 1) {
-        const applyBatch = () => batchJob.addFiles(incoming)
+        const applyBatch = () => {
+          void clearHandoff(route)
+          onBatchEscalate?.()
+          batchJob.addFiles(incoming)
+        }
         if (selected[0]) {
           guardAction(
             {
@@ -1373,6 +1390,8 @@ export default function ToolShell({
       batchJob,
       selected,
       guardAction,
+      route,
+      onBatchEscalate,
       title,
       route,
       onFileAccepted,

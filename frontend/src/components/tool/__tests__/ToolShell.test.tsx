@@ -250,6 +250,25 @@ describe('ToolShell batch mode', () => {
     expect(screen.queryByTestId('batch-queue')).toBeNull()
   })
 
+  it('calls onBatchEscalate and clears handoff when entering batch mode from drop or paste', async () => {
+    const onBatchEscalate = vi.fn()
+    const onFileAccepted = vi.fn()
+    const first = renderShell({ onBatchEscalate, onFileAccepted })
+    dropFiles(makeFiles(2))
+    expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
+    expect(onBatchEscalate).toHaveBeenCalledTimes(1)
+    expect(mocks.clearHandoff).toHaveBeenCalledWith('/compress')
+    first.unmount()
+
+    mocks.clearHandoff.mockClear()
+    onBatchEscalate.mockClear()
+    renderShell({ onBatchEscalate, onFileAccepted })
+    fireEvent.paste(window, { clipboardData: { files: makeFiles(2) } })
+    expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
+    expect(onBatchEscalate).toHaveBeenCalledTimes(1)
+    expect(mocks.clearHandoff).toHaveBeenCalledWith('/compress')
+  })
+
   it('renders a queue for multiple files, runs it, and offers a ZIP', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => pdfResponse()))
     renderShell()

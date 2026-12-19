@@ -17,12 +17,14 @@ interface MockViewerProps {
     width: number,
     height: number,
     data: unknown,
+    pageWidthPt: number,
   ) => ReactNode
   onDrawBox?: (pageIndex: number, rect: NormalizedRect) => void
   onDrawLine?: (pageIndex: number, line: NormalizedLine) => void
   onDrawInk?: (pageIndex: number, stroke: [number, number][]) => void
   onPointClick?: (pageIndex: number, point: NormalizedPoint) => void
   onTextSelection?: (pageIndex: number, rects: NormalizedRect[]) => void
+  onCanvasBackgroundClick?: (pageIndex?: number) => void
   onDocumentLoaded?: (pageCount: number) => void
 }
 
@@ -46,7 +48,7 @@ vi.mock('next/dynamic', () => ({
             className="relative overflow-hidden"
             style={{ width: 600, height: 800 }}
           >
-            {props.renderPageOverlay?.(0, 600, 800, props.pageOverlayData?.get(0))}
+            {props.renderPageOverlay?.(0, 600, 800, props.pageOverlayData?.get(0), 500)}
           </div>
         </div>
       )
@@ -262,8 +264,15 @@ describe('EditPdfPage direct manipulation, synced inspector, clamped popovers, a
       backgroundColor: '#38bdf8',
     })
 
-    // Switching tools does not alter the selected highlight's color or opacity
+    // Switching tools clears selection and returns inspector to Tool Properties without altering the highlight
     fireEvent.click(screen.getByRole('button', { name: 'Shape' }))
+    expect(within(settings).getByText('Tool Properties')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Highlight on page 1' })).toHaveStyle({
+      backgroundColor: '#38bdf8',
+    })
+
+    // Re-selecting the highlight restores Selection Properties with its preserved Blue color and 45% opacity
+    fireEvent.click(screen.getByRole('button', { name: 'Highlight on page 1' }))
     expect(within(settings).getByRole('button', { name: 'Blue' })).toHaveAttribute(
       'aria-pressed',
       'true',
@@ -444,5 +453,105 @@ describe('EditPdfPage direct manipulation, synced inspector, clamped popovers, a
 
     expect(rafSpy).toHaveBeenCalled()
     expect(cafSpy).toBeDefined()
+  })
+
+  it('handles Escape in priority order (inline editor -> sticky popover -> selection) and ignores open dialogs', async () => {
+    await renderLoadedEditPage()
+    const settings = screen.getByTestId('settings-pane')
+
+    // 1. Inline textbox editor: first Escape exits inline editing, second Escape clears selection.
+    fireEvent.click(screen.getByRole('button', { name: 'Text' }))
+    act(() => {
+      viewerBridge.latestProps?.onDrawBox?.(0, { x0: 0.15, y0: 0.4, x1: 0.75, y1: 0.5 })
+    })
+    const inlineEditor = screen.getByRole('textbox', { name: 'Edit text box on page 1' })
+    fireEvent.change(inlineEditor, { target: { value: 'Hello' } })
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByRole('textbox', { name: 'Edit text box on page 1' })).not.toBeInTheDocument()
+    expect(within(settings).getByText('Selection Properties')).toBeInTheDocument()
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(within(settings).getByText('Tool Properties')).toBeInTheDocument()
+
+    // 2. Sticky note popover: first Escape closes popover, second Escape clears selection.
+    fireEvent.click(screen.getByRole('button', { name: 'Sticky Note' }))
+    act(() => {
+      viewerBridge.latestProps?.onPointClick?.(0, { x: 0.5, y: 0.5 })
+    })
+    expect(screen.getByTestId('sticky-note-popover')).toBeInTheDocument()
+    expect(within(settings).getByText('Selection Properties')).toBeInTheDocument()
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByTestId('sticky-note-popover')).not.toBeInTheDocument()
+    expect(within(settings).getByText('Selection Properties')).toBeInTheDocument()
+
+    // 3. Do not intercept Escape while an unrelated native <dialog open> is displayed.
+    const dialog = document.createElement('dialog')
+    dialog.setAttribute('open', '')
+    document.body.appendChild(dialog)
+    try {
+      fireEvent.keyDown(window, { key: 'Escape' })
+      expect(within(settings).getByText('Selection Properties')).toBeInTheDocument()
+    } finally {
+      dialog.remove()
+    }
+
+    // Once dialog is gone, Escape clears selection.
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(within(settings).getByText('Tool Properties')).toBeInTheDocument()
+  })
+
+  it('clears selection, open note popover, and inline textbox editing on canvas background click', async () => {
+    await renderLoadedEditPage()
+    const settings = screen.getByTestId('settings-pane')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sticky Note' }))
+    act(() => {
+      viewerBridge.latestProps?.onPointClick?.(0, { x: 0.5, y: 0.5 })
+    })
+    expect(screen.getByTestId('sticky-note-popover')).toBeInTheDocument()
+    expect(within(settings).getByText('Selection Properties')).toBeInTheDocument()
+
+    act(() => {
+      viewerBridge.latestProps?.onCanvasBackgroundClick?.(0)
+    })
+    expect(screen.queryByTestId('sticky-note-popover')).not.toBeInTheDocument()
+    expect(within(settings).getByText('Tool Properties')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Text' }))
+    act(() => {
+      viewerBridge.latestProps?.onDrawBox?.(0, { x0: 0.15, y0: 0.4, x1: 0.75, y1: 0.5 })
+    })
+    expect(screen.getByRole('textbox', { name: 'Edit text box on page 1' })).toBeInTheDocument()
+
+    act(() => {
+      viewerBridge.latestProps?.onCanvasBackgroundClick?.(0)
+    })
+    expect(screen.queryByRole('textbox', { name: 'Edit text box on page 1' })).not.toBeInTheDocument()
+    expect(within(settings).getByText('Tool Properties')).toBeInTheDocument()
+  })
+
+  it('applies containerType inline-size and proportional cqw font sizing to inline and static textboxes', async () => {
+    await renderLoadedEditPage()
+
+    const overlay = document.querySelector('[data-edit-page-overlay="true"]') as HTMLElement
+    expect(overlay).toBeTruthy()
+    expect(overlay.style.containerType).toBe('inline-size')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Text' }))
+    act(() => {
+      viewerBridge.latestProps?.onDrawBox?.(0, { x0: 0.15, y0: 0.4, x1: 0.75, y1: 0.5 })
+    })
+
+    const expectedCqw = `${(14 / 500) * 100}cqw`
+    const inlineEditor = screen.getByRole('textbox', { name: 'Edit text box on page 1' })
+    expect(inlineEditor.style.fontSize).toBe(expectedCqw)
+
+    fireEvent.change(inlineEditor, { target: { value: 'Scaled text' } })
+    fireEvent.keyDown(inlineEditor, { key: 'Escape' })
+
+    const staticText = within(screen.getByTestId('mock-pdf-viewer')).getByText('Scaled text')
+    expect(staticText.style.fontSize).toBe(expectedCqw)
   })
 })

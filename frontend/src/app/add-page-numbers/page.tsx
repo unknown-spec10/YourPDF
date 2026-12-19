@@ -559,6 +559,30 @@ export default function AddPageNumbersPage() {
     }
   }
 
+  const handleQuickPosition = (zone: PageNumberPosition) => {
+    setFormError(null)
+    if (activeZones.length === 1 && activeZones[0] === zone) {
+      setFocusedZone(zone)
+      return
+    }
+    const carriedTemplate =
+      slots[zone].trim().length > 0
+        ? slots[zone]
+        : slots[focusedZone].trim() ||
+          (populatedZoneKeys[0] ? populatedSlots[populatedZoneKeys[0]] : undefined) ||
+          DEFAULT_TEMPLATE
+    setActiveZones([zone])
+    setFocusedZone(zone)
+    setSlots((prev) => ({ ...prev, [zone]: carriedTemplate }))
+  }
+
+  const mobileSlotSummary =
+    populatedZoneKeys.length === 1
+      ? POSITION_LABELS[populatedZoneKeys[0]]
+      : populatedZoneKeys.length > 1
+        ? `${populatedZoneKeys.length} active zones`
+        : 'No active zone'
+
   const handleZoneTextChange = (value: string) => {
     setSlots((prev) => ({ ...prev, [focusedZone]: value }))
   }
@@ -875,6 +899,52 @@ export default function AddPageNumbersPage() {
         enablePdfPreview
         previewFileName={outputFileName('numbered', file?.name)}
         enableResultCompare
+        mobileLayout="canvas-first"
+        mobileSettingsLabel="Numbering settings"
+        mobileQuickBar={
+          <div
+            data-testid="add-page-numbers-mobile-quick-bar"
+            className="flex flex-wrap items-center justify-between gap-2 py-0.5"
+          >
+            <div
+              role="group"
+              aria-label="Quick placement presets"
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              {(
+                [
+                  { zone: 'bottom-left', label: 'Footer Left' },
+                  { zone: 'bottom-center', label: 'Footer Center' },
+                  { zone: 'bottom-right', label: 'Footer Right' },
+                  { zone: 'top-right', label: 'Header Right' },
+                ] as const
+              ).map(({ zone, label }) => {
+                const isActive = activeZones.length === 1 && activeZones[0] === zone
+                return (
+                  <button
+                    key={zone}
+                    type="button"
+                    aria-pressed={isActive}
+                    onClick={() => handleQuickPosition(zone)}
+                    className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                      isActive
+                        ? 'border-accent bg-accent/15 text-accent-text'
+                        : 'border-border bg-surface text-muted hover:border-accent/50 hover:text-foreground'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                )
+              })}
+            </div>
+            <span
+              data-testid="add-page-numbers-mobile-summary"
+              className="font-mono text-xs tabular-nums text-muted"
+            >
+              {mobileSlotSummary}
+            </span>
+          </div>
+        }
         errorTitle="Numbering Failed"
 
         settings={

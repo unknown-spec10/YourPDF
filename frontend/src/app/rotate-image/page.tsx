@@ -208,6 +208,73 @@ export default function RotateImagePage() {
       doneTitle="Transform complete"
       doneBody="Your updated image is ready. Preview it below, then download."
       downloadLabel="Download image"
+      mobileLayout="canvas-first"
+      mobileSettingsLabel="Transform settings"
+      mobileQuickBar={
+        <div
+          data-testid="rotate-image-mobile-quick-bar"
+          className="flex flex-wrap items-center justify-between gap-2 py-0.5"
+        >
+          <div
+            role="group"
+            aria-label="Quick transform"
+            className="flex flex-wrap items-center gap-1.5"
+          >
+            <button
+              type="button"
+              onClick={handleRotateLeft}
+              className="inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-surface px-3 py-1 text-xs font-semibold text-muted transition-colors hover:border-accent/50 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              -90°
+            </button>
+            <button
+              type="button"
+              onClick={handleRotateRight}
+              className="inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-surface px-3 py-1 text-xs font-semibold text-muted transition-colors hover:border-accent/50 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              +90°
+            </button>
+            <button
+              type="button"
+              aria-pressed={flipHorizontal}
+              onClick={() => setFlipHorizontal((prev) => !prev)}
+              className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                flipHorizontal
+                  ? 'border-accent bg-accent/15 text-accent-text'
+                  : 'border-border bg-surface text-muted hover:border-accent/50 hover:text-foreground'
+              }`}
+            >
+              Flip H
+            </button>
+            <button
+              type="button"
+              aria-pressed={flipVertical}
+              onClick={() => setFlipVertical((prev) => !prev)}
+              className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                flipVertical
+                  ? 'border-accent bg-accent/15 text-accent-text'
+                  : 'border-border bg-surface text-muted hover:border-accent/50 hover:text-foreground'
+              }`}
+            >
+              Flip V
+            </button>
+            <button
+              type="button"
+              disabled={!hasTransform}
+              onClick={handleResetTransform}
+              className="inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-transparent px-3 py-1 text-xs font-semibold text-muted transition-colors hover:border-accent/50 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:border-border disabled:hover:text-muted"
+            >
+              Reset
+            </button>
+          </div>
+          <span
+            data-testid="rotate-image-mobile-summary"
+            className="font-mono text-xs tabular-nums text-muted"
+          >
+            {transformSummary}
+          </span>
+        </div>
+      }
       doneCompare={
         <ImageResultCompare
           beforeFile={file}

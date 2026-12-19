@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -919,6 +919,72 @@ describe('RotatePage dirty guard and empty orientation targets', () => {
     expect(screen.getByRole('button', { name: 'Landscape (3)' })).toBeInTheDocument()
     expect(screen.getByText(/No portrait pages in this document\./i)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Rotate Right' })).toBeDisabled()
+  })
+
+  it('uses canvas-first layout with mobileQuickBar and MobileSettingsSheet on mobile viewports', async () => {
+    const originalMatchMedia = window.matchMedia
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes('1023px'),
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    })
+
+    try {
+      render(<RotatePage />)
+      dropPdf(new File(['%PDF-1.4'], 'slides.pdf', { type: 'application/pdf' }))
+
+      const quickBar = await screen.findByTestId('rotate-mobile-quick-bar')
+      expect(await screen.findByTestId('pdf-page-1')).toBeInTheDocument()
+      expect(screen.queryByText('01 — Rotation controls')).not.toBeInTheDocument()
+
+      const bottomBar = screen.getByTestId('mobile-bottom-bar')
+      const settingsBtn = within(bottomBar).getByRole('button', { name: 'Rotation settings' })
+      expect(settingsBtn).toBeInTheDocument()
+
+      const resetAllBtn = within(quickBar).getByRole('button', { name: 'Reset all' })
+      expect(resetAllBtn).toBeDisabled()
+      expect(within(quickBar).getByTestId('rotate-mobile-count')).toHaveTextContent(
+        '0 pages rotated',
+      )
+
+      fireEvent.click(within(quickBar).getByRole('button', { name: '+90°' }))
+      expect(within(quickBar).getByTestId('rotate-mobile-count')).toHaveTextContent(
+        '3 pages rotated',
+      )
+      expect(resetAllBtn).toBeEnabled()
+      expect(within(bottomBar).getByRole('button', { name: 'Rotate PDF' })).toBeEnabled()
+
+      // Open MobileSettingsSheet and verify Escape dismissal
+      fireEvent.click(settingsBtn)
+      const dialog = screen.getByRole('dialog', { name: 'Rotation settings' })
+      expect(within(dialog).getByText('01 — Rotation controls')).toBeInTheDocument()
+      expect(within(dialog).getByRole('button', { name: 'Rotate PDF' })).toBeEnabled()
+
+      fireEvent.keyDown(dialog, { key: 'Escape' })
+      expect(screen.queryByRole('dialog', { name: 'Rotation settings' })).not.toBeInTheDocument()
+
+      // Reset all clears rotations
+      fireEvent.click(resetAllBtn)
+      expect(within(quickBar).getByTestId('rotate-mobile-count')).toHaveTextContent(
+        '0 pages rotated',
+      )
+      expect(resetAllBtn).toBeDisabled()
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        writable: true,
+        configurable: true,
+        value: originalMatchMedia,
+      })
+    }
   })
 })
 

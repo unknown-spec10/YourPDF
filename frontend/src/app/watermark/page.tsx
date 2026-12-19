@@ -357,6 +357,63 @@ export default function WatermarkPage() {
         enablePdfPreview
         previewFileName={outputFileName('watermarked', file?.name)}
         enableResultCompare
+        mobileLayout="canvas-first"
+        mobileSettingsLabel="Watermark settings"
+        mobileQuickBar={
+          <div
+            data-testid="watermark-mobile-quick-bar"
+            className="flex flex-wrap items-center justify-between gap-2 py-0.5"
+          >
+            <div
+              role="group"
+              aria-label="Watermark quick controls"
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              <button
+                type="button"
+                aria-pressed={watermark.mode === 'text'}
+                onClick={() => watermark.setMode('text')}
+                className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                  watermark.mode === 'text'
+                    ? 'border-accent bg-accent/15 text-accent-text'
+                    : 'border-border bg-surface text-muted hover:border-accent/50 hover:text-foreground'
+                }`}
+              >
+                Text
+              </button>
+              <button
+                type="button"
+                aria-pressed={watermark.mode === 'image'}
+                onClick={() => watermark.setMode('image')}
+                className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                  watermark.mode === 'image'
+                    ? 'border-accent bg-accent/15 text-accent-text'
+                    : 'border-border bg-surface text-muted hover:border-accent/50 hover:text-foreground'
+                }`}
+              >
+                Image
+              </button>
+              <button
+                type="button"
+                aria-pressed={watermark.tile}
+                onClick={() => watermark.setTile((prev) => !prev)}
+                className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                  watermark.tile
+                    ? 'border-accent bg-accent/15 text-accent-text'
+                    : 'border-border bg-surface text-muted hover:border-accent/50 hover:text-foreground'
+                }`}
+              >
+                Mosaic
+              </button>
+            </div>
+            <span
+              data-testid="watermark-mobile-summary"
+              className="font-mono text-xs tabular-nums text-muted"
+            >
+              {`${watermark.tile ? 'Mosaic' : POSITION_LABEL[watermark.position]} · ${Math.round(watermark.opacity * 100)}%`}
+            </span>
+          </div>
+        }
         errorTitle="Watermarking Failed"
         settings={
           <WatermarkSettings

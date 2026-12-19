@@ -1018,6 +1018,61 @@ export default function SplitPage() {
         downloadLabel={isSinglePdfResult ? 'Download PDF' : 'Download ZIP'}
         enablePdfPreview={isSinglePdfResult}
         previewFileName={fileName ?? outputFileName('split', file?.name)}
+        mobileLayout="canvas-first"
+        mobileSettingsLabel="Split settings"
+        mobileQuickBar={
+          <div
+            data-testid="split-mobile-quick-bar"
+            className="flex flex-wrap items-center justify-between gap-2 py-0.5"
+          >
+            <div
+              role="tablist"
+              aria-label="Split mode"
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              {(
+                [
+                  { id: 'ranges', label: 'Ranges' },
+                  { id: 'pages', label: 'Pages' },
+                  { id: 'size', label: 'Size' },
+                ] as const
+              ).map((tab) => {
+                const isActive = activeTab === tab.id
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    onClick={() => {
+                      setActiveTab(tab.id)
+                      setWindowIndex(0)
+                    }}
+                    className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                      isActive
+                        ? 'border-accent bg-accent/15 text-accent-text'
+                        : 'border-border bg-surface text-muted hover:border-accent/50 hover:text-foreground'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                )
+              })}
+            </div>
+            <span
+              data-testid="split-mobile-summary"
+              className="font-mono text-xs tabular-nums text-muted"
+            >
+              {activeTab === 'ranges'
+                ? rangeSubMode === 'custom'
+                  ? pluralize(customRanges.length, 'range')
+                  : `Every ${fixedInterval.trim() || '—'} pg`
+                : activeTab === 'pages'
+                  ? `${pluralize(selectedPageSet.size, 'page')} selected`
+                  : `Max ${sizeValue.trim() || '—'} ${sizeUnit}`}
+            </span>
+          </div>
+        }
         errorTitle="Split failed"
         settings={
           <div className="flex flex-col gap-4">

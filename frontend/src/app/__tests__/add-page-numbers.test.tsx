@@ -500,4 +500,71 @@ describe('/add-page-numbers workspace', () => {
     fireEvent.click(screen.getByLabelText('Gray'))
     expect(isUnloadPrevented()).toBe(false)
   })
+
+  it('uses canvas-first layout with mobileQuickBar presets and MobileSettingsSheet on mobile viewports', async () => {
+    const originalMatchMedia = window.matchMedia
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes('1023px'),
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    })
+
+    try {
+      render(<AddPageNumbersPage />)
+      dropPdf('report.pdf')
+
+      const quickBar = await screen.findByTestId('add-page-numbers-mobile-quick-bar')
+      expect(screen.getByText('02 — Placement preview')).toBeInTheDocument()
+      expect(screen.queryByLabelText('Footer Center template')).not.toBeInTheDocument()
+
+      const bottomBar = screen.getByTestId('mobile-bottom-bar')
+      const settingsBtn = within(bottomBar).getByRole('button', { name: 'Numbering settings' })
+      expect(settingsBtn).toBeInTheDocument()
+
+      expect(within(quickBar).getByRole('button', { name: 'Footer Center' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(within(quickBar).getByTestId('add-page-numbers-mobile-summary')).toHaveTextContent(
+        'Footer Center',
+      )
+
+      // Tap Header Right preset -> updates active slot summary and carries template
+      fireEvent.click(within(quickBar).getByRole('button', { name: 'Header Right' }))
+      expect(within(quickBar).getByRole('button', { name: 'Header Right' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(within(quickBar).getByTestId('add-page-numbers-mobile-summary')).toHaveTextContent(
+        'Header Right',
+      )
+
+      // Open MobileSettingsSheet and verify synced active slot + Escape dismissal
+      fireEvent.click(settingsBtn)
+      const dialog = screen.getByRole('dialog', { name: 'Numbering settings' })
+      expect(within(dialog).getByLabelText('Header Right template')).toHaveValue(
+        'Page {n} of {total}',
+      )
+
+      fireEvent.keyDown(dialog, { key: 'Escape' })
+      expect(
+        screen.queryByRole('dialog', { name: 'Numbering settings' }),
+      ).not.toBeInTheDocument()
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        writable: true,
+        configurable: true,
+        value: originalMatchMedia,
+      })
+    }
+  })
 })

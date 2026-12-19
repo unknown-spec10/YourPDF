@@ -1619,6 +1619,61 @@ describe('PdfPageCanvas ref-driven draft gesture overlay', () => {
     expect(draftBox.style.display).toBe('none')
     expect(onDrawBox).toHaveBeenCalledWith(0, { x0: 0.1, y0: 0.1, x1: 0.5, y1: 0.5 })
   })
+
+  it('invokes optional onCanvasBackgroundClick on empty page clicks in idle/select-text modes but not on draw clicks', async () => {
+    const onCanvasBackgroundClick = vi.fn()
+    const doc = {
+      getPage: vi.fn().mockResolvedValue({
+        getViewport: ({ scale }: { scale: number }) => ({
+          width: 600 * scale,
+          height: 800 * scale,
+          scale,
+        }),
+        render: () => ({ promise: Promise.resolve(), cancel: vi.fn() }),
+        getTextContent: () => Promise.resolve({ items: [] }),
+      }),
+    } as unknown as PDFDocumentProxy
+
+    const { container, rerender } = render(
+      <PdfPageCanvas
+        doc={doc}
+        pageIndex={0}
+        scale={1}
+        mode="idle"
+        onCanvasBackgroundClick={onCanvasBackgroundClick}
+      />,
+    )
+    const pageRoot = container.querySelector('[data-page-index="0"]') as HTMLElement
+    fireEvent.click(pageRoot)
+    expect(onCanvasBackgroundClick).toHaveBeenCalledTimes(1)
+    expect(onCanvasBackgroundClick).toHaveBeenCalledWith(0)
+
+    // In draw mode, clicking the page draws a shape and must not fire background deselect.
+    rerender(
+      <PdfPageCanvas
+        doc={doc}
+        pageIndex={0}
+        scale={1}
+        mode="draw"
+        onCanvasBackgroundClick={onCanvasBackgroundClick}
+      />,
+    )
+    fireEvent.click(pageRoot)
+    expect(onCanvasBackgroundClick).toHaveBeenCalledTimes(1)
+
+    // In select-text mode with no selection, clicking empty page space fires background deselect.
+    rerender(
+      <PdfPageCanvas
+        doc={doc}
+        pageIndex={0}
+        scale={1}
+        mode="select-text"
+        onCanvasBackgroundClick={onCanvasBackgroundClick}
+      />,
+    )
+    fireEvent.click(pageRoot)
+    expect(onCanvasBackgroundClick).toHaveBeenCalledTimes(2)
+  })
 })
 
 

@@ -72,6 +72,7 @@ interface PdfCanvasViewerProps {
   onDrawInk?: (pageIndex: number, stroke: [number, number][]) => void
   onPointClick?: (pageIndex: number, point: NormalizedPoint) => void
   onTextSelection?: (pageIndex: number, rects: NormalizedRect[]) => void
+  onCanvasBackgroundClick?: (pageIndex?: number) => void
   onDocumentLoaded?: (pageCount: number) => void
   ariaLabel?: string
   textLayerAriaLabel?: (pageNumber: number) => string
@@ -99,6 +100,7 @@ export interface PdfPageCanvasProps {
   onDrawInk?: PdfCanvasViewerProps['onDrawInk']
   onPointClick?: PdfCanvasViewerProps['onPointClick']
   onTextSelection?: PdfCanvasViewerProps['onTextSelection']
+  onCanvasBackgroundClick?: PdfCanvasViewerProps['onCanvasBackgroundClick']
   textLayerAriaLabel?: PdfCanvasViewerProps['textLayerAriaLabel']
   onRegisterCommitTextSelection?: (pageIndex: number, commit: (() => boolean) | null) => void
 }
@@ -155,6 +157,7 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
   onDrawInk,
   onPointClick,
   onTextSelection,
+  onCanvasBackgroundClick,
   textLayerAriaLabel,
   onRegisterCommitTextSelection,
 }: PdfPageCanvasProps) {
@@ -185,6 +188,8 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
   const draftSvgRef = useRef<SVGSVGElement>(null)
   const draftLineRef = useRef<SVGLineElement>(null)
   const draftInkRef = useRef<SVGPolylineElement>(null)
+  const justCommittedTextSelectionRef = useRef(false)
+  const justCommittedInkRef = useRef(false)
 
   useEffect(() => {
     const node = rootRef.current
@@ -412,6 +417,8 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
     draftLineCoordsRef.current = null
     inkPointsRef.current = []
     inkSvgPointsRef.current = ''
+    justCommittedTextSelectionRef.current = false
+    justCommittedInkRef.current = false
     hidePreviewElements()
   }, [cancelScheduledPreview, hidePreviewElements])
 
@@ -455,6 +462,7 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
       draftLineCoordsRef.current = { x0: point.x, y0: point.y, x1: point.x, y1: point.y }
       schedulePreviewFlush()
     } else if (mode === 'ink') {
+      justCommittedInkRef.current = false
       inkPointsRef.current = [[point.x, point.y]]
       inkSvgPointsRef.current = `${point.x * 100},${point.y * 100}`
       schedulePreviewFlush()
@@ -504,6 +512,7 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
           inkPoints.push([point.x, point.y])
         }
         if (inkPoints.length >= 2) {
+          justCommittedInkRef.current = true
           onDrawInk?.(pageIndex, inkPoints)
         }
       }
@@ -555,8 +564,39 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
     }
   }, [commitSelection, onRegisterCommitTextSelection, pageIndex])
 
+  const onTextPointerDown = () => {
+    justCommittedTextSelectionRef.current = false
+  }
+
   const onTextPointerUp = () => {
-    commitSelection()
+    if (commitSelection()) {
+      justCommittedTextSelectionRef.current = true
+    }
+  }
+
+  const onPageClick = () => {
+    if (!onCanvasBackgroundClick) return
+    if (mode === 'idle') {
+      onCanvasBackgroundClick(pageIndex)
+      return
+    }
+    if (mode === 'select-text') {
+      if (justCommittedTextSelectionRef.current) {
+        justCommittedTextSelectionRef.current = false
+        return
+      }
+      const selection = typeof window !== 'undefined' ? window.getSelection() : null
+      if (selection && !selection.isCollapsed) return
+      onCanvasBackgroundClick(pageIndex)
+      return
+    }
+    if (mode === 'ink') {
+      if (justCommittedInkRef.current) {
+        justCommittedInkRef.current = false
+        return
+      }
+      onCanvasBackgroundClick(pageIndex)
+    }
   }
 
   const onTextKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -570,6 +610,7 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
     <div
       ref={rootRef}
       data-page-index={pageIndex}
+      onClick={onPageClick}
       className="relative mx-auto mb-4 overflow-hidden rounded-md border border-border bg-white shadow-sm last:mb-0"
       style={{ width: size.width, aspectRatio: `${size.width} / ${size.height}` }}
     >
@@ -586,6 +627,7 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
         }
         className="textLayer absolute inset-0 z-20 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
         style={{ pointerEvents: mode === 'select-text' ? 'auto' : 'none' }}
+        onPointerDown={onTextPointerDown}
         onPointerUp={onTextPointerUp}
         onKeyDown={onTextKeyDown}
       />
@@ -684,6 +726,7 @@ export default function PdfCanvasViewer({
   onDrawInk,
   onPointClick,
   onTextSelection,
+  onCanvasBackgroundClick,
   onDocumentLoaded,
   ariaLabel,
   textLayerAriaLabel,
@@ -778,11 +821,19 @@ export default function PdfCanvasViewer({
     onZoomChange?.(Math.max(0.5, Math.min(2.5, Number((zoom + delta).toFixed(2)))))
   }
 
+  const handleScrollRegionClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (!onCanvasBackgroundClick) return
+    if (event.target === event.currentTarget) {
+      onCanvasBackgroundClick()
+    }
+  }
+
   return (
     <ScrollableRegion
       ref={scrollRegionRef}
       variant="custom"
       aria-label={regionLabel}
+      onClick={handleScrollRegionClick}
       className={`relative min-h-[280px] min-w-0 overflow-x-auto ${className}`}
     >
       {onZoomChange && !hideZoomControls && (
@@ -858,6 +909,7 @@ export default function PdfCanvasViewer({
             onDrawInk={onDrawInk}
             onPointClick={onPointClick}
             onTextSelection={onTextSelection}
+            onCanvasBackgroundClick={onCanvasBackgroundClick}
             textLayerAriaLabel={textLayerAriaLabel}
             onRegisterCommitTextSelection={handleRegisterPageCommit}
           />

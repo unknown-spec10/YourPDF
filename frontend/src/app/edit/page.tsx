@@ -73,6 +73,7 @@ import {
   getAnnotationBounds,
   getAnnotationLabel,
   getChangedFormUpdates,
+  getExportableAnnotations,
   moveAnnotationBy,
   serializeAnnotations,
   type AcroFormField,
@@ -105,6 +106,36 @@ const ACCEPTED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/jpg'])
 
 function isWhiteHex(hex: string | null | undefined): boolean {
   return (hex ?? '').trim().toLowerCase() === '#ffffff'
+}
+
+function resolveVisiblePageIndex(
+  viewerContainer: HTMLElement | null,
+  fallbackPage: number,
+): number {
+  if (!viewerContainer) return fallbackPage
+  const containerRect = viewerContainer.getBoundingClientRect()
+  if (containerRect.height <= 0) return fallbackPage
+  const viewTop = Math.max(containerRect.top, 0)
+  const viewBottom =
+    typeof window !== 'undefined' && window.innerHeight > 0
+      ? Math.min(containerRect.bottom, window.innerHeight)
+      : containerRect.bottom
+  if (viewBottom <= viewTop) return fallbackPage
+
+  const pageNodes = viewerContainer.querySelectorAll<HTMLElement>('[data-page-index]')
+  let bestPage: number | null = null
+  let bestOverlap = 0
+  for (const node of pageNodes) {
+    const rawIndex = Number(node.getAttribute('data-page-index'))
+    if (!Number.isInteger(rawIndex) || rawIndex < 0) continue
+    const rect = node.getBoundingClientRect()
+    const overlap = Math.min(rect.bottom, viewBottom) - Math.max(rect.top, viewTop)
+    if (overlap > bestOverlap) {
+      bestOverlap = overlap
+      bestPage = rawIndex
+    }
+  }
+  return bestPage ?? fallbackPage
 }
 
 function loadImageDimensions(url: string): Promise<{ width: number; height: number }> {
@@ -234,7 +265,7 @@ function InlineTextboxEditor({
       }}
       onBlur={onExit}
       className="h-full w-full resize-none bg-transparent text-left leading-tight placeholder:text-neutral-400 focus:outline-none"
-      style={{ color, fontSize: `${fontSize}px` }}
+      style={{ color, fontSize: `${(fontSize / 612) * 100}cqw` }}
     />
   )
 }
@@ -388,7 +419,7 @@ function StickyNotePopover({
             aria-hidden="true"
           />
           <span className="text-xs font-semibold text-foreground">
-            Note � Page {note.page + 1}
+            Note · Page {note.page + 1}
           </span>
         </div>
         <button
@@ -552,12 +583,17 @@ export default function EditPdfPage() {
     }
   }, [selectedAnnotation, openNoteId, effectiveEditingTextId, workspaceMode])
 
+  const exportableAnnotations = useMemo(
+    () => getExportableAnnotations(annotations),
+    [annotations],
+  )
+
   const changedFormUpdates = useMemo(
     () => getChangedFormUpdates(formFields, initialFormValues, formValues),
     [formFields, initialFormValues, formValues],
   )
 
-  const activeEditCount = annotations.length + (changedFormUpdates.length > 0 ? 1 : 0)
+  const activeEditCount = exportableAnnotations.length + (changedFormUpdates.length > 0 ? 1 : 0)
 
   const handleRegisterScrollToPage = useCallback((fn: ((pageIndex: number) => boolean) | null) => {
     scrollToPageRef.current = fn
@@ -829,10 +865,39 @@ export default function EditPdfPage() {
     dispatch({ type: 'reset-all' })
   }, [cancelActiveDrag, job, revokeAllAssetUrls])
 
-  // Global Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z undo/redo shortcuts outside text inputs.
+  // Global Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z undo/redo shortcuts outside text inputs,
+  // plus Escape to exit inline editing, close sticky note popovers, or clear selection.
   useEffect(() => {
     if (!file) return
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        if (event.defaultPrevented) return
+        const targetEl = event.target instanceof Element ? event.target : null
+        const insideUnrelatedDialog = Boolean(
+          document.querySelector('dialog[open]') ||
+            (targetEl?.closest('[role="dialog"], [role="alertdialog"]') &&
+              !targetEl.closest('[data-testid="sticky-note-popover"]')),
+        )
+        if (insideUnrelatedDialog) return
+
+        const state = selectionStateRef.current
+        if (state.workspaceMode !== 'annotate') return
+        if (state.effectiveEditingTextId !== null) {
+          event.preventDefault()
+          setEditingTextId(null)
+          return
+        }
+        if (state.openNoteId !== null) {
+          event.preventDefault()
+          setOpenNoteId(null)
+          return
+        }
+        if (state.selectedAnnotation !== null && !isEditableElement(event.target)) {
+          event.preventDefault()
+          dispatch({ type: 'select', id: null })
+        }
+        return
+      }
       if (isEditableElement(event.target)) return
       if (!(event.ctrlKey || event.metaKey)) return
       const key = event.key.toLowerCase()
@@ -873,11 +938,20 @@ export default function EditPdfPage() {
       if (tool === 'rect' || tool === 'arrow') {
         setShapeKind(tool)
       }
+      dispatch({ type: 'select', id: null })
+      setOpenNoteId(null)
       setEditingTextId(null)
       announce(`${TOOL_LABELS[tool]} tool selected.`)
     },
     [announce],
   )
+
+  const handleCanvasBackgroundClick = useCallback(() => {
+    if (selectionStateRef.current.workspaceMode !== 'annotate') return
+    dispatch({ type: 'select', id: null })
+    setOpenNoteId(null)
+    setEditingTextId(null)
+  }, [])
 
   const viewerMode: PdfViewerMode = useMemo(() => {
     if (workspaceMode === 'forms') return 'idle'
@@ -1053,7 +1127,7 @@ export default function EditPdfPage() {
         return
       }
 
-      const targetPage = activePageRef.current
+      const targetPage = resolveVisiblePageIndex(viewerContainerRef.current, activePageRef.current)
       const defaultWidth = 0.24
       // Approximate A4/Letter page ratio (~0.75) so the placed image starts near its natural aspect.
       const aspectRatio = dimensions.height / Math.max(1, dimensions.width)
@@ -1090,6 +1164,7 @@ export default function EditPdfPage() {
       setActiveTool('image')
       setActivePage(targetPage)
       dispatch({ type: 'add-annotation', annotation: next })
+      scrollToPageRef.current?.(targetPage)
       announce(`Placed image ${picked.name} on page ${targetPage + 1}.`)
     },
     [announce, ensureAnnotationCapacity, toolStyles.image],
@@ -1625,7 +1700,11 @@ export default function EditPdfPage() {
       if (!data) return null
 
       return (
-        <div className="relative h-full w-full" data-edit-page-overlay="true">
+        <div
+          className="relative h-full w-full"
+          data-edit-page-overlay="true"
+          style={{ containerType: 'inline-size' }}
+        >
           {/* Interactive form field widgets */}
           {data.fields.map((field) => {
             const currentVal = data.formValues[field.field_name] ?? field.value
@@ -2161,7 +2240,7 @@ export default function EditPdfPage() {
                     ) : (
                       <div
                         className="h-full w-full whitespace-pre-wrap break-words"
-                        style={{ color: ann.color, fontSize: `${ann.fontSize}px` }}
+                        style={{ color: ann.color, fontSize: `${(ann.fontSize / 612) * 100}cqw` }}
                       >
                         {ann.text || (
                           <span className="italic text-neutral-400">Double-click to edit</span>
@@ -2528,8 +2607,8 @@ export default function EditPdfPage() {
             </p>
           )}
 
-          {/* Shape subtype toggle when Rectangle or Arrow is active and no annotation is selected */}
-          {!selectedAnnotation && (activeTool === 'rect' || activeTool === 'arrow') && (
+          {/* Shape subtype toggle whenever Rectangle or Arrow is active */}
+          {(activeTool === 'rect' || activeTool === 'arrow') && (
             <div className="space-y-1.5">
               <span className="block text-xs font-medium text-muted">Shape</span>
               <div className="grid grid-cols-2 gap-1.5">
@@ -3045,7 +3124,7 @@ export default function EditPdfPage() {
           </p>
         ) : (
           <ul className="max-h-48 space-y-1.5 overflow-y-auto pr-0.5">
-            {annotations.map((ann) => {
+            {exportableAnnotations.map((ann) => {
               const isSelected = history.selectedId === ann.id
               const label = getAnnotationLabel(ann)
               return (
@@ -3213,7 +3292,7 @@ export default function EditPdfPage() {
       onReset={handleReset}
       onRetry={job.reset}
       hasUnsavedChanges={
-        annotations.length > 0 || changedFormUpdates.length > 0 || flattenOutput
+        exportableAnnotations.length > 0 || changedFormUpdates.length > 0 || flattenOutput
       }
       fileMeta={fileMeta}
       job={job}
@@ -3223,7 +3302,7 @@ export default function EditPdfPage() {
         !file ||
         inspectErrorKind === 'encrypted' ||
         inspectErrorKind === 'corrupt' ||
-        (annotations.length === 0 && changedFormUpdates.length === 0 && !flattenOutput)
+        (exportableAnnotations.length === 0 && changedFormUpdates.length === 0 && !flattenOutput)
       }
       validationError={validationError}
       settings={settingsPanel}
@@ -3343,6 +3422,7 @@ export default function EditPdfPage() {
                         onDrawInk={handleDrawInk}
                         onPointClick={handlePointClick}
                         onTextSelection={handleTextSelection}
+                        onCanvasBackgroundClick={handleCanvasBackgroundClick}
                         onDocumentLoaded={setPageCount}
                         textLayerAriaLabel={editTextLayerAriaLabel}
                         registerScrollToPage={handleRegisterScrollToPage}
@@ -3381,7 +3461,8 @@ export default function EditPdfPage() {
       doneTitle="PDF updated"
       doneBody={
         <>
-          Saved {annotations.length} {annotations.length === 1 ? 'annotation' : 'annotations'}
+          Saved {exportableAnnotations.length}{' '}
+          {exportableAnnotations.length === 1 ? 'annotation' : 'annotations'}
           {changedFormUpdates.length > 0
             ? ` and ${changedFormUpdates.length} form ${
                 changedFormUpdates.length === 1 ? 'field' : 'fields'

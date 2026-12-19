@@ -148,6 +148,8 @@ interface ToolShellBaseProps {
   dropzoneHint?: ReactNode
   /** Reports whether the batch queue is currently active (used for deferred option fetches). */
   onBatchModeChange?: (active: boolean) => void
+  /** Reports file additions, removals, and replacements in the batch queue (not status updates). */
+  onBatchFilesChange?: (files: File[]) => void
 
   // Selected file(s): pass `file` for a single-file tool, `files` for a multi-file one.
   file?: File | null
@@ -449,6 +451,7 @@ export default function ToolShell({
   batch,
   onBatchEscalate,
   onBatchModeChange,
+  onBatchFilesChange,
   file,
   files,
   onFileAccepted,
@@ -554,6 +557,20 @@ export default function ToolShell({
   )
   const batchJob = useBatchJob(batchConfig)
   const batchMode = batchEnabled && batchJob.items.length > 0
+  const lastBatchFilesRef = useRef<File[] | null>(null)
+  useEffect(() => {
+    const files = batchJob.items.map((item) => item.file)
+    const previous = lastBatchFilesRef.current
+    if (
+      previous &&
+      previous.length === files.length &&
+      previous.every((file, index) => file === files[index])
+    ) {
+      return
+    }
+    lastBatchFilesRef.current = files
+    onBatchFilesChange?.(files)
+  }, [batchJob.items, onBatchFilesChange])
   useEffect(() => {
     onBatchModeChange?.(batchMode)
   }, [batchMode, onBatchModeChange])

@@ -7,9 +7,6 @@ and PPTX assembly all run inside ``app.workers.pdf_pptx_worker``.
 from __future__ import annotations
 
 import os
-import uuid
-
-from pypdf import PdfWriter
 
 from app import notices
 from app.config import settings
@@ -18,7 +15,6 @@ from app.limits import (
     MAX_EXTRACTED_BYTES,
     MAX_EXTRACTED_IMAGES,
     validate_render_budget,
-    validate_source_pages,
 )
 from app.tasks.artifacts import run_worker_session
 from app.tasks.common import (
@@ -33,7 +29,7 @@ from app.tasks.pdf.inline_ocr import (
     run_inline_ocr,
     validate_doc_ocr_options,
 )
-from app.tasks.pdf.pages_spec import parse_page_selection
+from app.tasks.pdf.page_subset import select_pdf_pages
 from app.tasks.pdf.text import (
     _pdf_text_layout_with_scanned_pages,
     validate_pdf_embedded_images,
@@ -129,124 +125,115 @@ def pdf_to_pptx_task(
         raise FileNotFoundError(f"Input file not found: {resolved_path}")
 
     output_dir = os.path.dirname(resolved_path)
-    subset_path: str | None = None
 
     try:
         reader = require_pypdf_unlocked(
             resolved_path,
             "This PDF is password-protected. Unlock it first, then convert it to PowerPoint.",
         )
-        page_count = len(reader.pages)
-        if page_count == 0:
-            raise InvalidRequest("This PDF has no pages to convert.")
-        if (pages or "all").strip().lower() == "all":
-            validate_source_pages(page_count)
-        selected_indices = sorted(set(parse_page_selection(pages, page_count)))
-        validate_source_pages(len(selected_indices))
-        if resolved_mode == "images":
-            validate_render_budget(len(selected_indices), unit="slides")
-
-        if selected_indices == list(range(page_count)):
-            selected_path = resolved_path
-        else:
-            subset_path = os.path.join(output_dir, f"subset_{uuid.uuid4()}.pdf")
-            subset_writer = PdfWriter()
-            for idx in selected_indices:
-                subset_writer.add_page(reader.pages[idx])
-            with open(subset_path, "wb") as subset_file:
-                subset_writer.write(subset_file)
-            selected_path = subset_path
-
-        layout: str | None = None
-        scanned_local_indices: list[int] = []
-        should_run_ocr = False
-        if resolved_mode == "editable":
-            if resolved_ocr_mode == "always":
-                validate_pdf_embedded_images(selected_path)
-                validate_render_budget(len(selected_indices), unit="slides")
-                should_run_ocr = True
-            elif resolved_ocr_mode == "auto":
-                layout, scanned_local_indices = _pdf_text_layout_with_scanned_pages(
-                    selected_path,
-                    validate_images=True,
-                )
-                should_run_ocr = layout in ("scan", "mixed")
-                if should_run_ocr:
-                    validate_render_budget(len(scanned_local_indices), unit="slides")
-
-        with run_inline_ocr(
-            selected_path,
+        with select_pdf_pages(
+            reader,
+            resolved_path,
             output_dir,
-            should_run=should_run_ocr,
-            ocr_mode=resolved_ocr_mode,
-            preprocess=preprocess,
-            language=resolved_language,
-        ) as ocr:
-            ocr_pages: list[int] | None = None
-            if ocr.ocr_applied and resolved_ocr_mode == "auto":
-                ocr_pages = scanned_local_indices
+            pages=pages,
+        ) as subset:
+            if resolved_mode == "images":
+                validate_render_budget(len(subset.selected_indices), unit="slides")
 
-            with run_worker_session(
-                _PDF_PPTX_WORKER,
-                {
-                    "version": 1,
-                    "input_path": ocr.source_path,
-                    "mode": resolved_mode,
-                    "ocr_applied": ocr.ocr_applied,
-                    "ocr_pages": ocr_pages,
-                    "max_source_pages": settings.max_source_pages,
-                    "max_render_pages": settings.max_render_pages,
-                    "max_images": max_images,
-                    "max_bytes": max_bytes,
-                },
-                timeout_sec=settings.heavy_task_timeout_sec,
-                prefix="pdf_pptx_",
-                worker=run_json_worker,
-            ) as session:
-                download_name = output_name("converted", original_filename, extension=".pptx")
-                output = session.take_artifact(
-                    "pptx",
-                    download_name=download_name,
-                    missing_error="The PDF to PPTX worker returned no presentation.",
-                )
-                if not isinstance(output, FileArtifact):
-                    raise RuntimeError("The PDF to PPTX worker returned an invalid presentation.")
-
-                worker_notice_code = session.payload.get("notice_code")
-                notice_code: str | None = str(worker_notice_code) if worker_notice_code else None
-                notice_message: str | None = None
-
-                if notice_code is None and ocr.ocr_applied:
-                    notice_code = notices.OCR_APPLIED
-                    if resolved_ocr_mode == "always":
-                        notice_message = (
-                            "OCR was forced on all pages before converting to PowerPoint."
-                        )
-                    elif layout == "mixed":
-                        notice_message = (
-                            "Some pages had no text layer, so we ran OCR on them automatically "
-                            "while keeping digital pages intact."
-                        )
-                    else:
-                        notice_message = (
-                            "This PDF had no text layer, so we ran OCR automatically before "
-                            "converting to PowerPoint."
-                        )
-
-                if worker_notice_code:
-                    output = FileArtifact(
-                        path=output.path,
-                        download_name=output.download_name,
-                        cleanup_paths=output.cleanup_paths,
-                        metadata={**output.metadata, "notice_code": str(worker_notice_code)},
+            layout: str | None = None
+            scanned_local_indices: list[int] = []
+            should_run_ocr = False
+            if resolved_mode == "editable":
+                if resolved_ocr_mode == "always":
+                    validate_pdf_embedded_images(subset.source_path)
+                    validate_render_budget(len(subset.selected_indices), unit="slides")
+                    should_run_ocr = True
+                elif resolved_ocr_mode == "auto":
+                    layout, scanned_local_indices = _pdf_text_layout_with_scanned_pages(
+                        subset.source_path,
+                        validate_images=True,
                     )
+                    should_run_ocr = layout in ("scan", "mixed")
+                    if should_run_ocr:
+                        validate_render_budget(len(scanned_local_indices), unit="slides")
 
-                return PdfToPptxResult(
-                    output,
-                    download_name=download_name,
-                    notice_code=notice_code,
-                    notice_message=notice_message,
-                    **ocr.telemetry_kwargs(),
-                )
+            with run_inline_ocr(
+                subset.source_path,
+                output_dir,
+                should_run=should_run_ocr,
+                ocr_mode=resolved_ocr_mode,
+                preprocess=preprocess,
+                language=resolved_language,
+            ) as ocr:
+                ocr_pages: list[int] | None = None
+                if ocr.ocr_applied and resolved_ocr_mode == "auto":
+                    ocr_pages = scanned_local_indices
+
+                with run_worker_session(
+                    _PDF_PPTX_WORKER,
+                    {
+                        "version": 1,
+                        "input_path": ocr.source_path,
+                        "mode": resolved_mode,
+                        "ocr_applied": ocr.ocr_applied,
+                        "ocr_pages": ocr_pages,
+                        "max_source_pages": settings.max_source_pages,
+                        "max_render_pages": settings.max_render_pages,
+                        "max_images": max_images,
+                        "max_bytes": max_bytes,
+                    },
+                    timeout_sec=settings.heavy_task_timeout_sec,
+                    prefix="pdf_pptx_",
+                    worker=run_json_worker,
+                ) as session:
+                    download_name = output_name("converted", original_filename, extension=".pptx")
+                    output = session.take_artifact(
+                        "pptx",
+                        download_name=download_name,
+                        missing_error="The PDF to PPTX worker returned no presentation.",
+                    )
+                    if not isinstance(output, FileArtifact):
+                        raise RuntimeError(
+                            "The PDF to PPTX worker returned an invalid presentation."
+                        )
+
+                    worker_notice_code = session.payload.get("notice_code")
+                    notice_code: str | None = (
+                        str(worker_notice_code) if worker_notice_code else None
+                    )
+                    notice_message: str | None = None
+
+                    if notice_code is None and ocr.ocr_applied:
+                        notice_code = notices.OCR_APPLIED
+                        if resolved_ocr_mode == "always":
+                            notice_message = (
+                                "OCR was forced on all pages before converting to PowerPoint."
+                            )
+                        elif layout == "mixed":
+                            notice_message = (
+                                "Some pages had no text layer, so we ran OCR on them automatically "
+                                "while keeping digital pages intact."
+                            )
+                        else:
+                            notice_message = (
+                                "This PDF had no text layer, so we ran OCR automatically before "
+                                "converting to PowerPoint."
+                            )
+
+                    if worker_notice_code:
+                        output = FileArtifact(
+                            path=output.path,
+                            download_name=output.download_name,
+                            cleanup_paths=output.cleanup_paths,
+                            metadata={**output.metadata, "notice_code": str(worker_notice_code)},
+                        )
+
+                    return PdfToPptxResult(
+                        output,
+                        download_name=download_name,
+                        notice_code=notice_code,
+                        notice_message=notice_message,
+                        **ocr.telemetry_kwargs(),
+                    )
     finally:
-        cleanup_paths(resolved_path, subset_path)
+        cleanup_paths(resolved_path)

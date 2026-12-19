@@ -15,6 +15,7 @@ import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import AlertBanner from '@/components/tool/AlertBanner'
 import { PREVIEW_TILE_LIMIT, ScrollableRegion } from '@/components/tool/PreviewPane'
 import { PreviewTriggerButton } from '@/components/tool/PreviewTriggerButton'
+import MobileQuickBar, { MobileQuickPill } from '@/components/tool/MobileQuickBar'
 import ToolShell from '@/components/tool/ToolShell'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import { useFileJob } from '@/hooks/useFileJob'
@@ -464,55 +465,29 @@ export default function RotatePage() {
         mobileLayout="canvas-first"
         mobileSettingsLabel="Rotation settings"
         mobileQuickBar={
-          <div
-            data-testid="rotate-mobile-quick-bar"
-            className="flex flex-wrap items-center justify-between gap-2 py-0.5"
+          <MobileQuickBar
+            testId="rotate-mobile-quick-bar"
+            groupLabel="Quick bulk rotation"
+            summary={pageCount > 0 ? `${formatPages(rotatedCount)} rotated` : '—'}
+            summaryTestId="rotate-mobile-count"
           >
-            <div
-              role="group"
-              aria-label="Quick bulk rotation"
-              className="flex flex-wrap items-center gap-1.5"
+            <MobileQuickPill disabled={presetDisabled} onClick={() => applyPreset(-90)}>
+              -90°
+            </MobileQuickPill>
+            <MobileQuickPill disabled={presetDisabled} onClick={() => applyPreset(90)}>
+              +90°
+            </MobileQuickPill>
+            <MobileQuickPill disabled={presetDisabled} onClick={() => applyPreset(180)}>
+              180°
+            </MobileQuickPill>
+            <MobileQuickPill
+              variant="outline"
+              disabled={!canReset}
+              onClick={handleResetRotations}
             >
-              <button
-                type="button"
-                disabled={presetDisabled}
-                onClick={() => applyPreset(-90)}
-                className="inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-surface px-3 py-1 text-xs font-semibold text-muted transition-colors hover:border-accent/50 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:border-border disabled:hover:text-muted"
-              >
-                -90°
-              </button>
-              <button
-                type="button"
-                disabled={presetDisabled}
-                onClick={() => applyPreset(90)}
-                className="inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-surface px-3 py-1 text-xs font-semibold text-muted transition-colors hover:border-accent/50 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:border-border disabled:hover:text-muted"
-              >
-                +90°
-              </button>
-              <button
-                type="button"
-                disabled={presetDisabled}
-                onClick={() => applyPreset(180)}
-                className="inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-surface px-3 py-1 text-xs font-semibold text-muted transition-colors hover:border-accent/50 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:border-border disabled:hover:text-muted"
-              >
-                180°
-              </button>
-              <button
-                type="button"
-                disabled={!canReset}
-                onClick={handleResetRotations}
-                className="inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-transparent px-3 py-1 text-xs font-semibold text-muted transition-colors hover:border-accent/50 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:border-border disabled:hover:text-muted"
-              >
-                Reset all
-              </button>
-            </div>
-            <span
-              data-testid="rotate-mobile-count"
-              className="font-mono text-xs tabular-nums text-muted"
-            >
-              {pageCount > 0 ? `${formatPages(rotatedCount)} rotated` : '—'}
-            </span>
-          </div>
+              Reset all
+            </MobileQuickPill>
+          </MobileQuickBar>
         }
         errorTitle="Rotation Failed"
         settings={

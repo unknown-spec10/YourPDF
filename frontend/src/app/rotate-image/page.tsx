@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { FlipHorizontal2, FlipVertical2, RotateCcw, RotateCw } from 'lucide-react'
 import ImageResultCompare from '@/components/compare/ImageResultCompare'
 import ImageSourcePreview, { type CornerFill } from '@/components/tool/ImageSourcePreview'
+import MobileQuickBar, { MobileQuickPill } from '@/components/tool/MobileQuickBar'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
@@ -217,69 +218,34 @@ export default function RotateImagePage() {
       mobileLayout="canvas-first"
       mobileSettingsLabel="Transform settings"
       mobileQuickBar={
-        <div
-          data-testid="rotate-image-mobile-quick-bar"
-          className="flex flex-wrap items-center justify-between gap-2 py-0.5"
+        <MobileQuickBar
+          testId="rotate-image-mobile-quick-bar"
+          groupLabel="Quick transform"
+          summary={transformSummary}
+          summaryTestId="rotate-image-mobile-summary"
         >
-          <div
-            role="group"
-            aria-label="Quick transform"
-            className="flex flex-wrap items-center gap-1.5"
+          <MobileQuickPill onClick={handleRotateLeft}>-90°</MobileQuickPill>
+          <MobileQuickPill onClick={handleRotateRight}>+90°</MobileQuickPill>
+          <MobileQuickPill
+            pressed={flipHorizontal}
+            onClick={() => setFlipHorizontal((prev) => !prev)}
           >
-            <button
-              type="button"
-              onClick={handleRotateLeft}
-              className="inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-surface px-3 py-1 text-xs font-semibold text-muted transition-colors hover:border-accent/50 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            >
-              -90°
-            </button>
-            <button
-              type="button"
-              onClick={handleRotateRight}
-              className="inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-surface px-3 py-1 text-xs font-semibold text-muted transition-colors hover:border-accent/50 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            >
-              +90°
-            </button>
-            <button
-              type="button"
-              aria-pressed={flipHorizontal}
-              onClick={() => setFlipHorizontal((prev) => !prev)}
-              className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                flipHorizontal
-                  ? 'border-accent bg-accent/15 text-accent-text'
-                  : 'border-border bg-surface text-muted hover:border-accent/50 hover:text-foreground'
-              }`}
-            >
-              Flip H
-            </button>
-            <button
-              type="button"
-              aria-pressed={flipVertical}
-              onClick={() => setFlipVertical((prev) => !prev)}
-              className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                flipVertical
-                  ? 'border-accent bg-accent/15 text-accent-text'
-                  : 'border-border bg-surface text-muted hover:border-accent/50 hover:text-foreground'
-              }`}
-            >
-              Flip V
-            </button>
-            <button
-              type="button"
-              disabled={!hasTransform}
-              onClick={handleResetTransform}
-              className="inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-transparent px-3 py-1 text-xs font-semibold text-muted transition-colors hover:border-accent/50 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:border-border disabled:hover:text-muted"
-            >
-              Reset
-            </button>
-          </div>
-          <span
-            data-testid="rotate-image-mobile-summary"
-            className="font-mono text-xs tabular-nums text-muted"
+            Flip H
+          </MobileQuickPill>
+          <MobileQuickPill
+            pressed={flipVertical}
+            onClick={() => setFlipVertical((prev) => !prev)}
           >
-            {transformSummary}
-          </span>
-        </div>
+            Flip V
+          </MobileQuickPill>
+          <MobileQuickPill
+            variant="outline"
+            disabled={!hasTransform}
+            onClick={handleResetTransform}
+          >
+            Reset
+          </MobileQuickPill>
+        </MobileQuickBar>
       }
       doneCompare={
         <ImageResultCompare

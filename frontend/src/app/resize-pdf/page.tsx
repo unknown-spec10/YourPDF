@@ -11,6 +11,7 @@ import {
   LayoutPageRangeField,
   PointNumberField,
 } from '@/components/tool/PageLayoutControls'
+import MobileQuickBar, { MobileQuickPill } from '@/components/tool/MobileQuickBar'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
@@ -382,51 +383,32 @@ export default function ResizePdfPage() {
       mobileLayout="canvas-first"
       mobileSettingsLabel="Page size settings"
       mobileQuickBar={
-        <div
-          data-testid="resize-pdf-mobile-quick-bar"
-          className="flex flex-wrap items-center justify-between gap-2 py-0.5"
+        <MobileQuickBar
+          testId="resize-pdf-mobile-quick-bar"
+          groupLabel="Paper size presets"
+          summary={targetDimsText}
+          summaryTestId="resize-pdf-mobile-dimensions"
         >
-          <div
-            role="group"
-            aria-label="Paper size presets"
-            className="flex flex-wrap items-center gap-1.5"
-          >
-            {(
-              [
-                { value: 'a4', label: 'A4' },
-                { value: 'letter', label: 'Letter' },
-                { value: 'legal', label: 'Legal' },
-                { value: 'custom', label: 'Custom' },
-              ] as const
-            ).map((preset) => {
-              const isActive = paperSize === preset.value
-              return (
-                <button
-                  key={preset.value}
-                  type="button"
-                  aria-pressed={isActive}
-                  onClick={() => {
-                    setPaperSize(preset.value)
-                    setFormError(null)
-                  }}
-                  className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                    isActive
-                      ? 'border-accent bg-accent/15 text-accent-text'
-                      : 'border-border bg-surface text-muted hover:border-accent/50 hover:text-foreground'
-                  }`}
-                >
-                  {preset.label}
-                </button>
-              )
-            })}
-          </div>
-          <span
-            data-testid="resize-pdf-mobile-dimensions"
-            className="font-mono text-xs tabular-nums text-muted"
-          >
-            {targetDimsText}
-          </span>
-        </div>
+          {(
+            [
+              { value: 'a4', label: 'A4' },
+              { value: 'letter', label: 'Letter' },
+              { value: 'legal', label: 'Legal' },
+              { value: 'custom', label: 'Custom' },
+            ] as const
+          ).map((preset) => (
+            <MobileQuickPill
+              key={preset.value}
+              pressed={paperSize === preset.value}
+              onClick={() => {
+                setPaperSize(preset.value)
+                setFormError(null)
+              }}
+            >
+              {preset.label}
+            </MobileQuickPill>
+          ))}
+        </MobileQuickBar>
       }
       errorTitle="Resize PDF Failed"
       settings={

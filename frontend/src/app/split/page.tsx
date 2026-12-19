@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, ChevronLeft, ChevronRight, Plus, Scissors, X, ZoomIn } from 'lucide-react'
 import ZoomDialog from '@/components/tool/ZoomDialog'
+import MobileQuickBar, { MobileQuickPill } from '@/components/tool/MobileQuickBar'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { outputFileName } from '@/lib/filenames'
@@ -28,6 +29,12 @@ import {
 } from '@/lib/splitUtils'
 
 type SplitTab = 'ranges' | 'pages' | 'size'
+
+const SPLIT_TABS = [
+  { id: 'ranges', label: 'Ranges' },
+  { id: 'pages', label: 'Pages' },
+  { id: 'size', label: 'Size' },
+] as const
 type RangeSubMode = 'custom' | 'fixed'
 
 type SplitArgs =
@@ -1021,81 +1028,50 @@ export default function SplitPage() {
         mobileLayout="canvas-first"
         mobileSettingsLabel="Split settings"
         mobileQuickBar={
-          <div
-            data-testid="split-mobile-quick-bar"
-            className="flex flex-wrap items-center justify-between gap-2 py-0.5"
-          >
-            <div
-              role="tablist"
-              aria-label="Split mode"
-              className="flex flex-wrap items-center gap-1.5"
-            >
-              {(
-                [
-                  { id: 'ranges', label: 'Ranges' },
-                  { id: 'pages', label: 'Pages' },
-                  { id: 'size', label: 'Size' },
-                ] as const
-              ).map((tab) => {
-                const isActive = activeTab === tab.id
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={isActive}
-                    onClick={() => {
-                      setActiveTab(tab.id)
-                      setWindowIndex(0)
-                    }}
-                    className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                      isActive
-                        ? 'border-accent bg-accent/15 text-accent-text'
-                        : 'border-border bg-surface text-muted hover:border-accent/50 hover:text-foreground'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                )
-              })}
-            </div>
-            <span
-              data-testid="split-mobile-summary"
-              className="font-mono text-xs tabular-nums text-muted"
-            >
-              {activeTab === 'ranges'
+          <MobileQuickBar
+            testId="split-mobile-quick-bar"
+            groupLabel="Split mode"
+            summary={
+              activeTab === 'ranges'
                 ? rangeSubMode === 'custom'
                   ? pluralize(customRanges.length, 'range')
                   : `Every ${fixedInterval.trim() || '—'} pg`
                 : activeTab === 'pages'
                   ? `${pluralize(selectedPageSet.size, 'page')} selected`
-                  : `Max ${sizeValue.trim() || '—'} ${sizeUnit}`}
-            </span>
-          </div>
+                  : `Max ${sizeValue.trim() || '—'} ${sizeUnit}`
+            }
+            summaryTestId="split-mobile-summary"
+          >
+            {SPLIT_TABS.map((tab) => (
+              <MobileQuickPill
+                key={tab.id}
+                pressed={activeTab === tab.id}
+                onClick={() => {
+                  setActiveTab(tab.id)
+                  setWindowIndex(0)
+                }}
+              >
+                {tab.label}
+              </MobileQuickPill>
+            ))}
+          </MobileQuickBar>
         }
         errorTitle="Split failed"
         settings={
           <div className="flex flex-col gap-4">
-            {/* Top 3-tab segmented control: Ranges | Pages | Size */}
+            {/* Top 3-way split mode control: Ranges | Pages | Size */}
             <div
-              role="tablist"
+              role="group"
               aria-label="Split mode"
               className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-background border border-border"
             >
-              {(
-                [
-                  { id: 'ranges', label: 'Ranges' },
-                  { id: 'pages', label: 'Pages' },
-                  { id: 'size', label: 'Size' },
-                ] as const
-              ).map((tab) => {
+              {SPLIT_TABS.map((tab) => {
                 const isActive = activeTab === tab.id
                 return (
                   <button
                     key={tab.id}
                     type="button"
-                    role="tab"
-                    aria-selected={isActive}
+                    aria-pressed={isActive}
                     onClick={() => {
                       setActiveTab(tab.id)
                       setWindowIndex(0)

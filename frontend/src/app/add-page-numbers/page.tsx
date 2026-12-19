@@ -6,6 +6,7 @@ import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
 import { usePdfPageCount } from '@/components/pdf/usePdfDocument'
 import ZoomDialog from '@/components/tool/ZoomDialog'
+import MobileQuickBar, { MobileQuickPill } from '@/components/tool/MobileQuickBar'
 import ToolShell from '@/components/tool/ToolShell'
 import AlertBanner from '@/components/tool/AlertBanner'
 import FormField from '@/components/tool/FormField'
@@ -583,7 +584,7 @@ export default function AddPageNumbersPage() {
 
   const handleQuickPosition = (zone: PageNumberPosition) => {
     setFormError(null)
-    if (activeZones.length === 1 && activeZones[0] === zone) {
+    if (activeZones.includes(zone)) {
       setFocusedZone(zone)
       return
     }
@@ -593,7 +594,13 @@ export default function AddPageNumbersPage() {
         : slots[focusedZone].trim() ||
           (populatedZoneKeys[0] ? populatedSlots[populatedZoneKeys[0]] : undefined) ||
           DEFAULT_TEMPLATE
-    setActiveZones([zone])
+    // Single-zone presets swap the visible placement; multi-zone layouts keep every active
+    // zone and add/focus the requested one instead of silently discarding the others.
+    setActiveZones(
+      activeZones.length === 1
+        ? [zone]
+        : ZONE_ORDER.filter((candidate) => activeZones.includes(candidate) || candidate === zone),
+    )
     setFocusedZone(zone)
     setSlots((prev) => ({ ...prev, [zone]: carriedTemplate }))
   }
@@ -951,48 +958,29 @@ export default function AddPageNumbersPage() {
         mobileLayout="canvas-first"
         mobileSettingsLabel="Numbering settings"
         mobileQuickBar={
-          <div
-            data-testid="add-page-numbers-mobile-quick-bar"
-            className="flex flex-wrap items-center justify-between gap-2 py-0.5"
+          <MobileQuickBar
+            testId="add-page-numbers-mobile-quick-bar"
+            groupLabel="Quick placement presets"
+            summary={mobileSlotSummary}
+            summaryTestId="add-page-numbers-mobile-summary"
           >
-            <div
-              role="group"
-              aria-label="Quick placement presets"
-              className="flex flex-wrap items-center gap-1.5"
-            >
-              {(
-                [
-                  { zone: 'bottom-left', label: 'Footer Left' },
-                  { zone: 'bottom-center', label: 'Footer Center' },
-                  { zone: 'bottom-right', label: 'Footer Right' },
-                  { zone: 'top-right', label: 'Header Right' },
-                ] as const
-              ).map(({ zone, label }) => {
-                const isActive = activeZones.length === 1 && activeZones[0] === zone
-                return (
-                  <button
-                    key={zone}
-                    type="button"
-                    aria-pressed={isActive}
-                    onClick={() => handleQuickPosition(zone)}
-                    className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                      isActive
-                        ? 'border-accent bg-accent/15 text-accent-text'
-                        : 'border-border bg-surface text-muted hover:border-accent/50 hover:text-foreground'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                )
-              })}
-            </div>
-            <span
-              data-testid="add-page-numbers-mobile-summary"
-              className="font-mono text-xs tabular-nums text-muted"
-            >
-              {mobileSlotSummary}
-            </span>
-          </div>
+            {(
+              [
+                { zone: 'bottom-left', label: 'Footer Left' },
+                { zone: 'bottom-center', label: 'Footer Center' },
+                { zone: 'bottom-right', label: 'Footer Right' },
+                { zone: 'top-right', label: 'Header Right' },
+              ] as const
+            ).map(({ zone, label }) => (
+              <MobileQuickPill
+                key={zone}
+                pressed={activeZones.includes(zone)}
+                onClick={() => handleQuickPosition(zone)}
+              >
+                {label}
+              </MobileQuickPill>
+            ))}
+          </MobileQuickBar>
         }
         errorTitle="Numbering Failed"
 
@@ -1177,7 +1165,7 @@ export default function AddPageNumbersPage() {
             <div className="rounded-xl border border-border bg-surface/60 p-2.5 space-y-2.5">
               <div
                 className="flex flex-wrap items-center gap-1 border-b border-border pb-2"
-                role="tablist"
+                role="group"
                 aria-label="Active zone editors"
               >
                 {activeZones.map((zone) => {
@@ -1186,8 +1174,8 @@ export default function AddPageNumbersPage() {
                     <button
                       key={zone}
                       type="button"
-                      role="tab"
-                      aria-selected={isSelected}
+                      aria-label={`Edit ${POSITION_LABELS[zone]} template`}
+                      aria-pressed={isSelected}
                       onClick={() => {
                         setFocusedZone(zone)
                         queueMicrotask(() => zoneInputRef.current?.focus())

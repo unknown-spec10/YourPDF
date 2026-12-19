@@ -150,7 +150,7 @@ describe('Split PDF workspace', () => {
     upload()
 
     await screen.findByTestId('pdf-page-1')
-    fireEvent.click(screen.getByRole('tab', { name: 'Pages' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Pages' }))
 
     expect(screen.getByText('Pages 1–12 of 16')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Next pages' }))
@@ -184,7 +184,7 @@ describe('Split PDF workspace', () => {
     upload()
 
     await screen.findByTestId('pdf-page-1')
-    fireEvent.click(screen.getByRole('tab', { name: 'Pages' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Pages' }))
 
     expect(screen.getByRole('button', { name: 'Odd' })).not.toBeDisabled()
     expect(screen.getByRole('button', { name: 'Even' })).toBeDisabled()
@@ -205,7 +205,7 @@ describe('Split PDF workspace', () => {
     expect(screen.getByTestId('pdf-page-16')).toBeInTheDocument()
 
     // Switching to Size tab resets window to page 1
-    fireEvent.click(screen.getByRole('tab', { name: 'Size' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Size' }))
     expect(screen.getByText('Pages 1–12 of 16')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Next pages' }))
     expect(screen.getByText('Pages 13–16 of 16')).toBeInTheDocument()
@@ -292,7 +292,7 @@ describe('Split PDF workspace', () => {
     upload()
 
     await screen.findByTestId('pdf-page-1')
-    fireEvent.click(screen.getByRole('tab', { name: 'Pages' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Pages' }))
 
     const input = screen.getByLabelText(/Pages to extract/i)
     fireEvent.change(input, { target: { value: '3-' } })
@@ -334,7 +334,7 @@ describe('Split PDF workspace', () => {
     upload()
 
     await screen.findByTestId('pdf-page-1')
-    fireEvent.click(screen.getByRole('tab', { name: 'Size' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Size' }))
     fireEvent.click(screen.getByRole('button', { name: '2 MB' }))
     fireEvent.click(screen.getByRole('button', { name: /Split by size/i }))
 
@@ -373,35 +373,35 @@ describe('Split PDF workspace', () => {
       const settingsBtn = within(bottomBar).getByRole('button', { name: 'Split settings' })
       expect(settingsBtn).toBeInTheDocument()
 
-      const tablist = within(quickBar).getByRole('tablist', { name: 'Split mode' })
-      expect(within(tablist).getByRole('tab', { name: 'Ranges' })).toHaveAttribute(
-        'aria-selected',
+      const modeGroup = within(quickBar).getByRole('group', { name: 'Split mode' })
+      expect(within(modeGroup).getByRole('button', { name: 'Ranges' })).toHaveAttribute(
+        'aria-pressed',
         'true',
       )
 
-      // Switch to Pages tab directly from mobileQuickBar
-      fireEvent.click(within(tablist).getByRole('tab', { name: 'Pages' }))
-      expect(within(tablist).getByRole('tab', { name: 'Pages' })).toHaveAttribute(
-        'aria-selected',
+      // Switch to Pages mode directly from mobileQuickBar
+      fireEvent.click(within(modeGroup).getByRole('button', { name: 'Pages' }))
+      expect(within(modeGroup).getByRole('button', { name: 'Pages' })).toHaveAttribute(
+        'aria-pressed',
         'true',
       )
       expect(within(quickBar).getByTestId('split-mobile-summary')).toHaveTextContent(
         '0 pages selected',
       )
 
-      // Switch to Size tab directly from mobileQuickBar
-      fireEvent.click(within(tablist).getByRole('tab', { name: 'Size' }))
-      expect(within(tablist).getByRole('tab', { name: 'Size' })).toHaveAttribute(
-        'aria-selected',
+      // Switch to Size mode directly from mobileQuickBar
+      fireEvent.click(within(modeGroup).getByRole('button', { name: 'Size' }))
+      expect(within(modeGroup).getByRole('button', { name: 'Size' })).toHaveAttribute(
+        'aria-pressed',
         'true',
       )
       expect(within(quickBar).getByTestId('split-mobile-summary')).toHaveTextContent('Max 2 MB')
 
-      // Open MobileSettingsSheet and verify synced Size tab + Escape dismissal
+      // Open MobileSettingsSheet and verify synced Size mode + Escape dismissal
       fireEvent.click(settingsBtn)
       const dialog = screen.getByRole('dialog', { name: 'Split settings' })
-      expect(within(dialog).getByRole('tab', { name: 'Size' })).toHaveAttribute(
-        'aria-selected',
+      expect(within(dialog).getByRole('button', { name: 'Size' })).toHaveAttribute(
+        'aria-pressed',
         'true',
       )
 

@@ -19,6 +19,7 @@ import {
   validateStepsDetailed,
   workflowBatchConcurrency,
   workflowShareUrl,
+  type WorkflowOptionValue,
   type WorkflowRecipe,
 } from '../workflows'
 
@@ -440,32 +441,39 @@ describe('workflow sharing and persistence', () => {
         },
       ]),
     ).toMatch(/permissions/i)
-    // JSON booleans must be rejected for numeric options across watermark and page_numbers
+    // JSON booleans must be rejected for numeric options across watermark and page_numbers.
+    // Include the fields whose ranges otherwise accept Number(true)=1 / Number(false)=0.
     for (const boolVal of [true, false]) {
-      expect(
-        validateSteps([
-          {
-            ...makeStep('watermark'),
-            options: { text: 'X', font_size: boolVal as unknown as number },
-          },
-        ]),
-      ).toMatch(/font size/i)
-      expect(
-        validateSteps([
-          {
-            ...makeStep('page_numbers'),
-            options: { font_size: boolVal as unknown as number },
-          },
-        ]),
-      ).toMatch(/font size/i)
-      expect(
-        validateSteps([
-          {
-            ...makeStep('page_numbers'),
-            options: { margin: boolVal as unknown as number },
-          },
-        ]),
-      ).toMatch(/margin/i)
+      for (const [options, pattern] of [
+        [{ text: 'X', font_size: boolVal }, /font size/i],
+        [{ text: 'X', opacity: boolVal }, /opacity/i],
+        [{ text: 'X', rotation: boolVal }, /rotation/i],
+      ] as const) {
+        expect(
+          validateSteps([
+            {
+              ...makeStep('watermark'),
+              options: options as Record<string, WorkflowOptionValue>,
+            },
+          ]),
+        ).toMatch(pattern)
+      }
+      for (const [options, pattern] of [
+        [{ font_size: boolVal }, /font size/i],
+        [{ margin: boolVal }, /margin/i],
+        [{ skip_first: boolVal }, /skip first/i],
+        [{ start_number: boolVal }, /start number/i],
+        [{ bates_digits: boolVal }, /Bates digits/i],
+      ] as const) {
+        expect(
+          validateSteps([
+            {
+              ...makeStep('page_numbers'),
+              options: options as Record<string, WorkflowOptionValue>,
+            },
+          ]),
+        ).toMatch(pattern)
+      }
     }
   })
 

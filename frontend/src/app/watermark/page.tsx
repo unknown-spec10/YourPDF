@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { Type, ZoomIn } from 'lucide-react'
 import ZoomDialog from '@/components/tool/ZoomDialog'
+import MobileQuickBar, { MobileQuickPill } from '@/components/tool/MobileQuickBar'
 import ToolShell from '@/components/tool/ToolShell'
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import FormField from '@/components/tool/FormField'
@@ -369,6 +370,35 @@ export default function WatermarkPage() {
         enablePdfPreview
         previewFileName={outputFileName('watermarked', file?.name)}
         enableResultCompare
+        mobileLayout="canvas-first"
+        mobileSettingsLabel="Watermark settings"
+        mobileQuickBar={
+          <MobileQuickBar
+            testId="watermark-mobile-quick-bar"
+            groupLabel="Watermark quick controls"
+            summary={`${watermark.tile ? 'Mosaic' : POSITION_LABEL[watermark.position]} · ${Math.round(watermark.opacity * 100)}%`}
+            summaryTestId="watermark-mobile-summary"
+          >
+            <MobileQuickPill
+              pressed={watermark.mode === 'text'}
+              onClick={() => watermark.setMode('text')}
+            >
+              Text
+            </MobileQuickPill>
+            <MobileQuickPill
+              pressed={watermark.mode === 'image'}
+              onClick={() => watermark.setMode('image')}
+            >
+              Image
+            </MobileQuickPill>
+            <MobileQuickPill
+              pressed={watermark.tile}
+              onClick={() => watermark.setTile((prev) => !prev)}
+            >
+              Mosaic
+            </MobileQuickPill>
+          </MobileQuickBar>
+        }
         errorTitle="Watermarking Failed"
         settings={
           <WatermarkSettings

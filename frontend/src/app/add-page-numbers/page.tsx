@@ -6,6 +6,7 @@ import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
 import { usePdfPageCount } from '@/components/pdf/usePdfDocument'
 import ZoomDialog from '@/components/tool/ZoomDialog'
+import MobileQuickBar, { MobileQuickPill } from '@/components/tool/MobileQuickBar'
 import ToolShell from '@/components/tool/ToolShell'
 import AlertBanner from '@/components/tool/AlertBanner'
 import FormField from '@/components/tool/FormField'
@@ -581,6 +582,36 @@ export default function AddPageNumbersPage() {
     }
   }
 
+  const handleQuickPosition = (zone: PageNumberPosition) => {
+    setFormError(null)
+    if (activeZones.includes(zone)) {
+      setFocusedZone(zone)
+      return
+    }
+    const carriedTemplate =
+      slots[zone].trim().length > 0
+        ? slots[zone]
+        : slots[focusedZone].trim() ||
+          (populatedZoneKeys[0] ? populatedSlots[populatedZoneKeys[0]] : undefined) ||
+          DEFAULT_TEMPLATE
+    // Single-zone presets swap the visible placement; multi-zone layouts keep every active
+    // zone and add/focus the requested one instead of silently discarding the others.
+    setActiveZones(
+      activeZones.length === 1
+        ? [zone]
+        : ZONE_ORDER.filter((candidate) => activeZones.includes(candidate) || candidate === zone),
+    )
+    setFocusedZone(zone)
+    setSlots((prev) => ({ ...prev, [zone]: carriedTemplate }))
+  }
+
+  const mobileSlotSummary =
+    populatedZoneKeys.length === 1
+      ? POSITION_LABELS[populatedZoneKeys[0]]
+      : populatedZoneKeys.length > 1
+        ? `${populatedZoneKeys.length} active zones`
+        : 'No active zone'
+
   const handleZoneTextChange = (value: string) => {
     setSlots((prev) => ({ ...prev, [focusedZone]: value }))
   }
@@ -924,6 +955,33 @@ export default function AddPageNumbersPage() {
         enablePdfPreview
         previewFileName={outputFileName('numbered', file?.name)}
         enableResultCompare
+        mobileLayout="canvas-first"
+        mobileSettingsLabel="Numbering settings"
+        mobileQuickBar={
+          <MobileQuickBar
+            testId="add-page-numbers-mobile-quick-bar"
+            groupLabel="Quick placement presets"
+            summary={mobileSlotSummary}
+            summaryTestId="add-page-numbers-mobile-summary"
+          >
+            {(
+              [
+                { zone: 'bottom-left', label: 'Footer Left' },
+                { zone: 'bottom-center', label: 'Footer Center' },
+                { zone: 'bottom-right', label: 'Footer Right' },
+                { zone: 'top-right', label: 'Header Right' },
+              ] as const
+            ).map(({ zone, label }) => (
+              <MobileQuickPill
+                key={zone}
+                pressed={activeZones.includes(zone)}
+                onClick={() => handleQuickPosition(zone)}
+              >
+                {label}
+              </MobileQuickPill>
+            ))}
+          </MobileQuickBar>
+        }
         errorTitle="Numbering Failed"
 
         settings={
@@ -1107,7 +1165,7 @@ export default function AddPageNumbersPage() {
             <div className="rounded-xl border border-border bg-surface/60 p-2.5 space-y-2.5">
               <div
                 className="flex flex-wrap items-center gap-1 border-b border-border pb-2"
-                role="tablist"
+                role="group"
                 aria-label="Active zone editors"
               >
                 {activeZones.map((zone) => {
@@ -1116,8 +1174,8 @@ export default function AddPageNumbersPage() {
                     <button
                       key={zone}
                       type="button"
-                      role="tab"
-                      aria-selected={isSelected}
+                      aria-label={`Edit ${POSITION_LABELS[zone]} template`}
+                      aria-pressed={isSelected}
                       onClick={() => {
                         setFocusedZone(zone)
                         queueMicrotask(() => zoneInputRef.current?.focus())

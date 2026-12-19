@@ -11,6 +11,7 @@ import {
   LayoutPageRangeField,
   PointNumberField,
 } from '@/components/tool/PageLayoutControls'
+import MobileQuickBar, { MobileQuickPill } from '@/components/tool/MobileQuickBar'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
@@ -379,6 +380,36 @@ export default function ResizePdfPage() {
       enablePdfPreview
       previewFileName={outputFileName('resized', file?.name)}
       enableResultCompare
+      mobileLayout="canvas-first"
+      mobileSettingsLabel="Page size settings"
+      mobileQuickBar={
+        <MobileQuickBar
+          testId="resize-pdf-mobile-quick-bar"
+          groupLabel="Paper size presets"
+          summary={targetDimsText}
+          summaryTestId="resize-pdf-mobile-dimensions"
+        >
+          {(
+            [
+              { value: 'a4', label: 'A4' },
+              { value: 'letter', label: 'Letter' },
+              { value: 'legal', label: 'Legal' },
+              { value: 'custom', label: 'Custom' },
+            ] as const
+          ).map((preset) => (
+            <MobileQuickPill
+              key={preset.value}
+              pressed={paperSize === preset.value}
+              onClick={() => {
+                setPaperSize(preset.value)
+                setFormError(null)
+              }}
+            >
+              {preset.label}
+            </MobileQuickPill>
+          ))}
+        </MobileQuickBar>
+      }
       errorTitle="Resize PDF Failed"
       settings={
         <div className="flex flex-col gap-3 min-w-0 pb-1">

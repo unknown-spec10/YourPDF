@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -299,6 +299,77 @@ describe('RotateImagePage', () => {
     expect(await screen.findByTestId('image-source-preview')).toBeInTheDocument()
     expect(screen.getByLabelText('Custom angle in degrees')).toHaveValue(0)
     expect(useAppStore.getState().dirtyWorkspace).toBeNull()
+  })
+
+  it('uses canvas-first layout with mobileQuickBar and MobileSettingsSheet on mobile viewports', async () => {
+    const originalMatchMedia = window.matchMedia
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes('1023px'),
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    })
+
+    try {
+      render(<RotateImagePage />)
+      dropFiles([new File(['png'], 'photo.png', { type: 'image/png' })])
+
+      const quickBar = await screen.findByTestId('rotate-image-mobile-quick-bar')
+      expect(screen.getByTestId('image-source-preview')).toBeInTheDocument()
+      expect(screen.queryByLabelText('Custom angle in degrees')).not.toBeInTheDocument()
+
+      const bottomBar = screen.getByTestId('mobile-bottom-bar')
+      const settingsBtn = within(bottomBar).getByRole('button', { name: 'Transform settings' })
+      expect(settingsBtn).toBeInTheDocument()
+
+      const resetBtn = within(quickBar).getByRole('button', { name: 'Reset' })
+      expect(resetBtn).toBeDisabled()
+      expect(within(quickBar).getByTestId('rotate-image-mobile-summary')).toHaveTextContent('0°')
+
+      fireEvent.click(within(quickBar).getByRole('button', { name: '+90°' }))
+      fireEvent.click(within(quickBar).getByRole('button', { name: 'Flip H' }))
+      expect(within(quickBar).getByRole('button', { name: 'Flip H' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(within(quickBar).getByTestId('rotate-image-mobile-summary')).toHaveTextContent(
+        'Flipped H · 90°',
+      )
+      expect(resetBtn).toBeEnabled()
+      expect(within(bottomBar).getByRole('button', { name: 'Apply transform' })).toBeEnabled()
+
+      // Open MobileSettingsSheet and verify shared state is synced
+      fireEvent.click(settingsBtn)
+      const dialog = screen.getByRole('dialog', { name: 'Transform settings' })
+      expect(within(dialog).getByLabelText('Custom angle in degrees')).toHaveValue(90)
+      expect(within(dialog).getByRole('button', { name: /Flip horizontal/i })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+
+      // Escape dismisses MobileSettingsSheet
+      fireEvent.keyDown(dialog, { key: 'Escape' })
+      expect(screen.queryByRole('dialog', { name: 'Transform settings' })).not.toBeInTheDocument()
+
+      // Reset from quick bar returns to 0°
+      fireEvent.click(resetBtn)
+      expect(within(quickBar).getByTestId('rotate-image-mobile-summary')).toHaveTextContent('0°')
+      expect(resetBtn).toBeDisabled()
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        writable: true,
+        configurable: true,
+        value: originalMatchMedia,
+      })
+    }
   })
 
 })

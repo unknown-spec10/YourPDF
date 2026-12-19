@@ -682,4 +682,161 @@ describe('/add-page-numbers workspace', () => {
     fireEvent.click(screen.getByLabelText('Gray'))
     expect(isUnloadPrevented()).toBe(false)
   })
+
+  it('keeps multi-zone numbering intact when mobile quick presets add or focus a zone', async () => {
+    const originalMatchMedia = window.matchMedia
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes('1023px'),
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    })
+
+    try {
+      render(<AddPageNumbersPage />)
+      dropPdf('report.pdf')
+
+      const quickBar = await screen.findByTestId('add-page-numbers-mobile-quick-bar')
+      await screen.findByRole('button', { name: 'Numbering settings' })
+
+      // Add a second active zone in the mobile settings sheet, then dismiss it.
+      fireEvent.click(screen.getByRole('button', { name: 'Numbering settings' }))
+      let dialog = screen.getByRole('dialog', { name: 'Numbering settings' })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Header Left' }))
+      expect(within(dialog).getByRole('button', { name: 'Header Left' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(within(dialog).getByRole('button', { name: 'Footer Center' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      fireEvent.change(within(dialog).getByLabelText('Header Left template'), {
+        target: { value: 'CONFIDENTIAL' },
+      })
+      fireEvent.keyDown(dialog, { key: 'Escape' })
+
+      expect(within(quickBar).getByTestId('add-page-numbers-mobile-summary')).toHaveTextContent(
+        '2 active zones',
+      )
+      expect(within(quickBar).getByRole('button', { name: 'Footer Center' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+
+      // Tapping a non-active quick preset adds it to the multi-zone layout instead of replacing it.
+      fireEvent.click(within(quickBar).getByRole('button', { name: 'Header Right' }))
+      expect(within(quickBar).getByRole('button', { name: 'Header Right' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(within(quickBar).getByRole('button', { name: 'Footer Center' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(within(quickBar).getByTestId('add-page-numbers-mobile-summary')).toHaveTextContent(
+        '3 active zones',
+      )
+
+      // All three zones remain configured in the settings sheet.
+      fireEvent.click(screen.getByRole('button', { name: 'Numbering settings' }))
+      dialog = screen.getByRole('dialog', { name: 'Numbering settings' })
+      expect(within(dialog).getByRole('button', { name: 'Header Left' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(within(dialog).getByRole('button', { name: 'Footer Center' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(within(dialog).getByRole('button', { name: 'Header Right' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(within(dialog).getByLabelText('Header Right template')).toHaveValue(
+        'CONFIDENTIAL',
+      )
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        writable: true,
+        configurable: true,
+        value: originalMatchMedia,
+      })
+    }
+  })
+
+  it('uses canvas-first layout with mobileQuickBar presets and MobileSettingsSheet on mobile viewports', async () => {
+    const originalMatchMedia = window.matchMedia
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes('1023px'),
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    })
+
+    try {
+      render(<AddPageNumbersPage />)
+      dropPdf('report.pdf')
+
+      const quickBar = await screen.findByTestId('add-page-numbers-mobile-quick-bar')
+      expect(screen.getByText('02 — Placement preview')).toBeInTheDocument()
+      expect(screen.queryByLabelText('Footer Center template')).not.toBeInTheDocument()
+
+      const bottomBar = screen.getByTestId('mobile-bottom-bar')
+      const settingsBtn = within(bottomBar).getByRole('button', { name: 'Numbering settings' })
+      expect(settingsBtn).toBeInTheDocument()
+
+      expect(within(quickBar).getByRole('button', { name: 'Footer Center' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(within(quickBar).getByTestId('add-page-numbers-mobile-summary')).toHaveTextContent(
+        'Footer Center',
+      )
+
+      // Tap Header Right preset -> updates active slot summary and carries template
+      fireEvent.click(within(quickBar).getByRole('button', { name: 'Header Right' }))
+      expect(within(quickBar).getByRole('button', { name: 'Header Right' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(within(quickBar).getByTestId('add-page-numbers-mobile-summary')).toHaveTextContent(
+        'Header Right',
+      )
+
+      // Open MobileSettingsSheet and verify synced active slot + Escape dismissal
+      fireEvent.click(settingsBtn)
+      const dialog = screen.getByRole('dialog', { name: 'Numbering settings' })
+      expect(within(dialog).getByLabelText('Header Right template')).toHaveValue(
+        'Page {n} of {total}',
+      )
+
+      fireEvent.keyDown(dialog, { key: 'Escape' })
+      expect(
+        screen.queryByRole('dialog', { name: 'Numbering settings' }),
+      ).not.toBeInTheDocument()
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        writable: true,
+        configurable: true,
+        value: originalMatchMedia,
+      })
+    }
+  })
 })

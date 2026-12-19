@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { Type } from 'lucide-react'
 import ImageResultCompare from '@/components/compare/ImageResultCompare'
 import ImageSourcePreview from '@/components/tool/ImageSourcePreview'
+import MobileQuickBar, { MobileQuickPill } from '@/components/tool/MobileQuickBar'
 import ToolShell from '@/components/tool/ToolShell'
 import WatermarkSettings from '@/components/tool/WatermarkSettings'
 import { useFileJob } from '@/hooks/useFileJob'
@@ -253,6 +254,35 @@ export default function WatermarkImagePage() {
       doneTitle="Watermarking complete"
       doneBody="Your watermarked image is ready. Preview it below, then download."
       downloadLabel="Download image"
+      mobileLayout="canvas-first"
+      mobileSettingsLabel="Watermark settings"
+      mobileQuickBar={
+        <MobileQuickBar
+          testId="watermark-image-mobile-quick-bar"
+          groupLabel="Watermark quick controls"
+          summary={`${watermark.tile ? 'Mosaic' : POSITION_LABEL[watermark.position]} · ${Math.round(watermark.opacity * 100)}%`}
+          summaryTestId="watermark-image-mobile-summary"
+        >
+          <MobileQuickPill
+            pressed={watermark.mode === 'text'}
+            onClick={() => watermark.setMode('text')}
+          >
+            Text
+          </MobileQuickPill>
+          <MobileQuickPill
+            pressed={watermark.mode === 'image'}
+            onClick={() => watermark.setMode('image')}
+          >
+            Image
+          </MobileQuickPill>
+          <MobileQuickPill
+            pressed={watermark.tile}
+            onClick={() => watermark.setTile((prev) => !prev)}
+          >
+            Mosaic
+          </MobileQuickPill>
+        </MobileQuickBar>
+      }
       doneCompare={
         <ImageResultCompare
           beforeFile={file}

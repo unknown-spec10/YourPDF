@@ -39,6 +39,7 @@ describe('useInlineOcrOptions', () => {
     expect(result.current.plusLanguageLabels).toBe('English')
     expect(result.current.missingLanguage).toBe(false)
     expect(result.current.validationError).toBeNull()
+    expect(result.current.hasChanges).toBe(false)
     expect(result.current.submissionFields).toEqual({
       language: 'eng',
       ocrMode: 'auto',
@@ -62,6 +63,7 @@ describe('useInlineOcrOptions', () => {
 
     expect(result.current.ocrMode).toBe('always')
     expect(result.current.preprocess).toBe(false)
+    expect(result.current.hasChanges).toBe(true)
     expect(result.current.ocrDisabled).toBe(false)
     expect(result.current.preprocessDisabled).toBe(true)
     expect(result.current.languageCode).toBe('eng+deu')
@@ -79,6 +81,7 @@ describe('useInlineOcrOptions', () => {
     })
     expect(result.current.preprocess).toBe(false)
     expect(result.current.preprocessDisabled).toBe(false)
+    expect(result.current.hasChanges).toBe(true)
     expect(result.current.formatSummary()).toBe('Auto OCR · English + German')
   })
 
@@ -134,6 +137,7 @@ describe('useInlineOcrOptions', () => {
     expect(result.current.selectedLanguages).toEqual(['eng'])
     expect(result.current.ocrMode).toBe('auto')
     expect(result.current.preprocess).toBe(true)
+    expect(result.current.hasChanges).toBe(false)
     expect(result.current.submissionFields).toEqual({
       language: 'eng',
       ocrMode: 'auto',

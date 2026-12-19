@@ -173,6 +173,11 @@ export default function OcrPage() {
     setFile(nextFile)
   }
 
+  const handleFileUnlocked = (nextFile: File) => {
+    // Inline unlock is the same logical document, so keep the return handoff context.
+    setFile(nextFile)
+  }
+
   const handleReset = () => {
     setFile(null)
     setBatchActive(false)
@@ -213,6 +218,7 @@ export default function OcrPage() {
         subtitle='Convert scanned PDFs into searchable documents or plain text across 25+ languages.'
         file={file}
         onFileAccepted={handleFileAccepted}
+        onFileUnlocked={handleFileUnlocked}
         onBatchEscalate={clearReturnTool}
         onBatchModeChange={setBatchActive}
         hasUnsavedChanges={hasUnsavedChanges}

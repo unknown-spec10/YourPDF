@@ -75,6 +75,11 @@ export default function RepairPage() {
     setFile(nextFile)
   }
 
+  const handleFileUnlocked = (nextFile: File) => {
+    // Inline unlock is the same logical document, so keep the return handoff context.
+    setFile(nextFile)
+  }
+
   const handleReset = () => {
     setFile(null)
     clearReturnTool()
@@ -92,6 +97,7 @@ export default function RepairPage() {
         subtitle="Recover content and rebuild structure from damaged or corrupt PDF files."
         file={file}
         onFileAccepted={handleFileAccepted}
+        onFileUnlocked={handleFileUnlocked}
         supportsBatch
         batch={{
           endpoint: '/api/v1/repair',

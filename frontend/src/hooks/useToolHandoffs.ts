@@ -1,7 +1,7 @@
 'use client'
 
 import { useRouter } from 'next/navigation'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { handoffResultFile, handoffResultFiles } from '@/lib/chainHandoff'
 import { useAppStore } from '@/lib/store'
@@ -393,6 +393,7 @@ export function useReturnToolHandoff({
   const [returnTool, setReturnTool] = useState<ToolRouteSummary | null>(null)
   const [isReturning, setIsReturning] = useState(false)
   const [returnError, setReturnError] = useState<string | null>(null)
+  const returnRequestRef = useRef(0)
 
   useEffect(() => {
     const syncReturnTo = () => {
@@ -409,6 +410,8 @@ export function useReturnToolHandoff({
   }, [])
 
   const clearReturnTool = useCallback(() => {
+    returnRequestRef.current += 1
+    setIsReturning(false)
     setReturnTool(null)
     setReturnError(null)
     void Promise.resolve(clearHandoff(excludeRoute)).catch(() => {})
@@ -423,30 +426,35 @@ export function useReturnToolHandoff({
 
   const handleReturnToTool = useCallback(async () => {
     if (!enabled || !returnTool || !resultBlob) return
+    const requestId = ++returnRequestRef.current
     setIsReturning(true)
     setReturnError(null)
+    const isCurrent = () => requestId === returnRequestRef.current
     try {
       const handed = await handoffResultFile(
         returnTool.href,
         resultBlob,
         fileName ?? fallbackFileName,
         (href) => {
+          if (!isCurrent()) return
           useAppStore.getState().clearDirtyWorkspace(excludeRoute)
           router.push(href)
         },
         fallbackFileName,
       )
-      if (!handed) {
+      if (isCurrent() && !handed) {
         setReturnError(
           `This ${resultLabel} is too large for automatic handoff (${MAX_FILE_SIZE_MB} MB limit) — download it and open ${returnTool.name} manually.`,
         )
       }
     } catch {
-      setReturnError(
+      if (isCurrent()) {
+        setReturnError(
         `Could not prepare this file for ${returnTool.name} — download it and open it there manually.`,
-      )
+        )
+      }
     } finally {
-      setIsReturning(false)
+      if (isCurrent()) setIsReturning(false)
     }
   }, [enabled, excludeRoute, fallbackFileName, fileName, resultBlob, resultLabel, returnTool, router])
 

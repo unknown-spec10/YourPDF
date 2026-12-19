@@ -84,12 +84,10 @@ export interface UseToolHandoffsResult {
   recovery: RecoveryHandoffController
   clearRecoveryErrors: () => void
   unlockBusy: string | null
-  busyUnlockItemId: string | null
   unlockError: string | null
   clearUnlockError: () => void
   handoffToUnlock: (targetFile: File, busyKey?: string) => Promise<void>
   repairBusy: string | null
-  busyRepairItemId: string | null
   repairError: string | null
   clearRepairError: () => void
   handoffToRepair: (targetFile: File, busyKey?: string) => Promise<void>
@@ -295,8 +293,6 @@ export function useToolHandoffs(route: string): UseToolHandoffsResult {
 
   const unlockBusy = recoveryBusy.ENCRYPTED_PDF
   const repairBusy = recoveryBusy.CORRUPT_PDF
-  const busyUnlockItemId = extractBatchItemId(unlockBusy)
-  const busyRepairItemId = extractBatchItemId(repairBusy)
   const unlockError = recoveryErrors.ENCRYPTED_PDF
   const repairError = recoveryErrors.CORRUPT_PDF
 
@@ -342,12 +338,10 @@ export function useToolHandoffs(route: string): UseToolHandoffsResult {
     recovery,
     clearRecoveryErrors,
     unlockBusy,
-    busyUnlockItemId,
     unlockError,
     clearUnlockError,
     handoffToUnlock,
     repairBusy,
-    busyRepairItemId,
     repairError,
     clearRepairError,
     handoffToRepair,

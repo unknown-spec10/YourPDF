@@ -1016,18 +1016,47 @@ def images_to_pdf(
 
 
 @router.post("/extract-text")
-def extract_text(file: UploadFile = File(...), export_txt: bool = Form(False)):
+def extract_text(
+    file: UploadFile = File(...),
+    export_txt: bool = Form(False),
+    pages: str = Form("all"),
+    preprocess: str | None = Form(None),
+    language: str = Form("eng"),
+    ocr_mode: str | None = Form(None),
+):
     validate_pdf_upload(file)
+    preprocess_scans, resolved_ocr_mode, resolved_language = _parse_doc_ocr_params(
+        preprocess, ocr_mode, language
+    )
 
     relative_path = save_upload_file(file, ".pdf")
-    payload, download_name = extract_text_task(
-        relative_path, export_txt, original_filename=file.filename
+    result = extract_text_task(
+        relative_path,
+        export_txt,
+        original_filename=file.filename,
+        pages=pages,
+        preprocess=preprocess_scans,
+        language=resolved_language,
+        ocr_mode=resolved_ocr_mode,
+    )
+    headers = _doc_ocr_headers(
+        result,
+        notice=result.notice,
+        notice_code=result.notice_code,
     )
     if export_txt:
-        assert isinstance(payload, bytes) and download_name is not None
-        return file_response(payload, download_name)
-    assert isinstance(payload, str)
-    return {"text": payload}
+        assert isinstance(result.data, bytes) and result.download_name
+        return file_response(result.data, result.download_name, headers=headers)
+    return JSONResponse(
+        content={
+            "text": result.text,
+            "ocr_applied": result.ocr_applied,
+            "notice": result.notice,
+            "notice_code": result.notice_code,
+            "pages_extracted": result.pages_extracted,
+        },
+        headers=headers,
+    )
 
 
 @router.post("/pdf-to-markdown")

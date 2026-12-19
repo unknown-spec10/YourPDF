@@ -286,4 +286,61 @@ describe('PDF to Word OCR controls', () => {
       fetchMock.mock.calls.filter(([url]) => String(url).includes('/api/v1/ocr/languages')),
     ).toHaveLength(1)
   })
+
+  it('enforces the 100-page render budget in Always OCR mode and restores 300 pages in Auto/No OCR', async () => {
+    mocks.getDocument.mockImplementation(() => ({
+      promise: Promise.resolve({ numPages: 150, getPage: vi.fn() }),
+      destroy: vi.fn(),
+    }))
+    URL.createObjectURL = vi.fn(() => 'blob:docx-150-pages')
+
+    render(<PdfToDocxPage />)
+    selectFiles(['long-report.pdf'])
+
+    const pagesInput = await screen.findByLabelText(/Page range/i)
+    expect(await screen.findByText('150 pages')).toBeInTheDocument()
+    const submitBtn = screen.getByRole('button', { name: 'Convert to Word' })
+
+    // Default Auto OCR allows up to 300 pages.
+    expect(screen.getByText(/Up to 300 pages per job\./)).toBeInTheDocument()
+    expect(submitBtn).not.toBeDisabled()
+    expect(screen.queryByText(/Pick a range of 100 or fewer/i)).not.toBeInTheDocument()
+
+    // Switching to Always OCR enforces 100-page render cap immediately.
+    fireEvent.click(screen.getByRole('button', { name: 'Always OCR' }))
+    expect(
+      screen.getByText(/Always OCR mode is limited to 100 pages per job\./),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText('This PDF has 150 pages. Pick a range of 100 or fewer.'),
+    ).toHaveAttribute('role', 'alert')
+    expect(pagesInput).toHaveAttribute('aria-invalid', 'true')
+    expect(submitBtn).toBeDisabled()
+
+    // Narrowing selection to 100 pages clears the error and enables submit.
+    fireEvent.change(pagesInput, { target: { value: '1-100' } })
+    expect(screen.queryByText(/Pick a range of 100 or fewer/i)).not.toBeInTheDocument()
+    expect(submitBtn).not.toBeDisabled()
+
+    // Over-100 explicit range is also blocked in Always OCR.
+    fireEvent.change(pagesInput, { target: { value: '1-120' } })
+    expect(
+      screen.getByText('Selected 120 pages. Pick a range of 100 or fewer.'),
+    ).toHaveAttribute('role', 'alert')
+    expect(submitBtn).toBeDisabled()
+
+    // Switching back to Auto restores the 300-page limit and clears the error.
+    fireEvent.click(screen.getByRole('button', { name: 'Auto' }))
+    expect(screen.getByText(/Up to 300 pages per job\./)).toBeInTheDocument()
+    expect(screen.queryByText(/Pick a range of 100 or fewer/i)).not.toBeInTheDocument()
+    expect(submitBtn).not.toBeDisabled()
+
+    // Switching to Always OCR and then No OCR also restores the 300-page limit.
+    fireEvent.click(screen.getByRole('button', { name: 'Always OCR' }))
+    expect(submitBtn).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'No OCR' }))
+    expect(screen.getByText(/Up to 300 pages per job\./)).toBeInTheDocument()
+    expect(screen.queryByText(/Pick a range of 100 or fewer/i)).not.toBeInTheDocument()
+    expect(submitBtn).not.toBeDisabled()
+  })
 })

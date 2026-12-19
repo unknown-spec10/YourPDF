@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -369,5 +369,66 @@ describe('OCR page controls and language picker', () => {
     expect(
       screen.queryByRole('button', { name: /Continue in PDF to Excel/i }),
     ).not.toBeInTheDocument()
+  })
+
+  it('clears returnTo, handoff entry, banner, and Continue button after clicking Change file', async () => {
+    window.history.replaceState({}, '', '/ocr?returnTo=%2Fpdf-to-xlsx')
+    render(<OcrPage />)
+    selectFile()
+
+    expect(
+      await screen.findByText(/Sent from PDF to Excel to add a searchable text layer/i),
+    ).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Change file' }))
+
+    expect(await screen.findByRole('button', { name: /drop/i })).toBeInTheDocument()
+    expect(window.location.search).toBe('')
+    expect(mocks.clearHandoff).toHaveBeenCalledWith('/ocr')
+
+    selectFile()
+    const submitButton = await screen.findByRole('button', { name: 'Make Searchable' })
+    expect(screen.queryByRole('button', { name: 'Change file' })).not.toBeInTheDocument()
+
+    fireEvent.click(submitButton)
+    expect(await screen.findByText('Download Searchable PDF')).toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: /Continue in PDF to Excel/i }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('clears return context when replacing an active file or escalating to batch mode', async () => {
+    window.history.replaceState({}, '', '/ocr?returnTo=%2Fpdf-to-xlsx')
+    render(<OcrPage />)
+    selectFile()
+
+    expect(
+      await screen.findByText(/Sent from PDF to Excel to add a searchable text layer/i),
+    ).toBeInTheDocument()
+
+    const replaceButton = screen.getByRole('button', { name: 'Replace' })
+    const replaceInput = replaceButton.nextElementSibling as HTMLInputElement
+    const replacement = new File(['%PDF-1.4\nother'], 'other.pdf', { type: 'application/pdf' })
+    fireEvent.change(replaceInput, { target: { files: [replacement] } })
+
+    await waitFor(() => expect(window.location.search).toBe(''))
+    expect(screen.queryByRole('button', { name: 'Change file' })).not.toBeInTheDocument()
+
+    // Re-sync via popstate and verify batch escalation clears returnTo as well
+    act(() => {
+      window.history.replaceState({}, '', '/ocr?returnTo=%2Fpdf-to-docx')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    expect(
+      await screen.findByText(/Sent from PDF to Word to add a searchable text layer/i),
+    ).toBeInTheDocument()
+
+    const addMoreButton = screen.getByRole('button', { name: 'Add more files' })
+    const addMoreInput = addMoreButton.nextElementSibling as HTMLInputElement
+    const secondFile = new File(['%PDF-1.4\nsecond'], 'second.pdf', { type: 'application/pdf' })
+    fireEvent.change(addMoreInput, { target: { files: [secondFile] } })
+
+    await waitFor(() => expect(window.location.search).toBe(''))
+    expect(screen.queryByRole('button', { name: 'Change file' })).not.toBeInTheDocument()
   })
 })

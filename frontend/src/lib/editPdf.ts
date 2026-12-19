@@ -498,6 +498,12 @@ export function collectOrderedImageAssets(
   return { assetIndexById, orderedFiles }
 }
 
+export function getExportableAnnotations(
+  annotations: readonly AnnotationItem[],
+): AnnotationItem[] {
+  return annotations.filter((item) => item.type !== 'textbox' || item.text.trim().length > 0)
+}
+
 export function serializeAnnotations(
   annotations: readonly AnnotationItem[],
   assetIndexById?: ReadonlyMap<string, number>,
@@ -506,8 +512,7 @@ export function serializeAnnotations(
   let nextFallbackIndex = assetIndexById
     ? Math.max(-1, ...assetIndexById.values()) + 1
     : 0
-  return annotations
-    .filter((item) => item.type !== 'textbox' || item.text.trim().length > 0)
+  return getExportableAnnotations(annotations)
     .map((item) => {
       const common = {
         type: item.type,

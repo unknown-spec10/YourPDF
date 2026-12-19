@@ -390,15 +390,67 @@ const RedactionBoxOverlayItem = memo(function RedactionBoxOverlayItem({
   onPointerUpdate,
   onRemove,
 }: RedactionBoxOverlayItemProps) {
+  const boxElRef = useRef<HTMLDivElement | null>(null)
   const dragRef = useRef<{
     kind: 'move' | RectCorner
     pointerId: number
     startClientX: number
     startClientY: number
     startRect: NormalizedRect
+    lastRect: NormalizedRect
     gestureId: number
+    element: HTMLDivElement | null
+    initialLeft: string
+    initialTop: string
+    initialWidth: string
+    initialHeight: string
+    rafId: number | null
   } | null>(null)
   const gestureCounterRef = useRef(0)
+
+  const restorePreview = useCallback((active: NonNullable<typeof dragRef.current>) => {
+    if (active.rafId !== null) {
+      cancelAnimationFrame(active.rafId)
+      active.rafId = null
+    }
+    if (active.element) {
+      active.element.style.left = active.initialLeft
+      active.element.style.top = active.initialTop
+      active.element.style.width = active.initialWidth
+      active.element.style.height = active.initialHeight
+    }
+  }, [])
+
+  const cancelActiveGesture = useCallback(() => {
+    const active = dragRef.current
+    if (!active) return
+    restorePreview(active)
+    dragRef.current = null
+  }, [restorePreview])
+
+  useEffect(() => {
+    return () => {
+      cancelActiveGesture()
+    }
+  }, [cancelActiveGesture])
+
+  const applyPreview = (active: NonNullable<typeof dragRef.current>) => {
+    if (!active.element) return
+    const rect = active.lastRect
+    active.element.style.left = `${rect.x0 * 100}%`
+    active.element.style.top = `${rect.y0 * 100}%`
+    active.element.style.width = `${(rect.x1 - rect.x0) * 100}%`
+    active.element.style.height = `${(rect.y1 - rect.y0) * 100}%`
+  }
+
+  const schedulePreview = (active: NonNullable<typeof dragRef.current>) => {
+    if (active.rafId !== null) return
+    active.rafId = requestAnimationFrame(() => {
+      active.rafId = null
+      if (dragRef.current !== active) return
+      applyPreview(active)
+    })
+  }
 
   const handleKeyDown = useCanvasKeyboardMovement({
     step: 0.01,
@@ -416,16 +468,26 @@ const RedactionBoxOverlayItem = memo(function RedactionBoxOverlayItem({
   ) => {
     event.stopPropagation()
     if (event.pointerType === 'mouse' && event.button !== 0) return
+    cancelActiveGesture()
     onSelect(box.id)
     event.currentTarget.setPointerCapture?.(event.pointerId)
+    const element = boxElRef.current
+    const startRect: NormalizedRect = { x0: box.x0, y0: box.y0, x1: box.x1, y1: box.y1 }
     gestureCounterRef.current += 1
     dragRef.current = {
       kind,
       pointerId: event.pointerId,
       startClientX: event.clientX,
       startClientY: event.clientY,
-      startRect: { x0: box.x0, y0: box.y0, x1: box.x1, y1: box.y1 },
+      startRect,
+      lastRect: startRect,
       gestureId: gestureCounterRef.current,
+      element,
+      initialLeft: element?.style.left ?? '',
+      initialTop: element?.style.top ?? '',
+      initialWidth: element?.style.width ?? '',
+      initialHeight: element?.style.height ?? '',
+      rafId: null,
     }
   }
 
@@ -436,39 +498,60 @@ const RedactionBoxOverlayItem = memo(function RedactionBoxOverlayItem({
     if (pageWidth <= 0 || pageHeight <= 0) return
     const dx = (event.clientX - active.startClientX) / pageWidth
     const dy = (event.clientY - active.startClientY) / pageHeight
+    active.lastRect =
+      active.kind === 'move'
+        ? moveNormalizedRect(active.startRect, dx, dy)
+        : resizeNormalizedRectCorner(
+            active.startRect,
+            active.kind,
+            dx,
+            dy,
+            MIN_RECT_SIZE,
+          )
+    schedulePreview(active)
+  }
+
+  const commitPointerGesture = (event: ReactPointerEvent<HTMLElement>) => {
+    const active = dragRef.current
+    if (!active || active.pointerId !== event.pointerId) return
+    event.stopPropagation()
+    restorePreview(active)
+    dragRef.current = null
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+      event.currentTarget.releasePointerCapture?.(event.pointerId)
+    }
+    const changed =
+      active.lastRect.x0 !== active.startRect.x0 ||
+      active.lastRect.y0 !== active.startRect.y0 ||
+      active.lastRect.x1 !== active.startRect.x1 ||
+      active.lastRect.y1 !== active.startRect.y1
+    if (!changed) return
     if (active.kind === 'move') {
-      const next = moveNormalizedRect(active.startRect, dx, dy)
       onPointerUpdate(
         box,
-        next,
+        active.lastRect,
         'Moved redaction box',
         `pointer-move:${box.id}:${active.gestureId}`,
       )
     } else {
-      const next = resizeNormalizedRectCorner(
-        active.startRect,
-        active.kind,
-        dx,
-        dy,
-        MIN_RECT_SIZE,
-      )
       onPointerUpdate(
         box,
-        next,
+        active.lastRect,
         'Resized redaction box',
         `pointer-resize:${box.id}:${active.kind}:${active.gestureId}`,
       )
     }
   }
 
-  const endPointerGesture = (event: ReactPointerEvent<HTMLElement>) => {
+  const cancelPointerGesture = (event: ReactPointerEvent<HTMLElement>) => {
     const active = dragRef.current
     if (!active || active.pointerId !== event.pointerId) return
     event.stopPropagation()
+    restorePreview(active)
+    dragRef.current = null
     if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
       event.currentTarget.releasePointerCapture?.(event.pointerId)
     }
-    dragRef.current = null
   }
 
   const xPct = Math.round(box.x0 * 100)
@@ -505,7 +588,10 @@ const RedactionBoxOverlayItem = memo(function RedactionBoxOverlayItem({
 
   return (
     <div
-      ref={(node) => registerRef(box.id, node)}
+      ref={(node) => {
+        boxElRef.current = node
+        registerRef(box.id, node)
+      }}
       tabIndex={tabbable ? 0 : -1}
       role="group"
       aria-roledescription="redaction box"
@@ -517,8 +603,9 @@ const RedactionBoxOverlayItem = memo(function RedactionBoxOverlayItem({
       }}
       onPointerDown={(event) => startPointerGesture(event, 'move')}
       onPointerMove={movePointerGesture}
-      onPointerUp={endPointerGesture}
-      onPointerCancel={endPointerGesture}
+      onPointerUp={commitPointerGesture}
+      onPointerCancel={cancelPointerGesture}
+      onLostPointerCapture={cancelPointerGesture}
       onKeyDown={handleKeyDown}
       className={`pointer-events-auto touch-none cursor-move absolute border-[1.5px] bg-[rgba(212,101,55,0.25)] focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 ${
         selected
@@ -544,8 +631,9 @@ const RedactionBoxOverlayItem = memo(function RedactionBoxOverlayItem({
             onKeyDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => startPointerGesture(event, corner)}
             onPointerMove={movePointerGesture}
-            onPointerUp={endPointerGesture}
-            onPointerCancel={endPointerGesture}
+            onPointerUp={commitPointerGesture}
+            onPointerCancel={cancelPointerGesture}
+            onLostPointerCapture={cancelPointerGesture}
             className={`pointer-events-auto touch-none absolute ${handlePositionClass(corner)} flex h-6 w-6 min-h-6 min-w-6 items-center justify-center rounded-full border-2 border-white bg-accent shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1`}
           />
         ))}
@@ -598,6 +686,7 @@ export default function RedactPage() {
   const pendingFocusBoxIdRef = useRef<string | null>(null)
   const commitTextSelectionRef = useRef<(() => boolean) | null>(null)
   const scrollToPageRef = useRef<((pageIndex: number) => boolean) | null>(null)
+  const activePageRef = useRef(0)
   const selectedBoxSectionRef = useRef<HTMLDivElement>(null)
   const focusSelectedBoxOnOpenRef = useRef(false)
   const pendingJumpPageRef = useRef<number | null>(null)
@@ -694,13 +783,18 @@ export default function RedactPage() {
     setPageCount(Math.max(1, count))
   }, [])
 
+  const handleActivePageChange = useCallback((pageIndex: number) => {
+    activePageRef.current = pageIndex
+  }, [])
+
   const handleAddManualBox = useCallback(() => {
     const available = Math.max(0, 500 - boxCountRef.current)
     if (!available) {
       setDetectError('You can add at most 500 redaction boxes per job.')
       return
     }
-    const targetPage = selectedBox ? selectedBox.page : 0
+    const rawTargetPage = selectedBox ? selectedBox.page : activePageRef.current
+    const targetPage = Math.max(0, Math.min(pageCount - 1, rawTargetPage))
     boxCounter.current += 1
     const created: RedactionBox = {
       ...createCenteredNormalizedRect(0.5, 0.5, 0.25, 0.1),
@@ -711,8 +805,13 @@ export default function RedactPage() {
     boxCountRef.current += 1
     dispatch({ type: 'add', boxes: [created], selectLast: true })
     pendingFocusBoxIdRef.current = created.id
+    if (mobileSettingsOpen) {
+      pendingJumpPageRef.current = targetPage
+    } else {
+      scrollToPageRef.current?.(targetPage)
+    }
     announceBox('Added redaction box', created)
-  }, [announceBox, selectedBox])
+  }, [announceBox, mobileSettingsOpen, pageCount, selectedBox])
 
   const updateBox = useCallback(
     (
@@ -956,6 +1055,7 @@ export default function RedactPage() {
       clearOcrError()
       focusSelectedBoxOnOpenRef.current = false
       pendingJumpPageRef.current = null
+      activePageRef.current = 0
       boxCountRef.current = 0
       dispatch({ type: 'reset' })
     },
@@ -977,6 +1077,7 @@ export default function RedactPage() {
     clearOcrError()
     focusSelectedBoxOnOpenRef.current = false
     pendingJumpPageRef.current = null
+    activePageRef.current = 0
     boxCountRef.current = 0
     dispatch({ type: 'reset' })
     job.reset()
@@ -1573,7 +1674,8 @@ export default function RedactPage() {
                   <button
                     type="button"
                     onClick={() => dispatch({ type: 'clear' })}
-                    className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-border text-danger"
+                    disabled={boxes.present.length === 0}
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-border text-danger disabled:opacity-40"
                     aria-label="Clear all"
                   >
                     <Eraser className="h-3.5 w-3.5" />
@@ -1617,6 +1719,7 @@ export default function RedactPage() {
                 onDrawBox={handleDrawBox}
                 onTextSelection={handleTextSelection}
                 onDocumentLoaded={handleDocumentLoaded}
+                onActivePageChange={handleActivePageChange}
                 registerCommitTextSelection={handleRegisterCommitTextSelection}
                 registerScrollToPage={handleRegisterScrollToPage}
                 onFileUnlocked={handleFileAccepted}

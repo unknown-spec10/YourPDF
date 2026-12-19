@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { FlipHorizontal2, FlipVertical2, RotateCcw, RotateCw } from 'lucide-react'
 import ImageResultCompare from '@/components/compare/ImageResultCompare'
 import ImageSourcePreview, { type CornerFill } from '@/components/tool/ImageSourcePreview'
+import MobileQuickBar, { MobileQuickPill } from '@/components/tool/MobileQuickBar'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
@@ -172,6 +173,11 @@ export default function RotateImagePage() {
     resetEdits()
   }
 
+  const handleBatchEscalate = () => {
+    setFile(null)
+    job.reset()
+  }
+
   return (
     <ToolShell
       icon={<RotateCw className="h-5 w-5" />}
@@ -197,6 +203,7 @@ export default function RotateImagePage() {
         operation: 'rotated',
       }}
       onReset={handleReset}
+      onBatchEscalate={handleBatchEscalate}
       onRetry={job.reset}
       hasUnsavedChanges={hasUnsavedChanges}
       fileMeta={transformSummary}
@@ -208,6 +215,38 @@ export default function RotateImagePage() {
       doneTitle="Transform complete"
       doneBody="Your updated image is ready. Preview it below, then download."
       downloadLabel="Download image"
+      mobileLayout="canvas-first"
+      mobileSettingsLabel="Transform settings"
+      mobileQuickBar={
+        <MobileQuickBar
+          testId="rotate-image-mobile-quick-bar"
+          groupLabel="Quick transform"
+          summary={transformSummary}
+          summaryTestId="rotate-image-mobile-summary"
+        >
+          <MobileQuickPill onClick={handleRotateLeft}>-90°</MobileQuickPill>
+          <MobileQuickPill onClick={handleRotateRight}>+90°</MobileQuickPill>
+          <MobileQuickPill
+            pressed={flipHorizontal}
+            onClick={() => setFlipHorizontal((prev) => !prev)}
+          >
+            Flip H
+          </MobileQuickPill>
+          <MobileQuickPill
+            pressed={flipVertical}
+            onClick={() => setFlipVertical((prev) => !prev)}
+          >
+            Flip V
+          </MobileQuickPill>
+          <MobileQuickPill
+            variant="outline"
+            disabled={!hasTransform}
+            onClick={handleResetTransform}
+          >
+            Reset
+          </MobileQuickPill>
+        </MobileQuickBar>
+      }
       doneCompare={
         <ImageResultCompare
           beforeFile={file}

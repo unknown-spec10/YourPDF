@@ -34,6 +34,7 @@ export interface UseInlineOcrOptionsReturn {
   plusLanguageLabels: string
   missingLanguage: boolean
   validationError: string | null
+  hasChanges: boolean
   submissionFields: InlineOcrSubmissionFields
   formatSummary: (offLabel?: string) => string
   reset: () => void
@@ -42,6 +43,7 @@ export interface UseInlineOcrOptionsReturn {
 export function useInlineOcrOptions(
   options?: UseOcrLanguagesOptions,
 ): UseInlineOcrOptionsReturn {
+  const languagesEnabled = options?.enabled ?? true
   const {
     languages: availableLanguages,
     maxLanguages,
@@ -65,6 +67,11 @@ export function useInlineOcrOptions(
   const plusLanguageLabels = formatLanguageLabels(selectedLanguages, availableLanguages, ' + ')
   const missingLanguage = !ocrDisabled && selectedLanguages.length === 0
   const validationError = missingLanguage ? 'Select at least one document language.' : null
+  const hasChanges =
+    ocrMode !== 'auto' ||
+    preprocess !== true ||
+    selectedLanguages.length !== 1 ||
+    selectedLanguages[0] !== 'eng'
 
   const effectiveLanguage = languageCode || 'eng'
   const effectivePreprocess = preprocessDisabled ? false : preprocess
@@ -96,7 +103,7 @@ export function useInlineOcrOptions(
     availableLanguages,
     maxLanguages,
     loadedFromServer,
-    languagesLoading: !resolved,
+    languagesLoading: languagesEnabled && !resolved,
     selectedLanguages,
     setSelectedLanguages,
     ocrMode,
@@ -109,6 +116,7 @@ export function useInlineOcrOptions(
     plusLanguageLabels,
     missingLanguage,
     validationError,
+    hasChanges,
     submissionFields,
     formatSummary,
     reset,

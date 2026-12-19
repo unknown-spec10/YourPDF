@@ -12,6 +12,7 @@ export interface PageRangeInputProps {
   countingPages?: boolean
   error: string | null
   maxPages?: number
+  limitHint?: string
 }
 
 export default function PageRangeInput({
@@ -21,6 +22,7 @@ export default function PageRangeInput({
   countingPages = false,
   error,
   maxPages = MAX_SOURCE_PAGES,
+  limitHint,
 }: PageRangeInputProps) {
   const hintId = useId()
   const errorId = useId()
@@ -56,7 +58,8 @@ export default function PageRangeInput({
         </span>
       )}
       <span id={hintId} className="text-[11px] font-normal text-muted">
-        <code>all</code>, or a range like <code>1-3, 5</code>. Up to {maxPages} pages per job.
+        <code>all</code>, or a range like <code>1-3, 5</code>.{' '}
+        {limitHint ?? `Up to ${maxPages} pages per job.`}
       </span>
     </label>
   )

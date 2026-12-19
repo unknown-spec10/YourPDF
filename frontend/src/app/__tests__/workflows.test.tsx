@@ -1954,6 +1954,24 @@ describe('Custom Workflows page', () => {
     expect(screen.queryByText('1 to 20 files · Maximum 30 MB per file')).toBeNull()
   })
 
+  it('shows the detailed rejection notice for a mixed drop in merge-first mode', async () => {
+    render(<WorkflowsPage />)
+    fireEvent.click(await screen.findByRole('button', { name: /Merge, Compress & Number/ }))
+
+    const validA = new File(['%PDF-1.4'], 'doc-a.pdf', { type: 'application/pdf' })
+    const validB = new File(['%PDF-1.4'], 'doc-b.pdf', { type: 'application/pdf' })
+    const invalid = new File(['not a pdf'], 'notes.txt', { type: 'text/plain' })
+    fireEvent.drop(screen.getByRole('button', { name: /drop/i }), {
+      dataTransfer: { files: [validA, validB, invalid], types: ['Files'] },
+    })
+
+    expect(await screen.findByText('doc-a.pdf')).toBeInTheDocument()
+    expect(await screen.findByText('doc-b.pdf')).toBeInTheDocument()
+    expect(
+      await screen.findByText(/1 file not added \(notes\.txt\).*only \.PDF files are supported\./),
+    ).toBeInTheDocument()
+  })
+
   it('keeps mixed-drop rejection notice visible after entering batch mode and clears it on a subsequent clean upload', async () => {
     render(<WorkflowsPage />)
 

@@ -19,7 +19,7 @@ export interface BatchQueuePanelProps {
   onZipStemChange: (value: string) => void
   resolvedZipName: string
   onClear: () => void
-  onRemove: (id: string) => void
+  onRemove?: (id: string) => void
   route?: string
   /** Enable client-side encryption pre-scan and per-row inline unlock drawer. */
   inlineUnlockEnabled?: boolean
@@ -152,6 +152,25 @@ export default function BatchQueuePanel({
     }
   }, [batchJob.isRunning, applyUnlocked])
 
+  const handleRemove = useCallback(
+    (id: string) => {
+      const target = batchJob.items.find((item) => item.id === id)
+      if (!target || target.status === 'processing') return
+      if (batchJob.items.length === 1) {
+        // Last item: route through the guarded clear (onClear) instead of deleting the
+        // sole row, so a cancelled confirmation leaves the queue intact.
+        onClear()
+        return
+      }
+      if (onRemove) {
+        onRemove(id)
+        return
+      }
+      batchJob.removeFile(id)
+    },
+    [batchJob, onClear, onRemove],
+  )
+
   const queueCard = (
     <div
       className={`${
@@ -190,7 +209,7 @@ export default function BatchQueuePanel({
               unlockActionVerb={unlockActionVerb}
               onDownload={(id) => batchJob.markDownloaded([id])}
               onRetry={(id) => void batchJob.retryItem(id)}
-              onRemove={onRemove}
+              onRemove={handleRemove}
               onChain={onChainItem}
               onRecover={onRecoverItem}
               onInlineUnlock={canInlineUnlock ? handleInlineUnlock : undefined}

@@ -370,4 +370,77 @@ describe('BatchQueuePanel', () => {
     await waitFor(() => expect(replaceFile).toHaveBeenCalledTimes(1))
     expect(retryItem).toHaveBeenCalledWith('item-err')
   })
+
+  it('defaults onRemove to batchJob.removeFile when multiple items exist and ignores processing rows', () => {
+    const fileA = new File(['%PDF-1.4'], 'running.pdf', { type: 'application/pdf' })
+    const fileB = new File(['%PDF-1.4'], 'queued.pdf', { type: 'application/pdf' })
+    const removeFile = vi.fn()
+    const onClear = vi.fn()
+    const batchJob = createBatchJob({
+      items: [
+        { id: 'item-1', file: fileA, status: 'processing' },
+        { id: 'item-2', file: fileB, status: 'queued' },
+      ],
+      removeFile,
+    })
+
+    render(
+      <BatchQueuePanel
+        batchJob={batchJob}
+        canStart
+        zipStem="workflow_batch"
+        onZipStemChange={vi.fn()}
+        resolvedZipName="workflow_batch.zip"
+        onClear={onClear}
+        route="/workflows"
+      />,
+    )
+
+    const runningRemoveBtn = screen.getByRole('button', { name: 'Remove running.pdf' })
+    expect(runningRemoveBtn).toBeDisabled()
+    fireEvent.click(runningRemoveBtn)
+    expect(removeFile).not.toHaveBeenCalled()
+    expect(onClear).not.toHaveBeenCalled()
+
+    // Non-processing row can still be removed even while another row is processing.
+    fireEvent.click(screen.getByRole('button', { name: 'Remove queued.pdf' }))
+    expect(removeFile).toHaveBeenCalledWith('item-2')
+    expect(onClear).not.toHaveBeenCalled()
+  })
+
+  it('routes removing the sole remaining item through onClear instead of batchJob.removeFile', () => {
+    const fileA = new File(['%PDF-1.4'], 'only.pdf', { type: 'application/pdf' })
+    const removeFile = vi.fn()
+    const onClear = vi.fn()
+    const batchJob = createBatchJob({
+      items: [
+        {
+          id: 'item-1',
+          file: fileA,
+          status: 'done',
+          resultBlob: new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+          downloadName: 'workflow_only.pdf',
+        },
+      ],
+      undownloadedDoneCount: 1,
+      hasUnprotectedResults: true,
+      removeFile,
+    })
+
+    render(
+      <BatchQueuePanel
+        batchJob={batchJob}
+        canStart
+        zipStem="workflow_batch"
+        onZipStemChange={vi.fn()}
+        resolvedZipName="workflow_batch.zip"
+        onClear={onClear}
+        route="/workflows"
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove only.pdf' }))
+    expect(onClear).toHaveBeenCalledTimes(1)
+    expect(removeFile).not.toHaveBeenCalled()
+  })
 })

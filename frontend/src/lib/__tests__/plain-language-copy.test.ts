@@ -88,6 +88,9 @@ const BANNED_TERMS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
   { label: 'PDF delimiter', pattern: /\bpdf delimiter/i },
   { label: 'byte stream', pattern: /\bbyte stream\b/i },
   { label: 'stream re-encoding', pattern: /\b(?:re-encod(?:e|ed|ing)\s+streams?|streams?\s+(?:were\s+)?re-encoded)\b/i },
+  { label: 'synchronous request', pattern: /\bsynchronous request\b/i },
+  { label: 'one request per file', pattern: /\bone request per file\b/i },
+  { label: 'Concurrency:', pattern: /\b(?:Concurrency:|concurrency:\s*(?:\{|\d))/ },
 ]
 
 const BANNED_UI_DIRECTIONAL: ReadonlyArray<{ label: string; pattern: RegExp }> = [

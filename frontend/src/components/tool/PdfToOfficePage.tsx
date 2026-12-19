@@ -182,7 +182,7 @@ export function PdfToOfficePage<TMode extends string>({
     } else {
       setInternalFile(null)
     }
-    setBatchActive(false)
+    handleBatchModeChange(false)
     handleModeChange(defaultMode)
     onReset?.()
     onStateTransition?.()

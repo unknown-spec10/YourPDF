@@ -60,6 +60,32 @@ export function buildEditedFileName(
   return `${safeStem}${extension}`
 }
 
+const MIME_EXTENSIONS: Record<string, string> = {
+  'application/pdf': '.pdf',
+  'application/zip': '.zip',
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/webp': '.webp',
+  'image/bmp': '.bmp',
+  'image/tiff': '.tiff',
+  'image/gif': '.gif',
+  'image/svg+xml': '.svg',
+  'text/plain': '.txt',
+  'text/markdown': '.md',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': '.pptx',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': '.xlsx',
+}
+
+/**
+ * Resolve a file extension (including the leading dot) from a MIME type header or Blob type.
+ * Strips parameters (e.g. `; charset=utf-8`), trims whitespace, and normalizes case.
+ */
+export function extensionFromMime(mimeType?: string | null, fallback = ''): string {
+  const normalized = (mimeType ?? '').split(';')[0].trim().toLowerCase()
+  return Object.hasOwn(MIME_EXTENSIONS, normalized) ? MIME_EXTENSIONS[normalized] : fallback
+}
+
 export function outputFileName(
   operation: string,
   originalName?: string | null,

@@ -22,7 +22,7 @@ import { usePdfPageRange } from '@/hooks/usePdfPageRange'
 import { useToolHandoffs } from '@/hooks/useToolHandoffs'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { outputFileName } from '@/lib/filenames'
-import { BATCH_CONCURRENCY, LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
+import { BATCH_CONCURRENCY } from '@/lib/limits'
 import type { InlineOcrMode } from '@/lib/ocr'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
@@ -425,7 +425,7 @@ export default function ExtractTextPage() {
               pages: effectivePages,
               ...ocr.submissionFields,
             }),
-          concurrency: ocr.ocrMode === 'off' ? LIGHT_BATCH_CONCURRENCY : BATCH_CONCURRENCY,
+          concurrency: BATCH_CONCURRENCY,
           operation: 'extracted',
           jsonName: (forFile) => outputFileName('extracted', forFile.name, '.txt'),
         }}

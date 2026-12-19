@@ -13,11 +13,22 @@ const SERVER_LANGUAGES = [
 
 function InlineOcrSettingsHarness({
   languageInputId = 'test-inline-ocr-language-search',
+  disabled = false,
+  disabledReason,
 }: {
   languageInputId?: string
+  disabled?: boolean
+  disabledReason?: string
 }) {
   const ocr = useInlineOcrOptions()
-  return <InlineOcrSettings options={ocr} languageInputId={languageInputId} />
+  return (
+    <InlineOcrSettings
+      options={ocr}
+      languageInputId={languageInputId}
+      disabled={disabled}
+      disabledReason={disabledReason}
+    />
+  )
 }
 
 describe('InlineOcrSettings', () => {
@@ -135,5 +146,24 @@ describe('InlineOcrSettings', () => {
     expect(combobox).toBeDisabled()
     expect(checkbox).toBeDisabled()
     expect(checkbox).not.toBeChecked()
+  })
+
+  it('renders disabledReason as an accessible inline note only when disabled is true', async () => {
+    const reason = 'OCR settings apply only to Editable text boxes mode.'
+    const { rerender } = render(
+      <InlineOcrSettingsHarness disabled={false} disabledReason={reason} />,
+    )
+
+    await screen.findByText('3 languages installed on server')
+    expect(screen.queryByRole('note')).not.toBeInTheDocument()
+    expect(screen.queryByText(reason)).not.toBeInTheDocument()
+
+    rerender(<InlineOcrSettingsHarness disabled={true} disabledReason={reason} />)
+
+    const note = screen.getByRole('note')
+    expect(note).toHaveTextContent(reason)
+    expect(screen.getByRole('button', { name: 'Auto' })).toBeDisabled()
+    expect(screen.getByRole('combobox', { name: 'Document language' })).toBeDisabled()
+    expect(screen.getByLabelText('Clean up scans before OCR')).toBeDisabled()
   })
 })

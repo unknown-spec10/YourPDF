@@ -38,6 +38,7 @@ import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { useToolHandoffs } from '@/hooks/useToolHandoffs'
 import { formatBytes } from '@/lib/format'
+import { formatFileRejectionNotice } from '@/lib/fileRejections'
 import { outputFileName } from '@/lib/filenames'
 import { handoffResultFile, handoffResultFiles } from '@/lib/chainHandoff'
 import { clearHandoff, stashFile, takeFiles } from '@/lib/handoff'
@@ -135,7 +136,7 @@ interface JobState {
   fileName: string | null
 }
 
-export interface ToolShellProps {
+interface ToolShellBaseProps {
   // Header
   icon: ReactNode
   title: string
@@ -145,11 +146,6 @@ export interface ToolShellProps {
   accept?: Accept
   dropzoneText?: string
   dropzoneHint?: ReactNode
-  /** Opt into per-file batch mode. Requires `batch`. One file keeps the single-file UX. */
-  supportsBatch?: boolean
-  batch?: BatchConfig
-  /** Invoked when single-file mode escalates into batch mode without calling `onReset`. */
-  onBatchEscalate?: () => void
   /** Reports whether the batch queue is currently active (used for deferred option fetches). */
   onBatchModeChange?: (active: boolean) => void
 
@@ -273,6 +269,22 @@ export interface ToolShellProps {
   editorMode?: boolean
 }
 
+type ToolShellBatchProps =
+  | {
+      /** Opt into per-file batch mode. Requires `batch` and `onBatchEscalate`. One file keeps the single-file UX. */
+      supportsBatch: true
+      batch: BatchConfig
+      /** Invoked when single-file mode escalates into batch mode without calling `onReset`. */
+      onBatchEscalate: () => void
+    }
+  | {
+      supportsBatch?: false
+      batch?: BatchConfig
+      onBatchEscalate?: () => void
+    }
+
+export type ToolShellProps = ToolShellBaseProps & ToolShellBatchProps
+
 /**
  * Stand-in config for the tools that do not support batch mode.
  *
@@ -350,6 +362,52 @@ function fileSignature(candidate: File): string {
 
 function isInteractiveTarget(target: EventTarget | null): boolean {
   return target instanceof Element && Boolean(target.closest(INTERACTIVE_SELECTOR))
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  const element =
+    target instanceof HTMLElement
+      ? target
+      : target instanceof Node
+        ? target.parentElement
+        : null
+  if (!element) return false
+  if (
+    element.tagName === 'INPUT' ||
+    element.tagName === 'TEXTAREA' ||
+    element.tagName === 'SELECT' ||
+    element.isContentEditable
+  ) {
+    return true
+  }
+  return Boolean(element.closest('[contenteditable="true"], [contenteditable=""]'))
+}
+
+function hasBlockingShellOverlay(): boolean {
+  return Boolean(
+    document.querySelector('dialog[open]') ||
+      document.querySelector('[data-chain-popover="open"]') ||
+      document.querySelector('[data-tile-menu="open"]'),
+  )
+}
+
+function shouldIgnoreShellEvent(
+  event: Event,
+  options?: {
+    busy?: boolean
+    ignoreEditableTarget?: boolean
+  },
+): boolean {
+  if (event.defaultPrevented || hasBlockingShellOverlay()) {
+    return true
+  }
+  if (options?.busy) {
+    return true
+  }
+  if (options?.ignoreEditableTarget && isEditableTarget(event.target)) {
+    return true
+  }
+  return false
 }
 
 interface ToolShellGuardContextValue {
@@ -799,50 +857,18 @@ export default function ToolShell({
       />
     ) : null)
 
-  const acceptedExtensions = useMemo(() => {
-    const values = Object.values(accept ?? { 'application/pdf': ['.pdf'] }).flat()
-    const extensions = values.filter((value) => value.startsWith('.'))
-    return (extensions.length ? extensions : values).join(', ').toUpperCase()
-  }, [accept])
-
   // DropZone calls this for files it refused in a mixed drop, and the file-picker inputs
   // and paste handler below call it too — they used to bypass the accept/size checks. The notice
   // lives here because the drop zone is unmounted as soon as any valid file is accepted.
   const rejectFiles = useCallback(
     (rejections: RejectedFile[]) => {
-      if (rejections.length === 0) return
-      const tooLarge = rejections.filter((item) => item.reason === 'too-large')
-      const invalidType = rejections.filter((item) => item.reason === 'invalid-type')
-      const other = rejections.filter((item) => item.reason === 'other')
-      const parts: string[] = []
-
-      if (tooLarge.length > 0) {
-        const name = tooLarge[0].file.name
-        parts.push(
-          `${tooLarge.length} file${tooLarge.length === 1 ? '' : 's'} not added${
-            tooLarge.length === 1 ? ` (${name})` : ''
-          } — ${tooLarge.length === 1 ? 'it exceeds' : 'they exceed'} the ${MAX_FILE_SIZE_MB} MB limit.`,
-        )
-      }
-      if (invalidType.length > 0) {
-        const name = invalidType[0].file.name
-        parts.push(
-          `${invalidType.length} file${invalidType.length === 1 ? '' : 's'} not added${
-            invalidType.length === 1 ? ` (${name})` : ''
-          } — only ${acceptedExtensions} files are supported.`,
-        )
-      }
-      if (other.length > 0) {
-        const name = other[0].file.name
-        parts.push(
-          `${other.length} file${other.length === 1 ? '' : 's'} not added${
-            other.length === 1 ? ` (${name})` : ''
-          } — ${other.length === 1 ? 'it' : 'they'} could not be uploaded.`,
-        )
-      }
-      setFileNotice(parts.join(' '))
+      const notice = formatFileRejectionNotice(rejections, {
+        accept,
+        maxSizeMb: MAX_FILE_SIZE_MB,
+      })
+      if (notice) setFileNotice(notice)
     },
-    [acceptedExtensions],
+    [accept],
   )
 
   // react-dropzone validates its own drops, but the "Add files"/"Replace" inputs call these
@@ -922,13 +948,23 @@ export default function ToolShell({
       const incoming = validateIncoming(raw)
       if (incoming.length === 0) return
       if (batchEnabled && (batchMode || incoming.length > 1)) {
+        if (!batchMode) void clearHandoff(route)
         batchJob.addFiles(incoming)
         return
       }
       if (onFileAccepted) onFileAccepted(incoming[0])
       else if (onFilesAccepted) onFilesAccepted([incoming[0]])
     },
-    [batchEnabled, batchMode, validateIncoming, batchJob, onFileAccepted, onFilesAccepted],
+    [
+      batchEnabled,
+      batchMode,
+      validateIncoming,
+      batchJob,
+      onFileAccepted,
+      onFilesAccepted,
+      route,
+      onBatchEscalate,
+    ],
   )
 
   const batchZipName = outputFileName(
@@ -1249,21 +1285,11 @@ export default function ToolShell({
       // in the capture phase so it sees the open dialog *before* the dialog's own bubble handler
       // closes it — checking `dialog[open]` on the bubble phase was too late (the lightbox's Escape
       // handler closed the dialog first, so the guard saw no dialog and wiped the finished job).
-      if (
-        event.defaultPrevented ||
-        document.querySelector('dialog[open]') ||
-        document.querySelector('[data-chain-popover="open"]') ||
-        document.querySelector('[data-tile-menu="open"]')
-      ) {
+      if (shouldIgnoreShellEvent(event)) {
         return
       }
 
-      const target = event.target as HTMLElement | null
-      const typing =
-        target?.tagName === 'INPUT' ||
-        target?.tagName === 'TEXTAREA' ||
-        target?.tagName === 'SELECT' ||
-        Boolean(target?.isContentEditable)
+      const typing = isEditableTarget(event.target)
 
       if (event.key === 'Escape') {
         if (onEscapeOverlayRef.current?.()) {
@@ -1326,7 +1352,13 @@ export default function ToolShell({
         return
       }
       if (batchEnabled && incoming.length > 1) {
-        const applyBatch = () => batchJob.addFiles(incoming)
+        const applyBatch = () => {
+          void clearHandoff(route)
+          batchJob.addFiles(incoming)
+          if (selected[0]) {
+            onBatchEscalate?.()
+          }
+        }
         if (selected[0]) {
           guardAction(
             {
@@ -1373,10 +1405,13 @@ export default function ToolShell({
       batchJob,
       selected,
       guardAction,
+      route,
+      onBatchEscalate,
       title,
       route,
       onFileAccepted,
       onFilesAccepted,
+      onBatchEscalate,
       editorMode,
     ],
   )
@@ -1386,10 +1421,19 @@ export default function ToolShell({
     handlePasteRef.current = handlePaste
   }, [handlePaste])
 
+  const isPasteBlocked = isDone || isSubmitting || batchJob.isRunning || isLockedWorkspace
+
   // Paste a screenshot or a copied file straight into the tool.
   useEffect(() => {
     const onPaste = (event: ClipboardEvent) => {
-      if (isDone) return
+      if (
+        shouldIgnoreShellEvent(event, {
+          busy: isPasteBlocked,
+          ignoreEditableTarget: true,
+        })
+      ) {
+        return
+      }
       const pasted = Array.from(event.clipboardData?.files ?? [])
       if (pasted.length === 0) return
       event.preventDefault()
@@ -1397,7 +1441,7 @@ export default function ToolShell({
     }
     window.addEventListener('paste', onPaste)
     return () => window.removeEventListener('paste', onPaste)
-  }, [isDone])
+  }, [isPasteBlocked])
 
   return (
     <ToolPageLayout icon={icon} title={title} subtitle={subtitle} active={isActive}>
@@ -1697,10 +1741,10 @@ export default function ToolShell({
                       <ErrorBoundary
                         resetKeys={previewResetKeys}
                         fallbackTitle="Preview could not render"
-                        fallbackDescription="This PDF could not be previewed in your browser, but your file is still ready to process."
+                        fallbackDescription="This file could not be previewed in your browser, but your file is still ready to process."
                         fallbackNote={
                           submitLabel
-                            ? `Click ${submitLabel} on the left to continue without preview.`
+                            ? `Select ${submitLabel} to continue without preview.`
                             : 'Server processing still works without a browser preview.'
                         }
                       >

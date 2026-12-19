@@ -5,9 +5,17 @@
  * matches the server-generated PDF sheet dimensions, grid, and reading order.
  */
 
+import {
+  DEFAULT_MAX_MARGIN_PT,
+  DEFAULT_PAGE_SIZE_PT,
+  PAGE_ORIENTATION_OPTIONS,
+  STANDARD_PAPER_DIMENSIONS_PT,
+  type PageOrientation,
+} from '@/lib/pageGeometry'
+
 export type NupPagesPerSheet = 2 | 4 | 6 | 9 | 16
 export type NupPaperSize = 'a4' | 'letter' | 'a3' | 'auto'
-export type NupOrientation = 'auto' | 'portrait' | 'landscape'
+export type NupOrientation = PageOrientation
 export type NupOrder = 'ltr' | 'rtl' | 'ttb'
 export type NupBorderColor = 'gray' | 'black' | 'blue' | 'red'
 
@@ -20,11 +28,8 @@ export const NUP_PAPER_SIZE_OPTIONS: readonly { value: NupPaperSize; label: stri
   { value: 'auto', label: 'Auto' },
 ]
 
-export const NUP_ORIENTATION_OPTIONS: readonly { value: NupOrientation; label: string }[] = [
-  { value: 'auto', label: 'Auto' },
-  { value: 'portrait', label: 'Portrait' },
-  { value: 'landscape', label: 'Landscape' },
-]
+export const NUP_ORIENTATION_OPTIONS: readonly { value: NupOrientation; label: string }[] =
+  PAGE_ORIENTATION_OPTIONS
 
 export const NUP_ORDER_OPTIONS: readonly { value: NupOrder; label: string }[] = [
   { value: 'ltr', label: 'Left to right' },
@@ -44,18 +49,15 @@ export const NUP_BORDER_COLOR_OPTIONS: readonly {
 ]
 
 export const NUP_PAPER_DIMENSIONS_PT: Record<Exclude<NupPaperSize, 'auto'>, readonly [number, number]> = {
-  a4: [595.276, 841.89],
-  letter: [612, 792],
-  a3: [841.89, 1190.55],
+  a4: STANDARD_PAPER_DIMENSIONS_PT.a4,
+  letter: STANDARD_PAPER_DIMENSIONS_PT.letter,
+  a3: STANDARD_PAPER_DIMENSIONS_PT.a3,
 }
 
-export const NUP_MAX_MARGIN_PT = 300
+export const NUP_MAX_MARGIN_PT = DEFAULT_MAX_MARGIN_PT
 export const NUP_MAX_SPACING_PT = 300
 
-export const DEFAULT_NUP_SAMPLE_SIZE = {
-  width: 595.276,
-  height: 841.89,
-} as const
+export const DEFAULT_NUP_SAMPLE_SIZE = DEFAULT_PAGE_SIZE_PT
 
 export interface NupCellRect {
   /** 0-based column index */
@@ -111,8 +113,8 @@ export function resolveNupSheetGeometry({
   orientation,
   margin,
   spacing,
-  sampleWidth = 595.276,
-  sampleHeight = 841.89,
+  sampleWidth = DEFAULT_PAGE_SIZE_PT.width,
+  sampleHeight = DEFAULT_PAGE_SIZE_PT.height,
 }: {
   pagesPerSheet: NupPagesPerSheet
   paperSize: NupPaperSize
@@ -122,8 +124,10 @@ export function resolveNupSheetGeometry({
   sampleWidth?: number
   sampleHeight?: number
 }): NupSheetGeometry {
-  const srcW = Number.isFinite(sampleWidth) && sampleWidth > 0 ? sampleWidth : 595.276
-  const srcH = Number.isFinite(sampleHeight) && sampleHeight > 0 ? sampleHeight : 841.89
+  const srcW =
+    Number.isFinite(sampleWidth) && sampleWidth > 0 ? sampleWidth : DEFAULT_PAGE_SIZE_PT.width
+  const srcH =
+    Number.isFinite(sampleHeight) && sampleHeight > 0 ? sampleHeight : DEFAULT_PAGE_SIZE_PT.height
 
   const [baseShort, baseLong] =
     paperSize === 'auto'

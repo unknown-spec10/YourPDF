@@ -1,10 +1,11 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
   routerPush: vi.fn(),
   takeFiles: vi.fn(() => Promise.resolve([])),
+  clearHandoff: vi.fn(),
 }))
 
 vi.mock('next/navigation', () => ({
@@ -23,7 +24,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
 vi.mock('@/lib/handoff', () => ({
   takeFiles: mocks.takeFiles,
   stashFile: vi.fn(() => Promise.resolve(true)),
-  clearHandoff: vi.fn(),
+  clearHandoff: mocks.clearHandoff,
 }))
 
 vi.mock('@/components/PdfPreviewModal', () => ({
@@ -88,6 +89,8 @@ describe('RepairPage', () => {
     mocks.submitJob.mockReset()
     mocks.routerPush.mockReset()
     mocks.takeFiles.mockResolvedValue([])
+    mocks.clearHandoff.mockReset()
+    mocks.clearHandoff.mockResolvedValue(undefined)
     window.history.replaceState({}, '', '/repair')
     URL.createObjectURL = vi.fn(() => 'blob:mock-repair')
     URL.revokeObjectURL = vi.fn()
@@ -185,5 +188,65 @@ describe('RepairPage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
     expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveAttribute('data-open', 'true')
+  })
+
+  it('clears returnTo, handoff entry, banner, and Continue button after clicking Change file', async () => {
+    window.history.replaceState({}, '', '/repair?returnTo=%2Fmerge')
+    mocks.submitJob.mockResolvedValue(pdfResponse('repaired_other.pdf'))
+
+    render(<RepairPage />)
+    await selectPdf('broken.pdf')
+
+    expect(
+      await screen.findByText(/Sent from Merge PDF after a corrupt PDF error/i),
+    ).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Change file' }))
+
+    expect(await screen.findByRole('button', { name: /drop/i })).toBeInTheDocument()
+    expect(window.location.search).toBe('')
+    expect(mocks.clearHandoff).toHaveBeenCalledWith('/repair')
+
+    await selectPdf('other.pdf')
+    expect(screen.queryByRole('button', { name: 'Change file' })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Repair PDF' }))
+    expect(await screen.findByRole('heading', { name: 'PDF Repaired!' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Continue in/i })).toBeNull()
+  })
+
+  it('clears return context when replacing an active file or escalating to batch mode', async () => {
+    window.history.replaceState({}, '', '/repair?returnTo=%2Fmerge')
+    render(<RepairPage />)
+    await selectPdf('broken.pdf')
+
+    expect(
+      await screen.findByText(/Sent from Merge PDF after a corrupt PDF error/i),
+    ).toBeInTheDocument()
+
+    const replaceButton = screen.getByRole('button', { name: 'Replace' })
+    const replaceInput = replaceButton.nextElementSibling as HTMLInputElement
+    const replacement = new File(['%PDF-1.4\nother'], 'other.pdf', { type: 'application/pdf' })
+    fireEvent.change(replaceInput, { target: { files: [replacement] } })
+
+    await waitFor(() => expect(window.location.search).toBe(''))
+    expect(screen.queryByRole('button', { name: 'Change file' })).not.toBeInTheDocument()
+
+    // Re-sync via popstate and verify batch escalation clears returnTo as well
+    act(() => {
+      window.history.replaceState({}, '', '/repair?returnTo=%2Fcompress')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    expect(
+      await screen.findByText(/Sent from Compress PDF after a corrupt PDF error/i),
+    ).toBeInTheDocument()
+
+    const addMoreButton = screen.getByRole('button', { name: 'Add more files' })
+    const addMoreInput = addMoreButton.nextElementSibling as HTMLInputElement
+    const secondFile = new File(['%PDF-1.4\nsecond'], 'second.pdf', { type: 'application/pdf' })
+    fireEvent.change(addMoreInput, { target: { files: [secondFile] } })
+
+    await waitFor(() => expect(window.location.search).toBe(''))
+    expect(screen.queryByRole('button', { name: 'Change file' })).not.toBeInTheDocument()
   })
 })

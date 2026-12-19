@@ -2,29 +2,7 @@
 
 import { useCallback, useMemo, useState } from 'react'
 
-import { buildEditedFileName, splitFileName } from '@/lib/filenames'
-
-const BLOB_MIME_EXTENSIONS: Record<string, string> = {
-  'application/pdf': '.pdf',
-  'application/zip': '.zip',
-  'image/png': '.png',
-  'image/jpeg': '.jpg',
-  'image/webp': '.webp',
-  'image/bmp': '.bmp',
-  'image/tiff': '.tiff',
-  'image/gif': '.gif',
-  'image/svg+xml': '.svg',
-  'text/plain': '.txt',
-  'text/markdown': '.md',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
-  'application/vnd.openxmlformats-officedocument.presentationml.presentation': '.pptx',
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': '.xlsx',
-}
-
-function inferExtensionFromMime(mime?: string | null): string {
-  const normalized = (mime ?? '').split(';')[0].trim().toLowerCase()
-  return BLOB_MIME_EXTENSIONS[normalized] ?? ''
-}
+import { buildEditedFileName, extensionFromMime, splitFileName } from '@/lib/filenames'
 
 export interface UseEditableFileNameOptions {
   downloadUrl: string | null | undefined
@@ -60,7 +38,7 @@ export function useEditableFileName({
       splitFileName(
         fileName,
         fallbackStem,
-        fallbackExtension ?? (inferExtensionFromMime(mimeType) || '.pdf'),
+        fallbackExtension ?? (extensionFromMime(mimeType) || '.pdf'),
       ),
     [fileName, fallbackStem, fallbackExtension, mimeType],
   )

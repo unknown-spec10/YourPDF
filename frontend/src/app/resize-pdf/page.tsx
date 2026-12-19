@@ -1,12 +1,16 @@
 'use client'
 
-import AppLink from '@/components/AppLink'
 import { useEffect, useMemo, useState } from 'react'
-import { ChevronLeft, ChevronRight, Proportions, Workflow } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Proportions } from 'lucide-react'
 import PdfThumbnailCanvas from '@/components/pdf/PdfThumbnailCanvas'
 import { usePdfDocument, usePdfPageCount } from '@/components/pdf/usePdfDocument'
 import FormField from '@/components/tool/FormField'
-import SegmentedControl from '@/components/tool/SegmentedControl'
+import {
+  CompactSegmentedControl,
+  CustomWorkflowsNotice,
+  LayoutPageRangeField,
+  PointNumberField,
+} from '@/components/tool/PageLayoutControls'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
@@ -14,6 +18,7 @@ import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { outputFileName } from '@/lib/filenames'
 import { formatPages } from '@/lib/format'
 import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
+import { DEFAULT_PAGE_SIZE_PT, parseNonNegativePt } from '@/lib/pageGeometry'
 import { parsePageSpec } from '@/lib/pageRanges'
 import {
   RESIZE_MAX_MARGIN_PT,
@@ -69,19 +74,6 @@ const resizeSubmitter = ({
     }),
   )
 
-function parseMarginPt(raw: string): { value: number; error: string | null } {
-  const trimmed = raw.trim()
-  if (!trimmed) {
-    return { value: 0, error: 'Margins is required.' }
-  }
-  const num = Number(trimmed)
-  if (!Number.isFinite(num) || num < 0 || num > RESIZE_MAX_MARGIN_PT) {
-    return { value: 0, error: `Margins must be between 0 and ${RESIZE_MAX_MARGIN_PT} pt.` }
-  }
-  return { value: num, error: null }
-}
-
-const DEFAULT_PAGE_SIZE = { width: 595.276, height: 841.89 }
 const MAX_SAMPLED_PAGES = 24
 
 export default function ResizePdfPage() {
@@ -163,7 +155,10 @@ export default function ResizePdfPage() {
     }
   }, [doc, clampedPage, pageSizes])
 
-  const parsedMargin = useMemo(() => parseMarginPt(marginInput), [marginInput])
+  const parsedMargin = useMemo(
+    () => parseNonNegativePt(marginInput, RESIZE_MAX_MARGIN_PT, 'Margins'),
+    [marginInput],
+  )
   const parsedCustomWidth = useMemo(
     () =>
       paperSize === 'custom'
@@ -198,7 +193,7 @@ export default function ResizePdfPage() {
   }, [parsedPages])
 
   const isCurrentPageSelected = selectedPageSet === null || selectedPageSet.has(clampedPage)
-  const currentSourceSize = pageSizes[clampedPage] ?? DEFAULT_PAGE_SIZE
+  const currentSourceSize = pageSizes[clampedPage] ?? DEFAULT_PAGE_SIZE_PT
 
   const geometry = useMemo(
     () =>
@@ -259,6 +254,15 @@ export default function ResizePdfPage() {
   fileMetaParts.push(`Target: ${targetPaperLabel} ${targetOrientLabel}`)
 
   const handleReset = () => {
+    setFile(null)
+    setPageSizes({})
+    setCurrentPage(1)
+    setPagesInput('all')
+    setFormError(null)
+    job.reset()
+  }
+
+  const handleBatchEscalate = () => {
     setFile(null)
     setPageSizes({})
     setCurrentPage(1)
@@ -351,6 +355,7 @@ export default function ResizePdfPage() {
         operation: 'resized',
       }}
       onReset={handleReset}
+      onBatchEscalate={handleBatchEscalate}
       onRetry={job.reset}
       hasUnsavedChanges={hasUnsavedChanges}
       fileMeta={fileMetaParts.join(' · ')}
@@ -465,68 +470,32 @@ export default function ResizePdfPage() {
           )}
 
           {/* Orientation 3-segment control */}
-          <SegmentedControl
+          <CompactSegmentedControl
             label="Orientation"
             value={orientation}
-            onChange={(val) => setOrientation(val as ResizeOrientation)}
-            options={RESIZE_ORIENTATION_OPTIONS.map((opt) => ({
-              value: opt.value,
-              label: opt.label,
-            }))}
-            className="flex flex-col gap-1.5"
-            labelClassName="text-xs font-medium text-foreground"
-            groupClassName="grid grid-cols-3 gap-1 p-1 rounded-lg bg-background border border-border"
-            optionClassName={(active) =>
-              `py-1.5 px-2 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                active
-                  ? 'bg-surface text-foreground border border-accent shadow-sm'
-                  : 'text-muted hover:text-foreground border border-transparent'
-              }`
-            }
+            onChange={setOrientation}
+            options={RESIZE_ORIENTATION_OPTIONS}
           />
 
           {/* Scaling mode 3-segment control */}
-          <SegmentedControl
+          <CompactSegmentedControl
             label="Scaling mode"
             value={scaleMode}
-            onChange={(val) => setScaleMode(val as ResizeScaleMode)}
-            options={RESIZE_SCALE_MODE_OPTIONS.map((opt) => ({
-              value: opt.value,
-              label: opt.label,
-            }))}
-            className="flex flex-col gap-1.5"
-            labelClassName="text-xs font-medium text-foreground"
-            groupClassName="grid grid-cols-3 gap-1 p-1 rounded-lg bg-background border border-border"
-            optionClassName={(active) =>
-              `py-1.5 px-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                active
-                  ? 'bg-surface text-foreground border border-accent shadow-sm'
-                  : 'text-muted hover:text-foreground border border-transparent'
-              }`
-            }
+            onChange={setScaleMode}
+            options={RESIZE_SCALE_MODE_OPTIONS}
+            optionPaddingClassName="px-1.5"
+            nowrap
           />
 
           {/* Margins & Units */}
           <div className="grid grid-cols-2 gap-2.5 min-w-0">
-            <FormField
+            <PointNumberField
               label="Margins (pt)"
-              error={parsedMargin.error ?? undefined}
-              className="flex flex-col gap-1.5 min-w-0"
-              labelClassName="text-xs font-medium text-foreground"
-            >
-              {(fieldProps) => (
-                <input
-                  {...fieldProps}
-                  type="number"
-                  min={0}
-                  max={RESIZE_MAX_MARGIN_PT}
-                  step={1}
-                  value={marginInput}
-                  onChange={(e) => setMarginInput(e.target.value)}
-                  className="w-full rounded-lg border border-input-border bg-background px-3 py-2 font-mono text-xs tabular-nums text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                />
-              )}
-            </FormField>
+              value={marginInput}
+              onChange={setMarginInput}
+              max={RESIZE_MAX_MARGIN_PT}
+              error={parsedMargin.error}
+            />
 
             <FormField
               label="Units"
@@ -551,42 +520,20 @@ export default function ResizePdfPage() {
           </div>
 
           {/* Pages range */}
-          <FormField
-            label="Pages"
+          <LayoutPageRangeField
+            value={pagesInput}
+            onChange={(val) => {
+              setPagesInput(val)
+              setCurrentPage(1)
+            }}
             hint="Unselected pages keep original size."
-            error={!parsedPages.valid ? (parsedPages.error ?? undefined) : undefined}
+            placeholder="e.g. 2-5 or all"
             className="flex flex-col gap-1 min-w-0"
-            labelClassName="text-xs font-medium text-foreground"
-          >
-            {(fieldProps) => (
-              <input
-                {...fieldProps}
-                type="text"
-                value={pagesInput}
-                onChange={(e) => {
-                  setPagesInput(e.target.value)
-                  setCurrentPage(1)
-                }}
-                placeholder="e.g. 2-5 or all"
-                className="w-full rounded-lg border border-input-border bg-background px-3 py-2 font-mono text-xs text-foreground placeholder:text-muted/70 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-              />
-            )}
-          </FormField>
+            error={!parsedPages.valid ? parsedPages.error : null}
+          />
 
           {/* Custom Workflows note */}
-          <p className="flex items-center gap-1.5 text-xs text-muted pt-1">
-            <Workflow className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>
-              Also available as a step in{' '}
-              <AppLink
-                href="/workflows"
-                className="text-foreground underline decoration-border hover:decoration-accent transition-colors"
-              >
-                Custom Workflows
-              </AppLink>
-              .
-            </span>
-          </p>
+          <CustomWorkflowsNotice />
         </div>
       }
       preview={{

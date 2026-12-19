@@ -10,7 +10,7 @@ import { useFileJob } from '@/hooks/useFileJob'
 import { useInlineOcrOptions } from '@/hooks/useInlineOcrOptions'
 import { usePdfPageRange } from '@/hooks/usePdfPageRange'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
-import { BATCH_CONCURRENCY } from '@/lib/limits'
+import { BATCH_CONCURRENCY, MAX_RENDER_PAGES, MAX_SOURCE_PAGES } from '@/lib/limits'
 import type { InlineOcrMode } from '@/lib/ocr'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
@@ -47,6 +47,11 @@ export default function PdfToDocxPage() {
   const [pages, setPages] = useState('all')
   const [batchActive, setBatchActive] = useState(false)
   const ocr = useInlineOcrOptions({ enabled: Boolean(file) || batchActive })
+  const maxPages = ocr.ocrMode === 'always' ? MAX_RENDER_PAGES : MAX_SOURCE_PAGES
+  const pageRangeLimitHint =
+    ocr.ocrMode === 'always'
+      ? `Always OCR mode is limited to ${MAX_RENDER_PAGES} pages per job.`
+      : undefined
 
   const fileUrl = useObjectUrl(file)
   const {
@@ -59,6 +64,7 @@ export default function PdfToDocxPage() {
     file,
     fileUrl,
     pages,
+    maxPages,
     treatNullCountAsCounting: true,
   })
 
@@ -161,6 +167,8 @@ export default function PdfToDocxPage() {
               pageCount={pageCount}
               countingPages={countingPages}
               error={pagesError}
+              maxPages={maxPages}
+              limitHint={pageRangeLimitHint}
             />
             <InlineOcrSettings
               options={ocr}

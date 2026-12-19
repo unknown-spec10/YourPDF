@@ -11,6 +11,7 @@ import { useInlineOcrOptions } from '@/hooks/useInlineOcrOptions'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { usePdfPageRange } from '@/hooks/usePdfPageRange'
 import { buildSingleFileFormData } from '@/lib/api'
+import { MAX_RENDER_PAGES, MAX_SOURCE_PAGES } from '@/lib/limits'
 
 type SlideMode = 'editable' | 'images'
 
@@ -28,10 +29,22 @@ const SLIDE_MODE_OPTIONS: ReadonlyArray<PdfToOfficeModeOption<SlideMode>> = [
 ]
 
 export default function PdfToPptxPage() {
-  const ocr = useInlineOcrOptions()
   const [file, setFile] = useState<File | null>(null)
+  const [batchActive, setBatchActive] = useState(false)
   const [mode, setMode] = useState<SlideMode>('editable')
   const [pages, setPages] = useState('all')
+  const isEditable = mode === 'editable'
+  const ocr = useInlineOcrOptions({ enabled: (Boolean(file) || batchActive) && isEditable })
+  const maxPages =
+    mode === 'images' || ocr.ocrMode === 'always'
+      ? MAX_RENDER_PAGES
+      : MAX_SOURCE_PAGES
+  const pageRangeLimitHint =
+    mode === 'images'
+      ? `Slide images mode is limited to ${MAX_RENDER_PAGES} pages per job.`
+      : ocr.ocrMode === 'always'
+        ? `Always OCR mode is limited to ${MAX_RENDER_PAGES} pages per job.`
+        : undefined
 
   const fileUrl = useObjectUrl(file)
   const {
@@ -44,10 +57,10 @@ export default function PdfToPptxPage() {
     file,
     fileUrl,
     pages,
+    maxPages,
     treatNullCountAsCounting: true,
   })
 
-  const isEditable = mode === 'editable'
   const isAllPages = effectivePages.toLowerCase() === 'all'
   const ocrSummary = ocr.formatSummary()
 
@@ -102,6 +115,7 @@ export default function PdfToPptxPage() {
       fileUrl={fileUrl}
       onFileChange={handleFileChange}
       onReset={handleReset}
+      onBatchModeChange={setBatchActive}
       onBatchEscalate={handleBatchEscalate}
       hasUnsavedChanges={effectivePages.toLowerCase() !== 'all' || ocr.hasChanges}
       fileMeta={(selectedOption) =>
@@ -130,6 +144,8 @@ export default function PdfToPptxPage() {
           pageCount={pageCount}
           countingPages={countingPages}
           error={pagesError}
+          maxPages={maxPages}
+          limitHint={pageRangeLimitHint}
         />
       }
       settingsAfterMode={
@@ -137,6 +153,7 @@ export default function PdfToPptxPage() {
           options={ocr}
           languageInputId="pdf-to-pptx-language-search"
           disabled={!isEditable}
+          disabledReason="OCR settings apply only to Editable text boxes mode."
         />
       }
       previewNote={

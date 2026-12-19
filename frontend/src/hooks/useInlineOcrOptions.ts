@@ -43,6 +43,7 @@ export interface UseInlineOcrOptionsReturn {
 export function useInlineOcrOptions(
   options?: UseOcrLanguagesOptions,
 ): UseInlineOcrOptionsReturn {
+  const languagesEnabled = options?.enabled ?? true
   const {
     languages: availableLanguages,
     maxLanguages,
@@ -102,7 +103,7 @@ export function useInlineOcrOptions(
     availableLanguages,
     maxLanguages,
     loadedFromServer,
-    languagesLoading: !resolved,
+    languagesLoading: languagesEnabled && !resolved,
     selectedLanguages,
     setSelectedLanguages,
     ocrMode,

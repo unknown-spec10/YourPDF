@@ -58,6 +58,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
   }
 })
 
+import { resetOcrLanguagesCache } from '@/lib/ocr'
 import PdfToPptxPage from '../pdf-to-pptx/page'
 import PdfToXlsxPage from '../pdf-to-xlsx/page'
 import XlsxToPdfPage from '../xlsx-to-pdf/page'
@@ -95,6 +96,7 @@ function dropFiles(files: File[]) {
 describe('Excel to PDF, PDF to Excel, and PDF to PPTX pages', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    resetOcrLanguagesCache()
     mocks.stashFile.mockResolvedValue(undefined)
     mocks.clearHandoff.mockResolvedValue(undefined)
     mocks.getDocument.mockImplementation(() => ({
@@ -576,5 +578,154 @@ describe('Excel to PDF, PDF to Excel, and PDF to PPTX pages', () => {
     expect(screen.getByRole('button', { name: 'No OCR' })).toBeDisabled()
     expect(screen.getByLabelText('Document language')).toBeDisabled()
     expect(screen.getByLabelText('Clean up scans before OCR')).toBeDisabled()
+    expect(screen.getByRole('note')).toHaveTextContent(
+      'OCR settings apply only to Editable text boxes mode.',
+    )
+  })
+
+  it('enforces 100-page limits in Slide images and Always OCR modes while preserving OCR selections on /pdf-to-pptx', async () => {
+    mocks.pathname = '/pdf-to-pptx'
+    URL.createObjectURL = vi.fn(() => 'blob:pptx-150-pages')
+    mocks.getDocument.mockImplementation(() => ({
+      promise: Promise.resolve({ numPages: 150, getPage: vi.fn() }),
+      destroy: vi.fn(),
+    }))
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        languages: [
+          { code: 'eng', label: 'English' },
+          { code: 'deu', label: 'German' },
+        ],
+        max_languages: 3,
+      }),
+    } as unknown as Response)
+
+    try {
+      render(<PdfToPptxPage />)
+      dropFiles([new File(['%PDF-1.4'], 'large-deck.pdf', { type: 'application/pdf' })])
+
+      const pagesInput = await screen.findByLabelText(/Page range/i)
+      expect(await screen.findByText('150 pages')).toBeInTheDocument()
+      await screen.findByText('2 languages installed on server')
+      const submitBtn = screen.getByRole('button', { name: 'Convert to PowerPoint' })
+
+      // Editable + Auto OCR allows 150 pages (up to 300).
+      expect(screen.getByText(/Up to 300 pages per job\./)).toBeInTheDocument()
+      expect(submitBtn).not.toBeDisabled()
+      expect(screen.queryByRole('note')).not.toBeInTheDocument()
+
+      // Customize OCR language and scan cleanup before toggling modes.
+      const search = screen.getByLabelText('Document language')
+      fireEvent.focus(search)
+      fireEvent.change(search, { target: { value: 'ger' } })
+      fireEvent.click(await screen.findByRole('option', { name: /German/ }))
+      expect(screen.getByRole('button', { name: 'Remove German' })).toBeInTheDocument()
+      const cleanupCheckbox = screen.getByLabelText('Clean up scans before OCR')
+      fireEvent.click(cleanupCheckbox)
+      expect(cleanupCheckbox).not.toBeChecked()
+
+      // Switch to Slide images mode: 100-page limit enforced + inline OCR disabled reason shown.
+      fireEvent.click(screen.getByRole('button', { name: /Slide images/i }))
+      expect(
+        screen.getByText(/Slide images mode is limited to 100 pages per job\./),
+      ).toBeInTheDocument()
+      expect(
+        screen.getByText('This PDF has 150 pages. Pick a range of 100 or fewer.'),
+      ).toHaveAttribute('role', 'alert')
+      expect(pagesInput).toHaveAttribute('aria-invalid', 'true')
+      expect(submitBtn).toBeDisabled()
+      expect(screen.getByRole('note')).toHaveTextContent(
+        'OCR settings apply only to Editable text boxes mode.',
+      )
+
+      // Narrowing to 1-100 enables submit in Slide images mode.
+      fireEvent.change(pagesInput, { target: { value: '1-100' } })
+      expect(screen.queryByText(/Pick a range of 100 or fewer/i)).not.toBeInTheDocument()
+      expect(submitBtn).not.toBeDisabled()
+
+      // Switching back to Editable restores 300-page limit, hides disabled note, and preserves OCR state.
+      fireEvent.change(pagesInput, { target: { value: 'all' } })
+      expect(submitBtn).toBeDisabled()
+      fireEvent.click(screen.getByRole('button', { name: /Editable text boxes/i }))
+      expect(screen.getByText(/Up to 300 pages per job\./)).toBeInTheDocument()
+      expect(screen.queryByText(/Pick a range of 100 or fewer/i)).not.toBeInTheDocument()
+      expect(screen.queryByRole('note')).not.toBeInTheDocument()
+      expect(submitBtn).not.toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Remove German' })).toBeInTheDocument()
+      expect(screen.getByLabelText('Clean up scans before OCR')).not.toBeChecked()
+
+      // Editable + Always OCR also enforces the 100-page render cap.
+      fireEvent.click(screen.getByRole('button', { name: 'Always OCR' }))
+      expect(
+        screen.getByText(/Always OCR mode is limited to 100 pages per job\./),
+      ).toBeInTheDocument()
+      expect(
+        screen.getByText('This PDF has 150 pages. Pick a range of 100 or fewer.'),
+      ).toHaveAttribute('role', 'alert')
+      expect(submitBtn).toBeDisabled()
+
+      // Switching to No OCR restores the 300-page limit and clears the error.
+      fireEvent.click(screen.getByRole('button', { name: 'No OCR' }))
+      expect(screen.getByText(/Up to 300 pages per job\./)).toBeInTheDocument()
+      expect(screen.queryByText(/Pick a range of 100 or fewer/i)).not.toBeInTheDocument()
+      expect(submitBtn).not.toBeDisabled()
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it('defers fetching /api/v1/ocr/languages on /pdf-to-pptx until a file or batch is active in editable mode', async () => {
+    mocks.pathname = '/pdf-to-pptx'
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        languages: [
+          { code: 'eng', label: 'English' },
+          { code: 'fra', label: 'French' },
+        ],
+        max_languages: 3,
+      }),
+    } as unknown as Response)
+
+    try {
+      const { unmount } = render(<PdfToPptxPage />)
+
+      // No file selected yet -> zero OCR language requests and no fake loading status.
+      expect(
+        fetchSpy.mock.calls.filter(([url]) => String(url).includes('/api/v1/ocr/languages')),
+      ).toHaveLength(0)
+      expect(screen.queryByText('Loading server languages...')).not.toBeInTheDocument()
+
+      // Selecting a single file in default Editable mode triggers the fetch.
+      dropFiles([new File(['%PDF-1.4'], 'deck.pdf', { type: 'application/pdf' })])
+      expect(await screen.findByText('2 languages installed on server')).toBeInTheDocument()
+      expect(
+        fetchSpy.mock.calls.filter(([url]) => String(url).includes('/api/v1/ocr/languages')),
+      ).toHaveLength(1)
+
+      unmount()
+      resetOcrLanguagesCache()
+      fetchSpy.mockClear()
+
+      // Batch mode in Editable mode also triggers the deferred fetch.
+      render(<PdfToPptxPage />)
+      expect(
+        fetchSpy.mock.calls.filter(([url]) => String(url).includes('/api/v1/ocr/languages')),
+      ).toHaveLength(0)
+
+      dropFiles([
+        new File(['%PDF-1.4'], 'deck-1.pdf', { type: 'application/pdf' }),
+        new File(['%PDF-1.4'], 'deck-2.pdf', { type: 'application/pdf' }),
+      ])
+      expect(await screen.findByText('2 languages installed on server')).toBeInTheDocument()
+      expect(
+        fetchSpy.mock.calls.filter(([url]) => String(url).includes('/api/v1/ocr/languages')),
+      ).toHaveLength(1)
+    } finally {
+      fetchSpy.mockRestore()
+    }
   })
 })

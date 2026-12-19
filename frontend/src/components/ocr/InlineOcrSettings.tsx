@@ -22,12 +22,14 @@ export interface InlineOcrSettingsProps {
   >
   languageInputId: string
   disabled?: boolean
+  disabledReason?: string
 }
 
 export default function InlineOcrSettings({
   options,
   languageInputId,
   disabled = false,
+  disabledReason,
 }: InlineOcrSettingsProps) {
   const {
     availableLanguages,
@@ -49,6 +51,14 @@ export default function InlineOcrSettings({
 
   return (
     <>
+      {disabled && disabledReason && (
+        <p
+          role="note"
+          className="rounded-lg border border-border bg-surface px-3 py-2 text-xs text-muted leading-relaxed"
+        >
+          {disabledReason}
+        </p>
+      )}
       <div className={`flex flex-col gap-1.5 ${disabled ? 'opacity-50' : ''}`}>
         <span className="text-xs font-semibold uppercase tracking-wider text-muted">
           OCR Mode
@@ -97,7 +107,7 @@ export default function InlineOcrSettings({
           showServerCount={loadedFromServer}
           disabled={effectiveOcrDisabled || languagesLoading}
         />
-        {languagesLoading && (
+        {!disabled && languagesLoading && (
           <p role="status" className="text-[11px] text-muted">
             Loading server languages...
           </p>

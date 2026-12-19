@@ -153,12 +153,49 @@ describe('useInlineOcrOptions', () => {
     )
 
     expect(result.current.loadedFromServer).toBe(false)
+    expect(result.current.languagesLoading).toBe(false)
     expect(fetchMock).not.toHaveBeenCalled()
 
     rerender({ enabled: true })
+    expect(result.current.languagesLoading).toBe(true)
 
     await waitFor(() => expect(result.current.loadedFromServer).toBe(true))
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(result.current.availableLanguages).toEqual(SERVER_LANGUAGES)
+    expect(result.current.languagesLoading).toBe(false)
+  })
+
+  it('picks up cached server languages when re-enabled after the fetch resolved while disabled', async () => {
+    let resolveFetch!: (value: unknown) => void
+    const fetchMock = vi.fn().mockReturnValue(
+      new Promise((resolve) => {
+        resolveFetch = resolve
+      }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { result, rerender } = renderHook(
+      ({ enabled }: { enabled: boolean }) => useInlineOcrOptions({ enabled }),
+      { initialProps: { enabled: true } },
+    )
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(result.current.languagesLoading).toBe(true)
+
+    rerender({ enabled: false })
+    expect(result.current.languagesLoading).toBe(false)
+
+    await act(async () => {
+      resolveFetch({
+        ok: true,
+        json: async () => ({ languages: SERVER_LANGUAGES, max_languages: 3 }),
+      })
+    })
+    expect(result.current.loadedFromServer).toBe(false)
+
+    rerender({ enabled: true })
+    await waitFor(() => expect(result.current.loadedFromServer).toBe(true))
+    expect(result.current.availableLanguages).toEqual(SERVER_LANGUAGES)
+    expect(result.current.languagesLoading).toBe(false)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 })

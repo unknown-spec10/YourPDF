@@ -116,6 +116,7 @@ describe('Standalone pages accessibility', () => {
     dropPdf('notes.pdf')
 
     const submitBtn = await screen.findByRole('button', { name: 'Extract Text' })
+    await waitFor(() => expect(submitBtn).not.toBeDisabled())
     fireEvent.click(submitBtn)
 
     const copyBtn = await screen.findByRole('button', { name: /^Copy Text$/ })

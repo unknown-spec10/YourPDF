@@ -573,39 +573,6 @@ def _draw_page_number(
         cursor += stringWidth(chunk, run_font, effective_size)
 
 
-def create_page_number_pdf(
-    output_path,
-    width,
-    height,
-    current_page,
-    total_pages,
-    position,
-    *,
-    format_template: str = "Page {n} of {total}",
-    font_name: str = "Helvetica",
-    font_size: int = 10,
-    color: str = "gray",
-    margin: float = 36.0,
-):
-    from reportlab.pdfgen import canvas
-
-    c = canvas.Canvas(output_path, pagesize=(width, height))
-    _draw_page_number(
-        c,
-        width,
-        height,
-        current_page,
-        total_pages,
-        position,
-        format_template=format_template,
-        font_name=font_name,
-        font_size=font_size,
-        color=color,
-        margin=margin,
-    )
-    c.save()
-
-
 def watermark_pdf_task(
     file_path: str,
     text: str = "",

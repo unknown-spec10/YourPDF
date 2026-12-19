@@ -124,4 +124,25 @@ describe('PageRangeInput', () => {
     expect(input).toHaveClass('border-danger', 'focus:border-danger')
     expect(input).not.toHaveClass('border-input-border')
   })
+
+  it('renders custom limitHint inside the hint span wired to aria-describedby', () => {
+    render(
+      <PageRangeInput
+        value="all"
+        onChange={() => undefined}
+        pageCount={150}
+        countingPages={false}
+        error={null}
+        maxPages={100}
+        limitHint="Always OCR mode is limited to 100 pages per job."
+      />,
+    )
+
+    const input = screen.getByLabelText(/Page range/i)
+    const hint = screen.getByText(/Always OCR mode is limited to 100 pages per job\./)
+
+    expect(hint).toBeInTheDocument()
+    expect(screen.queryByText(/Up to 100 pages per job\./)).toBeNull()
+    expect(input).toHaveAttribute('aria-describedby', hint.id)
+  })
 })

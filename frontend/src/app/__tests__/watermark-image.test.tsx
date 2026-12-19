@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -268,5 +268,76 @@ describe('WatermarkImagePage', () => {
     fireEvent.change(replaceInput, { target: { files: [incoming] } })
     fireEvent.click(screen.getByRole('button', { name: 'Discard and replace' }))
     expect(await screen.findByText('product-shot.png')).toBeInTheDocument()
+  })
+
+  it('uses canvas-first layout with mobileQuickBar and MobileSettingsSheet on mobile viewports', async () => {
+    const originalMatchMedia = window.matchMedia
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes('1023px'),
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    })
+
+    try {
+      render(<WatermarkImagePage />)
+      dropFiles([new File(['photo'], 'hero-banner.png', { type: 'image/png' })])
+
+      const quickBar = await screen.findByTestId('watermark-image-mobile-quick-bar')
+      expect(screen.getByText('Live preview')).toBeInTheDocument()
+      expect(screen.queryByLabelText('Watermark text')).not.toBeInTheDocument()
+
+      const bottomBar = screen.getByTestId('mobile-bottom-bar')
+      const settingsBtn = within(bottomBar).getByRole('button', { name: 'Watermark settings' })
+      expect(settingsBtn).toBeInTheDocument()
+
+      expect(within(quickBar).getByRole('button', { name: 'Text' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(within(quickBar).getByTestId('watermark-image-mobile-summary')).toHaveTextContent(
+        'Center · 30%',
+      )
+
+      fireEvent.click(within(quickBar).getByRole('button', { name: 'Mosaic' }))
+      expect(within(quickBar).getByRole('button', { name: 'Mosaic' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(within(quickBar).getByTestId('watermark-image-mobile-summary')).toHaveTextContent(
+        'Mosaic · 30%',
+      )
+
+      fireEvent.click(within(quickBar).getByRole('button', { name: 'Image' }))
+      expect(within(quickBar).getByRole('button', { name: 'Image' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+
+      // Open MobileSettingsSheet and verify synced state + Escape dismissal
+      fireEvent.click(settingsBtn)
+      const dialog = screen.getByRole('dialog', { name: 'Watermark settings' })
+      expect(within(dialog).getByRole('button', { name: 'Image' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+
+      fireEvent.keyDown(dialog, { key: 'Escape' })
+      expect(screen.queryByRole('dialog', { name: 'Watermark settings' })).not.toBeInTheDocument()
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        writable: true,
+        configurable: true,
+        value: originalMatchMedia,
+      })
+    }
   })
 })

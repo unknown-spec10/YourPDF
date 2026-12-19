@@ -10,7 +10,7 @@ import {
   withBusyRetry,
 } from '@/lib/api'
 import { networkErrorMessage, parseJobError } from '@/lib/job-errors'
-import { outputFileName } from '@/lib/filenames'
+import { extensionFromMime, outputFileName } from '@/lib/filenames'
 import {
   BATCH_CONCURRENCY,
   MAX_BATCH_FILES,
@@ -104,9 +104,11 @@ export interface BatchJob {
   clearZipError: () => void
   addFiles: (incoming: File[]) => AddFilesResult
   removeFile: (id: string) => void
-  replaceFile: (id: string, file: File) => void
+  /** Replace a row file in place. Returns false when the row is processing or gone. */
+  replaceFile: (id: string, file: File) => boolean
   start: () => Promise<void>
   retryFailed: () => Promise<void>
+  retryItems: (ids: string[]) => Promise<void>
   retryItem: (id: string) => Promise<void>
   rerunAll: () => Promise<void>
   cancel: () => void
@@ -135,22 +137,6 @@ function formatAcceptedTypes(accept: BatchAccept): string {
   return (extensions.length ? extensions : values).join(', ').toUpperCase()
 }
 
-const MIME_EXTENSIONS: Record<string, string> = {
-  'application/pdf': '.pdf',
-  'application/zip': '.zip',
-  'image/png': '.png',
-  'image/jpeg': '.jpg',
-  'image/webp': '.webp',
-  'image/bmp': '.bmp',
-  'image/tiff': '.tiff',
-  'image/gif': '.gif',
-  'image/svg+xml': '.svg',
-  'text/plain': '.txt',
-  'text/markdown': '.md',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
-  'application/vnd.openxmlformats-officedocument.presentationml.presentation': '.pptx',
-}
-
 function newId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID()
@@ -173,10 +159,6 @@ export class BatchItemError extends Error {
     super(message)
     this.code = code
   }
-}
-
-function extensionFor(contentType: string): string {
-  return MIME_EXTENSIONS[contentType.split(';')[0].trim().toLowerCase()] ?? '.bin'
 }
 
 const COMPRESSIBLE_EXTENSIONS = ['.md', '.txt', '.json', '.svg', '.xml', '.html', '.htm'] as const
@@ -394,9 +376,9 @@ export function useBatchJob({
 
   const replaceFile = useCallback(
     (id: string, nextFile: File) => {
-      if (runningRef.current) return
       const target = itemsRef.current.find((item) => item.id === id)
-      if (!target || target.status === 'processing') return
+      if (!target || target.status === 'processing') return false
+      if (runningRef.current && target.status !== 'queued') return false
       revoke(target)
       setDownloadedIds((prev) => {
         if (!prev.has(id)) return prev
@@ -411,6 +393,7 @@ export function useBatchJob({
           item.id === id ? { id: item.id, file: nextFile, status: 'queued' } : item,
         ),
       )
+      return true
     },
     [commit, revoke],
   )
@@ -517,7 +500,7 @@ export function useBatchJob({
           resultBlob = await response.blob()
           downloadName =
             parseFilenameFromDisposition(response.headers.get('content-disposition')) ??
-            outputFileName(config.operation, item.file.name, extensionFor(contentType))
+            outputFileName(config.operation, item.file.name, extensionFromMime(contentType, '.bin'))
         }
 
         if (controller.signal.aborted || token !== runTokenRef.current) {
@@ -644,23 +627,41 @@ export function useBatchJob({
     await start()
   }, [commit, start])
 
-  const retryItem = useCallback(
-    async (id: string) => {
+  const retryItems = useCallback(
+    async (ids: string[]) => {
       if (runningRef.current) return
-      const target = itemsRef.current.find((item) => item.id === id)
-      if (!target || (target.status !== 'error' && target.status !== 'queued')) return
+      const requestedIds = new Set(ids)
+      if (requestedIds.size === 0) return
+
+      const targetIds = itemsRef.current
+        .filter(
+          (item) =>
+            requestedIds.has(item.id) &&
+            (item.status === 'error' || item.status === 'queued'),
+        )
+        .map((item) => item.id)
+      if (targetIds.length === 0) return
+
+      const targetSet = new Set(targetIds)
 
       setZipError(null)
       setAddMessage(null)
       setDownloadedIds((prev) => {
-        if (!prev.has(id)) return prev
+        let changed = false
+        for (const id of targetIds) {
+          if (prev.has(id)) {
+            changed = true
+            break
+          }
+        }
+        if (!changed) return prev
         const next = new Set(prev)
-        next.delete(id)
+        for (const id of targetIds) next.delete(id)
         return next
       })
       commit((current) =>
         current.map((item) =>
-          item.id === id
+          targetSet.has(item.id)
             ? {
                 ...item,
                 status: 'queued',
@@ -681,8 +682,19 @@ export function useBatchJob({
       runningRef.current = true
       setIsRunning(true)
 
+      let cursor = 0
+      const workerCount = Math.max(1, Math.min(run.concurrency, targetIds.length))
+      const worker = async () => {
+        while (!cancelledRef.current && token === runTokenRef.current) {
+          const nextId = targetIds[cursor]
+          if (nextId === undefined) return
+          cursor += 1
+          await processItem(nextId, token, run)
+        }
+      }
+
       try {
-        await processItem(id, token, run)
+        await Promise.all(Array.from({ length: workerCount }, () => worker()))
       } finally {
         if (token === runTokenRef.current) {
           runningRef.current = false
@@ -691,6 +703,13 @@ export function useBatchJob({
       }
     },
     [commit, processItem],
+  )
+
+  const retryItem = useCallback(
+    async (id: string) => {
+      await retryItems([id])
+    },
+    [retryItems],
   )
 
   const rerunAll = useCallback(async () => {
@@ -747,7 +766,7 @@ export function useBatchJob({
           const resultBlob = item.resultBlob!
           const original =
             item.downloadName ??
-            outputFileName('batch', item.file.name, extensionFor(resultBlob.type))
+            outputFileName('batch', item.file.name, extensionFromMime(resultBlob.type, '.bin'))
           const name = dedupeFilename(original, used)
           const bytes = new Uint8Array(await resultBlob.arrayBuffer())
           entries[name] = [bytes, { level: zipLevelForFilename(name, resultBlob.type) }]
@@ -856,6 +875,7 @@ export function useBatchJob({
       replaceFile,
       start,
       retryFailed,
+      retryItems,
       retryItem,
       rerunAll,
       cancel,
@@ -879,6 +899,7 @@ export function useBatchJob({
       replaceFile,
       start,
       retryFailed,
+      retryItems,
       retryItem,
       rerunAll,
       cancel,

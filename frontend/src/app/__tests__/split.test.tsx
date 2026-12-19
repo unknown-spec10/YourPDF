@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -150,7 +150,7 @@ describe('Split PDF workspace', () => {
     upload()
 
     await screen.findByTestId('pdf-page-1')
-    fireEvent.click(screen.getByRole('tab', { name: 'Pages' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Pages' }))
 
     expect(screen.getByText('Pages 1–12 of 16')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Next pages' }))
@@ -184,7 +184,7 @@ describe('Split PDF workspace', () => {
     upload()
 
     await screen.findByTestId('pdf-page-1')
-    fireEvent.click(screen.getByRole('tab', { name: 'Pages' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Pages' }))
 
     expect(screen.getByRole('button', { name: 'Odd' })).not.toBeDisabled()
     expect(screen.getByRole('button', { name: 'Even' })).toBeDisabled()
@@ -205,7 +205,7 @@ describe('Split PDF workspace', () => {
     expect(screen.getByTestId('pdf-page-16')).toBeInTheDocument()
 
     // Switching to Size tab resets window to page 1
-    fireEvent.click(screen.getByRole('tab', { name: 'Size' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Size' }))
     expect(screen.getByText('Pages 1–12 of 16')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Next pages' }))
     expect(screen.getByText('Pages 13–16 of 16')).toBeInTheDocument()
@@ -292,7 +292,7 @@ describe('Split PDF workspace', () => {
     upload()
 
     await screen.findByTestId('pdf-page-1')
-    fireEvent.click(screen.getByRole('tab', { name: 'Pages' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Pages' }))
 
     const input = screen.getByLabelText(/Pages to extract/i)
     fireEvent.change(input, { target: { value: '3-' } })
@@ -334,7 +334,7 @@ describe('Split PDF workspace', () => {
     upload()
 
     await screen.findByTestId('pdf-page-1')
-    fireEvent.click(screen.getByRole('tab', { name: 'Size' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Size' }))
     fireEvent.click(screen.getByRole('button', { name: '2 MB' }))
     fireEvent.click(screen.getByRole('button', { name: /Split by size/i }))
 
@@ -342,5 +342,77 @@ describe('Split PDF workspace', () => {
     const [, sizeForm] = mocks.submitJob.mock.calls[0]
     expect(sizeForm.get('mode')).toBe('size')
     expect(sizeForm.get('max_size_kb')).toBe('2048')
+  })
+
+  it('uses canvas-first layout with mobileQuickBar tabs and MobileSettingsSheet on mobile viewports', async () => {
+    const originalMatchMedia = window.matchMedia
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes('1023px'),
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    })
+
+    try {
+      render(<SplitPage />)
+      upload()
+
+      const quickBar = await screen.findByTestId('split-mobile-quick-bar')
+      expect(await screen.findByTestId('pdf-page-1')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Custom ranges' })).not.toBeInTheDocument()
+
+      const bottomBar = screen.getByTestId('mobile-bottom-bar')
+      const settingsBtn = within(bottomBar).getByRole('button', { name: 'Split settings' })
+      expect(settingsBtn).toBeInTheDocument()
+
+      const modeGroup = within(quickBar).getByRole('group', { name: 'Split mode' })
+      expect(within(modeGroup).getByRole('button', { name: 'Ranges' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+
+      // Switch to Pages mode directly from mobileQuickBar
+      fireEvent.click(within(modeGroup).getByRole('button', { name: 'Pages' }))
+      expect(within(modeGroup).getByRole('button', { name: 'Pages' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(within(quickBar).getByTestId('split-mobile-summary')).toHaveTextContent(
+        '0 pages selected',
+      )
+
+      // Switch to Size mode directly from mobileQuickBar
+      fireEvent.click(within(modeGroup).getByRole('button', { name: 'Size' }))
+      expect(within(modeGroup).getByRole('button', { name: 'Size' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(within(quickBar).getByTestId('split-mobile-summary')).toHaveTextContent('Max 2 MB')
+
+      // Open MobileSettingsSheet and verify synced Size mode + Escape dismissal
+      fireEvent.click(settingsBtn)
+      const dialog = screen.getByRole('dialog', { name: 'Split settings' })
+      expect(within(dialog).getByRole('button', { name: 'Size' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+
+      fireEvent.keyDown(dialog, { key: 'Escape' })
+      expect(screen.queryByRole('dialog', { name: 'Split settings' })).not.toBeInTheDocument()
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        writable: true,
+        configurable: true,
+        value: originalMatchMedia,
+      })
+    }
   })
 })

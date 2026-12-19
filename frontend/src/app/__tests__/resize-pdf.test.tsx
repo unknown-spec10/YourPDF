@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mockSubmitJob = vi.fn()
@@ -148,5 +148,73 @@ describe('ResizePdfPage (/resize-pdf)', () => {
     expect(formData.get('scale_mode')).toBe('fit')
     expect(formData.get('margin')).toBe('18')
     expect(formData.get('pages')).toBe('2-5')
+  })
+
+  it('uses canvas-first layout with mobileQuickBar presets and MobileSettingsSheet on mobile viewports', async () => {
+    const originalMatchMedia = window.matchMedia
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes('1023px'),
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    })
+
+    try {
+      const { container } = render(<ResizePdfPage />)
+      const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
+      fireEvent.change(fileInput, { target: { files: [makePdfFile()] } })
+
+      const quickBar = await screen.findByTestId('resize-pdf-mobile-quick-bar')
+      expect(await screen.findByTestId('resize-page-pill')).toHaveTextContent('Page 1 of 6')
+      expect(screen.queryByLabelText('Margins (pt)')).not.toBeInTheDocument()
+
+      const bottomBar = screen.getByTestId('mobile-bottom-bar')
+      const settingsBtn = within(bottomBar).getByRole('button', { name: 'Page size settings' })
+      expect(settingsBtn).toBeInTheDocument()
+
+      expect(within(quickBar).getByRole('button', { name: 'A4' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(within(quickBar).getByTestId('resize-pdf-mobile-dimensions')).toHaveTextContent(
+        '210 x 297 mm',
+      )
+
+      // Tap Letter preset in quick bar -> updates active pill and dimension readout
+      fireEvent.click(within(quickBar).getByRole('button', { name: 'Letter' }))
+      expect(within(quickBar).getByRole('button', { name: 'Letter' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(within(quickBar).getByTestId('resize-pdf-mobile-dimensions')).toHaveTextContent(
+        '216 x 279 mm',
+      )
+
+      // Tap Custom preset and open MobileSettingsSheet to confirm custom dimension inputs are synced
+      fireEvent.click(within(quickBar).getByRole('button', { name: 'Custom' }))
+      fireEvent.click(settingsBtn)
+      const dialog = screen.getByRole('dialog', { name: 'Page size settings' })
+      expect(within(dialog).getByLabelText('Width (mm)')).toBeInTheDocument()
+      expect(within(dialog).getByRole('button', { name: 'Resize PDF' })).toBeEnabled()
+
+      fireEvent.keyDown(dialog, { key: 'Escape' })
+      expect(
+        screen.queryByRole('dialog', { name: 'Page size settings' }),
+      ).not.toBeInTheDocument()
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        writable: true,
+        configurable: true,
+        value: originalMatchMedia,
+      })
+    }
   })
 })

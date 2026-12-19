@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -179,5 +179,94 @@ describe('unlock page', () => {
       'type',
       'password',
     )
+  })
+
+  it('clears returnTo, handoff entry, banner, and Continue button after clicking Change file', async () => {
+    window.history.replaceState({}, '', '/unlock?returnTo=%2Fcompress&keep=1#top')
+    render(<UnlockPage />)
+    upload()
+
+    expect(
+      await screen.findByText(/Sent from Compress PDF after a password-protected PDF error/i),
+    ).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Change file' }))
+
+    expect(await screen.findByRole('button', { name: /drop/i })).toBeInTheDocument()
+    expect(window.location.search).toBe('?keep=1')
+    expect(window.location.hash).toBe('#top')
+    expect(mocks.clearHandoff).toHaveBeenCalledWith('/unlock')
+
+    upload()
+    const submitButton = await screen.findByRole('button', { name: /Unlock PDF/ })
+    expect(screen.queryByRole('button', { name: 'Change file' })).not.toBeInTheDocument()
+
+    fireEvent.click(submitButton)
+    expect(await screen.findByRole('heading', { name: 'PDF Unlocked!' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Continue in/i })).toBeNull()
+  })
+
+  it('clears return context when replacing an active file via Replace button or clipboard paste', async () => {
+    window.history.replaceState({}, '', '/unlock?returnTo=%2Fcompress')
+    render(<UnlockPage />)
+    upload()
+
+    expect(
+      await screen.findByText(/Sent from Compress PDF after a password-protected PDF error/i),
+    ).toBeInTheDocument()
+    expect(window.location.search).toBe('?returnTo=%2Fcompress')
+
+    // Replace via file-bar Replace button
+    const replaceButton = screen.getByRole('button', { name: 'Replace' })
+    const replaceInput = replaceButton.nextElementSibling as HTMLInputElement
+    const replacement = new File(['%PDF-1.4'], 'other.pdf', { type: 'application/pdf' })
+    fireEvent.change(replaceInput, { target: { files: [replacement] } })
+
+    await waitFor(() => expect(window.location.search).toBe(''))
+    expect(screen.queryByRole('button', { name: 'Change file' })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /Unlock PDF/ }))
+    expect(await screen.findByRole('heading', { name: 'PDF Unlocked!' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Continue in/i })).toBeNull()
+  })
+
+  it('clears return context when replacing an active file via clipboard paste', async () => {
+    window.history.replaceState({}, '', '/unlock?returnTo=%2Fcompress')
+    render(<UnlockPage />)
+    upload()
+
+    expect(
+      await screen.findByText(/Sent from Compress PDF after a password-protected PDF error/i),
+    ).toBeInTheDocument()
+
+    const pasted = new File(['%PDF-1.4'], 'pasted.pdf', { type: 'application/pdf' })
+    const pasteEvent = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(pasteEvent, 'clipboardData', {
+      value: { files: [pasted], items: [] },
+    })
+    act(() => {
+      window.dispatchEvent(pasteEvent)
+    })
+
+    await waitFor(() => expect(window.location.search).toBe(''))
+    expect(screen.queryByRole('button', { name: 'Change file' })).not.toBeInTheDocument()
+  })
+
+  it('clears return context when escalating to batch mode via Add more files', async () => {
+    window.history.replaceState({}, '', '/unlock?returnTo=%2Fcompress')
+    render(<UnlockPage />)
+    upload()
+
+    expect(
+      await screen.findByText(/Sent from Compress PDF after a password-protected PDF error/i),
+    ).toBeInTheDocument()
+
+    const addMoreButton = screen.getByRole('button', { name: 'Add more files' })
+    const addMoreInput = addMoreButton.nextElementSibling as HTMLInputElement
+    const secondFile = new File(['%PDF-1.4\nsecond'], 'second.pdf', { type: 'application/pdf' })
+    fireEvent.change(addMoreInput, { target: { files: [secondFile] } })
+
+    await waitFor(() => expect(window.location.search).toBe(''))
+    expect(screen.queryByRole('button', { name: 'Change file' })).not.toBeInTheDocument()
   })
 })

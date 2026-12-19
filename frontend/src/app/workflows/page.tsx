@@ -25,7 +25,7 @@ import {
   X,
 } from 'lucide-react'
 
-import DropZone from '@/components/DropZone'
+import DropZone, { type RejectedFile } from '@/components/DropZone'
 import FilePickerButton from '@/components/FilePickerButton'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import ProgressBar from '@/components/ProgressBar'
@@ -62,6 +62,7 @@ import {
   totalBytes,
 } from '@/lib/limits'
 import { formatBytes } from '@/lib/format'
+import { formatFileRejectionNotice } from '@/lib/fileRejections'
 import {
   RESIZE_MAX_MARGIN_PT,
   RESIZE_ORIENTATION_OPTIONS,
@@ -2983,6 +2984,7 @@ export default function WorkflowsPage() {
   const [shared, setShared] = useState<WorkflowRecipe | null>(null)
   const [builderNotice, setBuilderNotice] = useState<FeedbackNotice | null>(null)
   const [uploadNotice, setUploadNotice] = useState<FeedbackNotice | null>(null)
+  const [fileNotice, setFileNotice] = useState<string | null>(null)
   const [previewOpen, setPreviewOpen] = useState(false)
   const [stepDragIndex, setStepDragIndex] = useState<number | null>(null)
   const [stepDragOverIndex, setStepDragOverIndex] = useState<number | null>(null)
@@ -3210,9 +3212,21 @@ export default function WorkflowsPage() {
     [batchJob, files, steps],
   )
 
+  const handleFilesRejected = useCallback(
+    (rejections: RejectedFile[]) => {
+      const notice = formatFileRejectionNotice(rejections, {
+        accept: WORKFLOW_PDF_ACCEPT,
+        maxSizeMb: mergeFirst ? MAX_TOTAL_UPLOAD_MB : MAX_FILE_SIZE_MB,
+      })
+      if (notice) setFileNotice(notice)
+    },
+    [mergeFirst],
+  )
+
   const addFiles = useCallback(
     (incoming: File[]) => {
       if (!incoming.length) return
+      setFileNotice(null)
       if (!mergeFirst) {
         if (batchJob.items.length > 0) {
           batchJob.addFiles(incoming)
@@ -3782,6 +3796,7 @@ export default function WorkflowsPage() {
   const clearBatch = useCallback(() => {
     batchJob.reset()
     setUploadNotice(null)
+    setFileNotice(null)
     clearChainError()
     clearRecoveryErrors()
   }, [batchJob, clearChainError, clearRecoveryErrors])
@@ -3893,6 +3908,7 @@ export default function WorkflowsPage() {
   const startOver = () => {
     setFiles([])
     setUploadNotice(null)
+    setFileNotice(null)
     clearChainError()
     resetOutputStem()
     setPreviewOpen(false)
@@ -3924,6 +3940,7 @@ export default function WorkflowsPage() {
     setShared(null)
     setBuilderNotice(null)
     setUploadNotice(null)
+    setFileNotice(null)
     clearChainError()
     resetOutputStem()
     setPreviewOpen(false)
@@ -4243,10 +4260,10 @@ export default function WorkflowsPage() {
         onZipStemChange={setZipStem}
         resolvedZipName={resolvedZipName}
         onClear={requestClearBatch}
-        onRemove={batchJob.removeFile}
         route="/workflows"
         inlineUnlockEnabled={!unlockFirst}
         unlockActionVerb="running this workflow"
+        fileNotice={fileNotice}
         chainableTools={batchChainTools}
         busyChainAllTarget={busyChainAllTarget}
         onChainAll={(href) => void handleBatchChainAll(doneBatchItems, href)}
@@ -4280,7 +4297,10 @@ export default function WorkflowsPage() {
               accept="application/pdf,.pdf"
               multiple
               disabled={batchJob.isRunning}
-              onFilesSelected={(incoming) => batchJob.addFiles(incoming)}
+              onFilesSelected={(incoming) => {
+                setFileNotice(null)
+                batchJob.addFiles(incoming)
+              }}
               className={`inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-[11px] font-semibold transition-colors ${
                 batchJob.isRunning
                   ? 'cursor-not-allowed opacity-50'
@@ -4291,7 +4311,7 @@ export default function WorkflowsPage() {
               <span>Add more PDFs</span>
             </FilePickerButton>
             <span className="text-[10px] text-muted">
-              One request per file. Concurrency: {batchConcurrency}.
+              Each file runs through the workflow separately, up to {batchConcurrency} at a time.
             </span>
           </div>
         }
@@ -4363,11 +4383,20 @@ export default function WorkflowsPage() {
           <DropZone
             onFileAccepted={(file) => addFiles([file])}
             onFilesAccepted={addFiles}
+            onFilesRejected={handleFilesRejected}
             multiple
+            batchEnabled={!mergeFirst}
             accept={{ 'application/pdf': ['.pdf'] }}
+            maxSize={mergeFirst ? MAX_TOTAL_UPLOAD_BYTES : MAX_FILE_SIZE_BYTES}
+            sizeLimitLabel={
+              mergeFirst
+                ? `${MAX_TOTAL_UPLOAD_MB} MB per request`
+                : `${MAX_FILE_SIZE_MB} MB per file`
+            }
             placeholderText={
               mergeFirst ? 'Drop 2 or more PDFs for Merge' : 'Drop one or more PDFs here'
             }
+            error={fileNotice}
           />
         </div>
         <p className="mt-2 text-[11px] text-muted">
@@ -4434,6 +4463,7 @@ export default function WorkflowsPage() {
                       onClick={() => {
                         setFiles((current) => current.filter((item) => item !== file))
                         setUploadNotice(null)
+                        setFileNotice(null)
                       }}
                       className="flex h-9 w-9 shrink-0 items-center justify-center rounded border border-border text-muted transition-colors hover:border-danger/40 hover:text-danger cursor-pointer sm:h-7 sm:w-7"
                     >
@@ -4509,7 +4539,7 @@ export default function WorkflowsPage() {
             {job.isSubmitting ? 'Running workflow…' : 'Run Workflow'}
           </button>
           <p className="text-center text-[10px] text-muted">
-            One synchronous request. Intermediate files are deleted as the chain advances.
+            Runs all steps in order. Temporary files are deleted automatically after each step.
           </p>
         </div>
       </div>

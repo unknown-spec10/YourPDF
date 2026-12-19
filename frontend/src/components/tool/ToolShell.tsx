@@ -38,6 +38,7 @@ import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { useToolHandoffs } from '@/hooks/useToolHandoffs'
 import { formatBytes } from '@/lib/format'
+import { formatFileRejectionNotice } from '@/lib/fileRejections'
 import { outputFileName } from '@/lib/filenames'
 import { handoffResultFile, handoffResultFiles } from '@/lib/chainHandoff'
 import { clearHandoff, stashFile, takeFiles } from '@/lib/handoff'
@@ -799,50 +800,18 @@ export default function ToolShell({
       />
     ) : null)
 
-  const acceptedExtensions = useMemo(() => {
-    const values = Object.values(accept ?? { 'application/pdf': ['.pdf'] }).flat()
-    const extensions = values.filter((value) => value.startsWith('.'))
-    return (extensions.length ? extensions : values).join(', ').toUpperCase()
-  }, [accept])
-
   // DropZone calls this for files it refused in a mixed drop, and the file-picker inputs
   // and paste handler below call it too — they used to bypass the accept/size checks. The notice
   // lives here because the drop zone is unmounted as soon as any valid file is accepted.
   const rejectFiles = useCallback(
     (rejections: RejectedFile[]) => {
-      if (rejections.length === 0) return
-      const tooLarge = rejections.filter((item) => item.reason === 'too-large')
-      const invalidType = rejections.filter((item) => item.reason === 'invalid-type')
-      const other = rejections.filter((item) => item.reason === 'other')
-      const parts: string[] = []
-
-      if (tooLarge.length > 0) {
-        const name = tooLarge[0].file.name
-        parts.push(
-          `${tooLarge.length} file${tooLarge.length === 1 ? '' : 's'} not added${
-            tooLarge.length === 1 ? ` (${name})` : ''
-          } — ${tooLarge.length === 1 ? 'it exceeds' : 'they exceed'} the ${MAX_FILE_SIZE_MB} MB limit.`,
-        )
-      }
-      if (invalidType.length > 0) {
-        const name = invalidType[0].file.name
-        parts.push(
-          `${invalidType.length} file${invalidType.length === 1 ? '' : 's'} not added${
-            invalidType.length === 1 ? ` (${name})` : ''
-          } — only ${acceptedExtensions} files are supported.`,
-        )
-      }
-      if (other.length > 0) {
-        const name = other[0].file.name
-        parts.push(
-          `${other.length} file${other.length === 1 ? '' : 's'} not added${
-            other.length === 1 ? ` (${name})` : ''
-          } — ${other.length === 1 ? 'it' : 'they'} could not be uploaded.`,
-        )
-      }
-      setFileNotice(parts.join(' '))
+      const notice = formatFileRejectionNotice(rejections, {
+        accept,
+        maxSizeMb: MAX_FILE_SIZE_MB,
+      })
+      if (notice) setFileNotice(notice)
     },
-    [acceptedExtensions],
+    [accept],
   )
 
   // react-dropzone validates its own drops, but the "Add files"/"Replace" inputs call these

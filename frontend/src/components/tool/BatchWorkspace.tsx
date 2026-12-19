@@ -84,18 +84,6 @@ export default function BatchWorkspace({
     fallbackStem: 'batch_files',
   })
 
-  const handleRemoveFile = (id: string) => {
-    const target = batchJob.items.find((item) => item.id === id)
-    if (!target || target.status === 'processing') return
-    if (batchJob.items.length === 1) {
-      // Last item: route through the guarded clear (onClear) instead of deleting the
-      // sole row, so a cancelled confirmation leaves the queue intact.
-      onClear()
-      return
-    }
-    batchJob.removeFile(id)
-  }
-
   const doneItems = useMemo(
     () => batchJob.items.filter((item) => item.status === 'done' && Boolean(item.resultBlob)),
     [batchJob.items],
@@ -134,7 +122,6 @@ export default function BatchWorkspace({
       onZipStemChange={setZipStem}
       resolvedZipName={resolvedZipName}
       onClear={onClear}
-      onRemove={handleRemoveFile}
       route={route}
       inlineUnlockEnabled={inlineUnlockEnabled}
       unlockActionVerb={unlockActionVerb}

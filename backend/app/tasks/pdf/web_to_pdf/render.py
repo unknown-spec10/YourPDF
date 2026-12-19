@@ -648,6 +648,55 @@ def _fetch_one_stylesheet(
         return stylesheet_url, SsrfError("Could not fetch the stylesheet.")
 
 
+def _resolve_page_layout(
+    page_size: str,
+    orientation: str,
+    margins: str,
+) -> tuple[str, str, str]:
+    return (
+        presets.page_size(page_size),
+        presets.orientation(orientation),
+        presets.margin(margins),
+    )
+
+
+def _sanitize_html_fragment(
+    html: str,
+    *,
+    base_url: str | None = None,
+) -> tuple[str, str, str | None]:
+    body, inline_css, lang = _sanitize_fragment(html)
+    if base_url and inline_css:
+        inline_css = _rewrite_relative_css_urls(inline_css, base_url)
+    return body, inline_css, lang
+
+
+def _assemble_html_document(
+    body: str,
+    *,
+    size: str,
+    direction: str,
+    margin_value: str,
+    extra_css: str,
+    inline_css: str,
+    lang: str | None,
+    header_text: str | None = None,
+    footer_text: str | None = None,
+    show_page_numbers: bool = False,
+) -> tuple[str, str]:
+    combined_user_css = "\n".join(part for part in (extra_css, inline_css) if part)
+    css = presets.html_css(
+        size=size,
+        direction=direction,
+        margin_value=margin_value,
+        user_css=combined_user_css,
+        header_text=header_text,
+        footer_text=footer_text,
+        show_page_numbers=show_page_numbers,
+    )
+    return _document(body, css, lang), combined_user_css
+
+
 def _render_markdown_parts(
     markdown: str,
     *,
@@ -659,9 +708,7 @@ def _render_markdown_parts(
     footer_text: str | None = None,
     show_page_numbers: bool = False,
 ) -> tuple[str, str]:
-    size = presets.page_size(page_size)
-    direction = presets.orientation(orientation)
-    margin_value = presets.margin(margins)
+    size, direction, margin_value = _resolve_page_layout(page_size, orientation, margins)
     preset_name = presets.preset(preset)
 
     parser = MarkdownIt("gfm-like", {"html": True, "linkify": True})
@@ -694,24 +741,20 @@ def _render_html_parts(
     footer_text: str | None = None,
     show_page_numbers: bool = False,
 ) -> tuple[str, str]:
-    size = presets.page_size(page_size)
-    direction = presets.orientation(orientation)
-    margin_value = presets.margin(margins)
-
-    body, inline_css, lang = _sanitize_fragment(html)
-    if base_url and inline_css:
-        inline_css = _rewrite_relative_css_urls(inline_css, base_url)
-    combined_user_css = "\n".join(part for part in (extra_css, inline_css) if part)
-    css = presets.html_css(
+    size, direction, margin_value = _resolve_page_layout(page_size, orientation, margins)
+    body, inline_css, lang = _sanitize_html_fragment(html, base_url=base_url)
+    return _assemble_html_document(
+        body,
         size=size,
         direction=direction,
         margin_value=margin_value,
-        user_css=combined_user_css,
+        extra_css=extra_css,
+        inline_css=inline_css,
+        lang=lang,
         header_text=header_text,
         footer_text=footer_text,
         show_page_numbers=show_page_numbers,
     )
-    return _document(body, css, lang), combined_user_css
 
 
 def _prepare_url_document(
@@ -726,9 +769,7 @@ def _prepare_url_document(
     show_page_numbers: bool = False,
 ) -> tuple[str, str]:
     """Fetch, sanitize, and prefetch assets for a URL document with overlapped CSS/image I/O."""
-    size = presets.page_size(page_size)
-    direction = presets.orientation(orientation)
-    margin_value = presets.margin(margins)
+    size, direction, margin_value = _resolve_page_layout(page_size, orientation, margins)
 
     raw_html, final_url = fetcher.fetch_html_document(url)
     _reject_pathological_lines(raw_html)
@@ -765,9 +806,7 @@ def _prepare_url_document(
                 else []
             )
 
-            body, inline_css, lang = _sanitize_fragment(rewritten_html)
-            if inline_css:
-                inline_css = _rewrite_relative_css_urls(inline_css, final_url)
+            body, inline_css, lang = _sanitize_html_fragment(rewritten_html, base_url=final_url)
 
             submitted_images: set[str] = set()
             image_futures: list[concurrent.futures.Future[None]] = []
@@ -806,22 +845,21 @@ def _prepare_url_document(
             for image_future in image_futures:
                 image_future.result()
     else:
-        body, inline_css, lang = _sanitize_fragment(rewritten_html)
-        if inline_css:
-            inline_css = _rewrite_relative_css_urls(inline_css, final_url)
+        body, inline_css, lang = _sanitize_html_fragment(rewritten_html, base_url=final_url)
 
     extra_css = "\n".join(linked_css_parts)
-    combined_user_css = "\n".join(part for part in (extra_css, inline_css) if part)
-    css = presets.html_css(
+    return _assemble_html_document(
+        body,
         size=size,
         direction=direction,
         margin_value=margin_value,
-        user_css=combined_user_css,
+        extra_css=extra_css,
+        inline_css=inline_css,
+        lang=lang,
         header_text=header_text,
         footer_text=footer_text,
         show_page_numbers=show_page_numbers,
     )
-    return _document(body, css, lang), combined_user_css
 
 
 def render_to_pdf(

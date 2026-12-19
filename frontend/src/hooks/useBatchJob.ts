@@ -10,7 +10,7 @@ import {
   withBusyRetry,
 } from '@/lib/api'
 import { networkErrorMessage, parseJobError } from '@/lib/job-errors'
-import { outputFileName } from '@/lib/filenames'
+import { extensionFromMime, outputFileName } from '@/lib/filenames'
 import {
   BATCH_CONCURRENCY,
   MAX_BATCH_FILES,
@@ -135,22 +135,6 @@ function formatAcceptedTypes(accept: BatchAccept): string {
   return (extensions.length ? extensions : values).join(', ').toUpperCase()
 }
 
-const MIME_EXTENSIONS: Record<string, string> = {
-  'application/pdf': '.pdf',
-  'application/zip': '.zip',
-  'image/png': '.png',
-  'image/jpeg': '.jpg',
-  'image/webp': '.webp',
-  'image/bmp': '.bmp',
-  'image/tiff': '.tiff',
-  'image/gif': '.gif',
-  'image/svg+xml': '.svg',
-  'text/plain': '.txt',
-  'text/markdown': '.md',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
-  'application/vnd.openxmlformats-officedocument.presentationml.presentation': '.pptx',
-}
-
 function newId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID()
@@ -173,10 +157,6 @@ export class BatchItemError extends Error {
     super(message)
     this.code = code
   }
-}
-
-function extensionFor(contentType: string): string {
-  return MIME_EXTENSIONS[contentType.split(';')[0].trim().toLowerCase()] ?? '.bin'
 }
 
 const COMPRESSIBLE_EXTENSIONS = ['.md', '.txt', '.json', '.svg', '.xml', '.html', '.htm'] as const
@@ -517,7 +497,7 @@ export function useBatchJob({
           resultBlob = await response.blob()
           downloadName =
             parseFilenameFromDisposition(response.headers.get('content-disposition')) ??
-            outputFileName(config.operation, item.file.name, extensionFor(contentType))
+            outputFileName(config.operation, item.file.name, extensionFromMime(contentType, '.bin'))
         }
 
         if (controller.signal.aborted || token !== runTokenRef.current) {
@@ -747,7 +727,7 @@ export function useBatchJob({
           const resultBlob = item.resultBlob!
           const original =
             item.downloadName ??
-            outputFileName('batch', item.file.name, extensionFor(resultBlob.type))
+            outputFileName('batch', item.file.name, extensionFromMime(resultBlob.type, '.bin'))
           const name = dedupeFilename(original, used)
           const bytes = new Uint8Array(await resultBlob.arrayBuffer())
           entries[name] = [bytes, { level: zipLevelForFilename(name, resultBlob.type) }]

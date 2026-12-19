@@ -65,6 +65,7 @@ type ImageFormat = 'png' | 'jpg' | 'webp' | 'avif' | 'bmp' | 'tiff' | 'gif' | 'i
 
 export default function ConvertImagePage() {
   const [file, setFile] = useState<File | null>(null)
+  const [batchActive, setBatchActive] = useState(false)
   const [targetFormat, setTargetFormat] = useState<ImageFormat>('png')
   const [renderWidth, setRenderWidth] = useState<string>('')
   const [backgroundColor, setBackgroundColor] = useState<string>(DEFAULT_BACKGROUND_COLOR)
@@ -114,9 +115,12 @@ export default function ConvertImagePage() {
 
   const handleReset = () => {
     setFile(null)
+    setBatchActive(false)
+    setTargetFormat('png')
     setRenderWidth('')
     setBackgroundColor(DEFAULT_BACKGROUND_COLOR)
     setQuality(DEFAULT_QUALITY)
+    setStripMetadata(true)
     job.reset()
   }
 
@@ -124,6 +128,13 @@ export default function ConvertImagePage() {
     setFile(null)
     job.reset()
   }
+  const hasUnsavedChanges =
+    (Boolean(file) || batchActive) &&
+    (targetFormat !== 'png' ||
+      trimmedWidth !== '' ||
+      backgroundColor.trim().toUpperCase() !== DEFAULT_BACKGROUND_COLOR ||
+      quality !== DEFAULT_QUALITY ||
+      !stripMetadata)
 
   const formats: { value: ImageFormat; label: string; desc: string }[] = [
     { value: 'png', label: 'PNG', desc: 'Lossless' },
@@ -148,6 +159,8 @@ export default function ConvertImagePage() {
       replaceAccept=".jpg,.jpeg,.png,.webp,.heic,.heif,.avif,.bmp,.tif,.tiff,.gif,.svg"
       file={file}
       onFileAccepted={setFile}
+      onBatchModeChange={setBatchActive}
+      hasUnsavedChanges={hasUnsavedChanges}
       supportsBatch
       batch={{
         endpoint: '/api/v1/image/convert',

@@ -2397,6 +2397,29 @@ describe('ToolShell single-file batch escalation', () => {
       />
     )
     expect(typeof invalidMissingEscalate).toBe('function')
+
+    const invalidMissingBatch = () => (
+      // @ts-expect-error supportsBatch requires batch
+      <ToolShell
+        icon={<span />}
+        title="Compress PDF"
+        subtitle="Reduce size"
+        file={null}
+        onFileAccepted={vi.fn()}
+        onReset={vi.fn()}
+        job={baseJob}
+        onSubmit={vi.fn()}
+        submitLabel="Compress PDF"
+        busyMessage="Compressing..."
+        doneTitle="Done"
+        doneBody="Ready"
+        downloadLabel="Download PDF"
+        errorTitle="Failed"
+        supportsBatch
+        onBatchEscalate={vi.fn()}
+      />
+    )
+    expect(typeof invalidMissingBatch).toBe('function')
   })
 
   it('stays in single-file mode and shows a notice when escalated files are invalid, oversized, or duplicates', async () => {

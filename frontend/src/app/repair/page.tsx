@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { FileText, Wrench } from 'lucide-react'
 import {
   ReturnContinueButton,
@@ -47,14 +47,20 @@ export default function RepairPage() {
 
   const downloadFileName = outputFileName('repaired', file?.name)
 
-  const { returnTool, isReturning, returnError, clearReturnError, handleReturnToTool } =
-    useReturnToolHandoff({
-      excludeRoute: '/repair',
-      resultBlob: job.resultBlob,
-      fileName: job.fileName,
-      fallbackFileName: downloadFileName,
-      resultLabel: 'repaired PDF',
-    })
+  const {
+    returnTool,
+    isReturning,
+    returnError,
+    clearReturnError,
+    clearReturnTool,
+    handleReturnToTool,
+  } = useReturnToolHandoff({
+    excludeRoute: '/repair',
+    resultBlob: job.resultBlob,
+    fileName: job.fileName,
+    fallbackFileName: downloadFileName,
+    resultLabel: 'repaired PDF',
+  })
 
   const handleSubmit = async () => {
     if (!file) return
@@ -62,15 +68,33 @@ export default function RepairPage() {
     await job.submit({ file, mode })
   }
 
+  const handleFileAccepted = (nextFile: File) => {
+    if (file) {
+      clearReturnTool()
+    }
+    setFile(nextFile)
+  }
+
+  const handleFileUnlocked = (nextFile: File) => {
+    // Inline unlock is the same logical document, so keep the return handoff context.
+    setFile(nextFile)
+  }
+
   const handleReset = () => {
     setFile(null)
-    clearReturnError()
+    clearReturnTool()
     job.reset()
   }
 
+  const handleBatchModeChange = useCallback(
+    (active: boolean) => {
+      if (active) clearReturnTool()
+    },
+    [clearReturnTool],
+  )
+
   const handleBatchEscalate = () => {
     setFile(null)
-    clearReturnError()
     job.reset()
   }
 
@@ -84,7 +108,8 @@ export default function RepairPage() {
         title="Repair PDF"
         subtitle="Recover content and rebuild structure from damaged or corrupt PDF files."
         file={file}
-        onFileAccepted={setFile}
+        onFileAccepted={handleFileAccepted}
+        onFileUnlocked={handleFileUnlocked}
         supportsBatch
         batch={{
           endpoint: '/api/v1/repair',
@@ -92,6 +117,7 @@ export default function RepairPage() {
           operation: 'repaired',
         }}
         onReset={handleReset}
+        onBatchModeChange={handleBatchModeChange}
         onBatchEscalate={handleBatchEscalate}
         onRetry={job.reset}
         fileMeta={mode === 'deep' ? 'Deep rebuild' : 'Automatic staged repair'}

@@ -103,6 +103,7 @@ export default function PdfToPptxPage() {
       onFileChange={handleFileChange}
       onReset={handleReset}
       onBatchEscalate={handleBatchEscalate}
+      hasUnsavedChanges={effectivePages.toLowerCase() !== 'all' || ocr.hasChanges}
       fileMeta={(selectedOption) =>
         `${isAllPages ? 'All pages' : `Pages ${effectivePages}`} · ${selectedOption.label}${
           selectedOption.value === 'editable' ? ` · ${ocrSummary}` : ''

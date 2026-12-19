@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { Key, Unlock } from 'lucide-react'
 import {
   ReturnContinueButton,
@@ -30,14 +30,20 @@ export default function UnlockPage() {
 
   const downloadFileName = outputFileName('unlocked', file?.name)
 
-  const { returnTool, isReturning, returnError, clearReturnError, handleReturnToTool } =
-    useReturnToolHandoff({
-      excludeRoute: '/unlock',
-      resultBlob: job.resultBlob,
-      fileName: job.fileName,
-      fallbackFileName: downloadFileName,
-      resultLabel: 'unlocked PDF',
-    })
+  const {
+    returnTool,
+    isReturning,
+    returnError,
+    clearReturnError,
+    clearReturnTool,
+    handleReturnToTool,
+  } = useReturnToolHandoff({
+    excludeRoute: '/unlock',
+    resultBlob: job.resultBlob,
+    fileName: job.fileName,
+    fallbackFileName: downloadFileName,
+    resultLabel: 'unlocked PDF',
+  })
 
   const handleSubmit = async () => {
     // The password is optional: restriction-only PDFs (an owner password but no open
@@ -48,6 +54,9 @@ export default function UnlockPage() {
   }
 
   const handleFileAccepted = (nextFile: File) => {
+    if (file) {
+      clearReturnTool()
+    }
     setFile(nextFile)
     setVisibilityResetKey((k) => k + 1)
   }
@@ -56,13 +65,19 @@ export default function UnlockPage() {
     setFile(null)
     setPassword('')
     setVisibilityResetKey((k) => k + 1)
-    clearReturnError()
+    clearReturnTool()
     job.reset()
   }
 
+  const handleBatchModeChange = useCallback(
+    (active: boolean) => {
+      if (active) clearReturnTool()
+    },
+    [clearReturnTool],
+  )
+
   const handleBatchEscalate = () => {
     setFile(null)
-    clearReturnError()
     job.reset()
   }
 
@@ -81,6 +96,7 @@ export default function UnlockPage() {
           operation: 'unlocked',
         }}
         onReset={handleReset}
+        onBatchModeChange={handleBatchModeChange}
         onBatchEscalate={handleBatchEscalate}
         onRetry={job.reset}
         fileMeta="encrypted — preview locked"

@@ -159,6 +159,7 @@ export default function PdfToXlsxPage() {
       onReset={handleReset}
       onBatchEscalate={handleBatchEscalate}
       onBatchModeChange={setBatchActive}
+      hasUnsavedChanges={effectivePages.toLowerCase() !== 'all' || ocr.hasChanges}
       fileMeta={(selectedOption) =>
         `${isAllPages ? 'All pages' : `Pages ${effectivePages}`} · ${selectedOption.label} · ${ocrSummary}`
       }

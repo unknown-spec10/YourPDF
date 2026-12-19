@@ -64,6 +64,7 @@ export interface PdfToOfficePageProps<TMode extends string> {
   onReset?: () => void
   onBatchEscalate?: () => void
   onBatchModeChange?: (active: boolean) => void
+  hasUnsavedChanges?: boolean
 }
 
 type PdfToOfficeArgs<TMode extends string> = {
@@ -104,11 +105,13 @@ export function PdfToOfficePage<TMode extends string>({
   onReset,
   onBatchEscalate,
   onBatchModeChange,
+  hasUnsavedChanges,
 }: PdfToOfficePageProps<TMode>) {
   const isControlledFile = controlledFile !== undefined
   const isControlledMode = controlledMode !== undefined
   const [internalFile, setInternalFile] = useState<File | null>(null)
   const [internalMode, setInternalMode] = useState<TMode>(defaultMode)
+  const [batchActive, setBatchActive] = useState(false)
 
   const file = isControlledFile ? controlledFile : internalFile
   const mode = isControlledMode ? controlledMode : internalMode
@@ -167,12 +170,21 @@ export function PdfToOfficePage<TMode extends string>({
     job.reset()
   }
 
+  const handleBatchModeChange = useCallback(
+    (active: boolean) => {
+      setBatchActive(active)
+      onBatchModeChange?.(active)
+    },
+    [onBatchModeChange],
+  )
+
   const handleReset = () => {
     if (isControlledFile) {
       onFileChange?.(null)
     } else {
       setInternalFile(null)
     }
+    handleBatchModeChange(false)
     handleModeChange(defaultMode)
     onReset?.()
     onStateTransition?.()
@@ -193,6 +205,8 @@ export function PdfToOfficePage<TMode extends string>({
     onStateTransition?.()
     job.reset()
   }
+  const resolvedHasUnsavedChanges =
+    (Boolean(file) || batchActive) && (mode !== defaultMode || Boolean(hasUnsavedChanges))
 
   const doneOverride = getDoneOverride?.({
     file,
@@ -213,7 +227,8 @@ export function PdfToOfficePage<TMode extends string>({
       onBatchEscalate={handleBatchEscalate}
       onReset={handleReset}
       onRetry={handleRetry}
-      onBatchModeChange={onBatchModeChange}
+      onBatchModeChange={handleBatchModeChange}
+      hasUnsavedChanges={resolvedHasUnsavedChanges}
       fileMeta={resolvedFileMeta}
       job={job}
       onSubmit={handleSubmit}

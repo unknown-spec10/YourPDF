@@ -42,6 +42,7 @@ const pdfToImagesSubmitter = ({ file, mode, format, dpi, quality, pages }: PdfTo
 
 export default function PdfToImagesPage() {
   const [file, setFile] = useState<File | null>(null)
+  const [batchActive, setBatchActive] = useState(false)
   const [mode, setMode] = useState<ImageConversionMode>('pages')
   const [format, setFormat] = useState<ImageFormat>('png')
   const [quality, setQuality] = useState<number>(85)
@@ -74,6 +75,11 @@ export default function PdfToImagesPage() {
 
   const handleReset = () => {
     setFile(null)
+    setBatchActive(false)
+    setMode('pages')
+    setFormat('png')
+    setQuality(85)
+    setDpi(150)
     setPages('all')
     job.reset()
   }
@@ -82,6 +88,13 @@ export default function PdfToImagesPage() {
     setFile(null)
     job.reset()
   }
+  const hasUnsavedChanges =
+    (Boolean(file) || batchActive) &&
+    (mode !== 'pages' ||
+      format !== 'png' ||
+      quality !== 85 ||
+      dpi !== 150 ||
+      effectivePages.toLowerCase() !== 'all')
 
   const isZip = (job.fileName ?? '').toLowerCase().endsWith('.zip')
   const showQuality = format === 'jpg' || format === 'webp'
@@ -102,6 +115,8 @@ export default function PdfToImagesPage() {
       subtitle="Convert PDF pages or extract embedded images as PNG, JPG, or WebP."
       file={file}
       onFileAccepted={setFile}
+      onBatchModeChange={setBatchActive}
+      hasUnsavedChanges={hasUnsavedChanges}
       supportsBatch
       batch={{
         endpoint: '/api/v1/pdf-to-images',

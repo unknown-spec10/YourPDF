@@ -89,6 +89,7 @@ export default function PdfToDocxPage() {
 
   const handleReset = () => {
     setFile(null)
+    setBatchActive(false)
     setPages('all')
     ocr.reset()
     job.reset()
@@ -98,6 +99,9 @@ export default function PdfToDocxPage() {
     setFile(null)
     job.reset()
   }
+  const hasUnsavedChanges =
+    (Boolean(file) || batchActive) &&
+    (effectivePages.toLowerCase() !== 'all' || ocr.hasChanges)
 
   return (
     <>
@@ -108,6 +112,7 @@ export default function PdfToDocxPage() {
         file={file}
         onFileAccepted={handleFileAccepted}
         onBatchModeChange={setBatchActive}
+        hasUnsavedChanges={hasUnsavedChanges}
         supportsBatch
         batch={{
           endpoint: '/api/v1/pdf-to-docx',

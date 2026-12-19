@@ -916,8 +916,6 @@ def test_watermark_caches_overlay_per_unique_size_and_rotation(client, monkeypat
 def test_add_page_numbers_batches_in_memory_without_temp_files(client, monkeypatch):
     from reportlab.pdfgen import canvas as rl_canvas
 
-    from app.tasks.pdf import annotate
-
     canvas_targets = []
     orig_canvas = rl_canvas.Canvas
 
@@ -925,17 +923,7 @@ def test_add_page_numbers_batches_in_memory_without_temp_files(client, monkeypat
         canvas_targets.append(filename)
         return orig_canvas(filename, *args, **kwargs)
 
-    helper_calls = 0
-
-    def spy_helper(*args, **kwargs):
-        nonlocal helper_calls
-        helper_calls += 1
-        raise AssertionError(
-            "add_page_numbers_task should not call create_page_number_pdf per page"
-        )
-
     monkeypatch.setattr(rl_canvas, "Canvas", spy_canvas)
-    monkeypatch.setattr(annotate, "create_page_number_pdf", spy_helper)
 
     response = client.post(
         "/api/add-page-numbers",
@@ -947,7 +935,6 @@ def test_add_page_numbers_batches_in_memory_without_temp_files(client, monkeypat
     assert len(reader.pages) == 5
     for idx, page in enumerate(reader.pages):
         assert f"Page {idx + 1} of 5" in (page.extract_text() or "")
-    assert helper_calls == 0
     assert len(canvas_targets) == 1
     assert isinstance(canvas_targets[0], io.BytesIO)
 

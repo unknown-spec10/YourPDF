@@ -10,38 +10,91 @@ import {
   Download,
   SlidersHorizontal,
 } from 'lucide-react'
+import InlineOcrSettings from '@/components/ocr/InlineOcrSettings'
 import AlertBanner from '@/components/tool/AlertBanner'
+import PageRangeInput from '@/components/tool/PageRangeInput'
 import ToolShell from '@/components/tool/ToolShell'
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import FormField from '@/components/tool/FormField'
 import { useFileJob } from '@/hooks/useFileJob'
+import { useInlineOcrOptions } from '@/hooks/useInlineOcrOptions'
+import { usePdfPageRange } from '@/hooks/usePdfPageRange'
 import { useToolHandoffs } from '@/hooks/useToolHandoffs'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { outputFileName } from '@/lib/filenames'
-import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
+import { BATCH_CONCURRENCY, LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
+import type { InlineOcrMode } from '@/lib/ocr'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 
-type ExtractTextArgs = { file: File; export_txt: boolean }
+type ExtractTextArgs = {
+  file: File
+  export_txt: boolean
+  pages: string
+  language: string
+  ocrMode: InlineOcrMode
+  preprocess: boolean
+}
 
-const extractTextSubmitter = ({ file, export_txt }: ExtractTextArgs) =>
-  submitJob('/api/v1/extract-text', buildSingleFileFormData(file, { export_txt }))
+function buildExtractTextFormData({
+  file,
+  export_txt,
+  pages,
+  language,
+  ocrMode,
+  preprocess,
+}: ExtractTextArgs): FormData {
+  return buildSingleFileFormData(file, {
+    export_txt,
+    pages,
+    language,
+    ocr_mode: ocrMode,
+    preprocess,
+  })
+}
+
+const extractTextSubmitter = (args: ExtractTextArgs) =>
+  submitJob('/api/v1/extract-text', buildExtractTextFormData(args))
 
 const HIGHLIGHT_LIMIT = 200
 const NO_TEXT_SENTINEL = 'No text could be extracted from this document.'
 
 export default function ExtractTextPage() {
   const [file, setFile] = useState<File | null>(null)
+  const [pages, setPages] = useState('all')
+  const [batchActive, setBatchActive] = useState(false)
+  const ocr = useInlineOcrOptions({ enabled: Boolean(file) || batchActive })
 
   // Text display states
   const [copied, setCopied] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
 
   const fileUrl = useObjectUrl(file)
+  const {
+    pageCount,
+    countingPages,
+    effectivePages,
+    pagesError,
+    pageCountError,
+  } = usePdfPageRange({
+    file,
+    fileUrl,
+    pages,
+    treatNullCountAsCounting: true,
+  })
 
   const job = useFileJob<ExtractTextArgs>(extractTextSubmitter)
   const { ocrBusy, ocrError, clearOcrError, handoffToOcr } = useToolHandoffs('/extract-text')
+
+  const isAllPages = effectivePages.toLowerCase() === 'all'
+  const ocrModeSummary = ocr.formatSummary('No OCR')
+  const fileMeta = `${isAllPages ? 'All pages' : `Pages ${effectivePages}`} · ${ocrModeSummary}`
+  const submitDisabled =
+    Boolean(pagesError) ||
+    countingPages ||
+    (Boolean(file) && pageCount === null) ||
+    ocr.missingLanguage
 
   // Derived, not copied into state: a failed re-submit clears `job.data`, and a local copy
   // would keep showing the previous document's text.
@@ -52,23 +105,49 @@ export default function ExtractTextPage() {
         ? job.data.extracted_text
         : ''
 
+  const resultNotice =
+    job.notice ??
+    (typeof job.data?.notice === 'string' && job.data.notice.trim() ? job.data.notice : null)
+
   // The backend returns a sentence explaining that no text was found. Counting its words as
   // "extracted content" produced 8 words / 46 characters for a scan. Treat it as a zero result.
   const hasText = extractedText.trim().length > 0 && extractedText.trim() !== NO_TEXT_SENTINEL
 
-  const handleFileAccepted = (nextFile: File) => {
+  const handleFileAccepted = (nextFile: File | null) => {
     clearOcrError()
     setFile(nextFile)
+    setPages('all')
   }
 
   const handleSubmit = async () => {
-    if (!file) return
+    if (!file || submitDisabled) return
     clearOcrError()
-    await job.submit({ file, export_txt: false })
+    await job.submit({
+      file,
+      export_txt: false,
+      pages: effectivePages,
+      ...ocr.submissionFields,
+    })
+  }
+
+  const handleRetryWithAutoOcr = async () => {
+    if (!file || Boolean(pagesError)) return
+    clearOcrError()
+    ocr.setOcrMode('auto')
+    await job.submit({
+      file,
+      export_txt: false,
+      pages: effectivePages,
+      language: ocr.submissionFields.language,
+      ocrMode: 'auto',
+      preprocess: ocr.preprocess,
+    })
   }
 
   const handleReset = () => {
     setFile(null)
+    setPages('all')
+    ocr.reset()
     clearOcrError()
     job.reset()
     setSearchQuery('')
@@ -164,7 +243,12 @@ export default function ExtractTextPage() {
 
   const textResult = job.isDone ? (
       hasText ? (
-        <div className="mx-auto w-full max-w-[1400px] min-w-0 text-left">
+        <div className="mx-auto w-full max-w-[1400px] min-w-0 text-left space-y-3">
+          {resultNotice ? (
+            <AlertBanner tone="warning" className="w-full">
+              {resultNotice}
+            </AlertBanner>
+          ) : null}
           <div className="min-w-0 rounded-xl border border-card-border bg-surface shadow-sm overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-3 min-w-0 px-3.5 sm:px-4 py-3 border-b border-border">
               <div className="min-w-0">
@@ -258,32 +342,57 @@ export default function ExtractTextPage() {
           </div>
         </div>
       ) : (
-        <div className="mx-auto w-full max-w-xl min-w-0">
+        <div className="mx-auto w-full max-w-xl min-w-0 space-y-3">
+          {resultNotice ? (
+            <AlertBanner tone="warning" className="w-full">
+              {resultNotice}
+            </AlertBanner>
+          ) : null}
           <div className="flex w-full min-w-0 flex-col items-center gap-3 rounded-xl border border-dashed border-border bg-surface p-6 text-center">
             <p className="text-sm font-semibold">No text found</p>
             <p className="max-w-[40ch] text-xs leading-relaxed text-muted">
-              This PDF has no selectable text (it may be scanned images). Try OCR to make it
-              searchable, or try another file.
+              {ocr.ocrMode === 'off'
+                ? 'This PDF has no selectable text (it may be scanned images). Retry with Auto OCR, or open it in OCR PDF.'
+                : 'This PDF has no selectable text (it may be scanned images). Try OCR to make it searchable, or try another file.'}
             </p>
-            <button
-              type="button"
-              disabled={!file || Boolean(ocrBusy)}
-              onClick={() => {
-                if (file) void handoffToOcr(file)
-              }}
-              className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:opacity-50 cursor-pointer"
-            >
-              <FileText className="h-4 w-4" aria-hidden="true" />
-              <span>{ocrBusy ? 'Opening OCR PDF...' : 'Run OCR first'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleReset}
-              className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-border px-4 text-sm font-semibold transition-colors hover:bg-surface-2 cursor-pointer"
-            >
-              <RefreshCw className="h-4 w-4 text-muted" aria-hidden="true" />
-              <span>Try Another File</span>
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {ocr.ocrMode === 'off' ? (
+                <button
+                  type="button"
+                  disabled={!file || Boolean(pagesError)}
+                  onClick={() => {
+                    void handleRetryWithAutoOcr()
+                  }}
+                  className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:opacity-50 cursor-pointer"
+                >
+                  <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                  <span>Retry with Auto OCR</span>
+                </button>
+              ) : null}
+              <button
+                type="button"
+                disabled={!file || Boolean(ocrBusy)}
+                onClick={() => {
+                  if (file) void handoffToOcr(file)
+                }}
+                className={
+                  ocr.ocrMode === 'off'
+                    ? 'inline-flex h-10 items-center gap-1.5 rounded-lg border border-border px-4 text-sm font-semibold transition-colors hover:bg-surface-2 disabled:opacity-50 cursor-pointer'
+                    : 'inline-flex h-10 items-center gap-1.5 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:opacity-50 cursor-pointer'
+                }
+              >
+                <FileText className="h-4 w-4" aria-hidden="true" />
+                <span>{ocrBusy ? 'Opening OCR PDF...' : 'Run OCR first'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleReset}
+                className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-border px-4 text-sm font-semibold transition-colors hover:bg-surface-2 cursor-pointer"
+              >
+                <RefreshCw className="h-4 w-4 text-muted" aria-hidden="true" />
+                <span>Try Another File</span>
+              </button>
+            </div>
             {ocrError ? (
               <AlertBanner tone="danger" className="mt-1 w-full max-w-md" onDismiss={clearOcrError}>
                 {ocrError}
@@ -294,6 +403,8 @@ export default function ExtractTextPage() {
       )
     ) : undefined
 
+  const shellJob = resultNotice ? { ...job, notice: null } : job
+
   return (
     <>
       <LiveStatusRegion politeness="polite" message={copied ? 'Text copied to clipboard' : ''} />
@@ -303,22 +414,30 @@ export default function ExtractTextPage() {
         subtitle="Extract text content from PDF files and download as txt or view instantly."
         file={file}
         onFileAccepted={handleFileAccepted}
+        onBatchModeChange={setBatchActive}
         supportsBatch
         batch={{
           endpoint: '/api/v1/extract-text',
-          buildFormData: (forFile) => buildSingleFileFormData(forFile, { export_txt: true }),
-          // extract-text is a light-lane route server-side; batch always downloads TXT.
-          concurrency: LIGHT_BATCH_CONCURRENCY,
+          buildFormData: (forFile) =>
+            buildExtractTextFormData({
+              file: forFile,
+              export_txt: true,
+              pages: effectivePages,
+              ...ocr.submissionFields,
+            }),
+          concurrency: ocr.ocrMode === 'off' ? LIGHT_BATCH_CONCURRENCY : BATCH_CONCURRENCY,
           operation: 'extracted',
           jsonName: (forFile) => outputFileName('extracted', forFile.name, '.txt'),
         }}
         onReset={handleReset}
         onBatchEscalate={handleBatchEscalate}
         onRetry={handleAdjustSettings}
-        fileMeta="inline preview · .txt download"
-        job={job}
+        fileMeta={fileMeta}
+        job={shellJob}
         onSubmit={handleSubmit}
         submitLabel="Extract Text"
+        submitDisabled={submitDisabled}
+        validationError={ocr.validationError ?? (file ? pageCountError : null)}
         dropzoneHint="Preview extracted text inline with word counts, then copy or download as a .txt file."
         busyMessage="Extracting PDF text content..."
         doneTitle="Text Extracted!"
@@ -326,14 +445,32 @@ export default function ExtractTextPage() {
         doneContent={textResult}
         downloadLabel="Download .txt"
         errorTitle="Extraction Failed"
+        settings={
+          <div className="flex flex-col gap-4 min-w-0">
+            <span className="text-[13px] font-semibold">01 — Extract</span>
+            <PageRangeInput
+              value={pages}
+              onChange={setPages}
+              pageCount={pageCount}
+              countingPages={countingPages}
+              error={pagesError}
+            />
+            <InlineOcrSettings
+              options={ocr}
+              languageInputId="extract-text-language-search"
+            />
+          </div>
+        }
         preview={{
-          title: 'Source preview',
+          title: '02 — Source preview',
           aside: 'page 1',
           children: (
             <ScrollableRegion variant="pdf" aria-label="Source document preview">
               <PdfFirstPage url={fileUrl} />
               <p className="mt-2.5 text-center text-xs text-muted">
-                Extracted text opens inline for search, copy, and direct .txt download.
+                {isAllPages
+                  ? 'Extracted text opens inline for search, copy, and direct .txt download.'
+                  : `Pages ${effectivePages} will be extracted. Text opens inline for search, copy, and direct .txt download.`}
               </p>
             </ScrollableRegion>
           ),

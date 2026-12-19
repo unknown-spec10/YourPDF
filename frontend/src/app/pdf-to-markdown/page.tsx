@@ -52,6 +52,7 @@ const submitter = ({ file, pages, include_images, page_separators }: PdfToMarkdo
 
 export default function PdfToMarkdownPage() {
   const [file, setFile] = useState<File | null>(null)
+  const [batchActive, setBatchActive] = useState(false)
   const [pages, setPages] = useState('all')
   const [includeImages, setIncludeImages] = useState(false)
   const [pageSeparators, setPageSeparators] = useState(true)
@@ -112,6 +113,10 @@ export default function PdfToMarkdownPage() {
 
   const handleReset = () => {
     setFile(null)
+    setBatchActive(false)
+    setPages('all')
+    setIncludeImages(false)
+    setPageSeparators(true)
     clearOcrError()
     setCopied(false)
     setTab('preview')
@@ -125,6 +130,9 @@ export default function PdfToMarkdownPage() {
     setTab('preview')
     job.reset()
   }
+  const hasUnsavedChanges =
+    (Boolean(file) || batchActive) &&
+    (effectivePages.toLowerCase() !== 'all' || includeImages || !pageSeparators)
 
   const handleRetry = () => {
     clearOcrError()
@@ -323,6 +331,8 @@ export default function PdfToMarkdownPage() {
       accept={{ 'application/pdf': ['.pdf'] }}
       file={file}
       onFileAccepted={handleFileAccepted}
+      onBatchModeChange={setBatchActive}
+      hasUnsavedChanges={hasUnsavedChanges}
       supportsBatch
       batch={{
         endpoint: '/api/v1/pdf-to-markdown',

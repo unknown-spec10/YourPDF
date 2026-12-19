@@ -245,22 +245,22 @@ describe('BatchItemRow unlock handoff', () => {
     errorCode: 'ENCRYPTED_PDF',
   }
 
-  it('renders an Unlock PDF action button for ENCRYPTED_PDF rows and invokes onUnlock', () => {
-    const onUnlock = vi.fn()
+  it('renders an Unlock PDF action button for ENCRYPTED_PDF rows and invokes onRecover', () => {
+    const onRecover = vi.fn()
     render(
       <ul>
         <BatchItemRow
           item={baseErrorItem}
           route="/compress"
           onRemove={vi.fn()}
-          onUnlock={onUnlock}
+          onRecover={onRecover}
         />
       </ul>,
     )
 
     const button = screen.getByRole('button', { name: /Unlock PDF/i })
     fireEvent.click(button)
-    expect(onUnlock).toHaveBeenCalledWith(baseErrorItem)
+    expect(onRecover).toHaveBeenCalledWith(baseErrorItem, 'ENCRYPTED_PDF')
   })
 
   it('hides the Unlock PDF button on /unlock or for non-encrypted errors', () => {
@@ -270,7 +270,7 @@ describe('BatchItemRow unlock handoff', () => {
           item={baseErrorItem}
           route="/unlock"
           onRemove={vi.fn()}
-          onUnlock={vi.fn()}
+          onRecover={vi.fn()}
         />
       </ul>,
     )
@@ -282,7 +282,7 @@ describe('BatchItemRow unlock handoff', () => {
           item={{ ...baseErrorItem, errorCode: 'CORRUPT_PDF' }}
           route="/compress"
           onRemove={vi.fn()}
-          onUnlock={vi.fn()}
+          onRecover={vi.fn()}
         />
       </ul>,
     )
@@ -320,7 +320,7 @@ describe('BatchItemRow unlock handoff', () => {
   })
 
   it('shows an inline confirmation strip when undownloaded finished items remain', () => {
-    const onUnlock = vi.fn()
+    const onRecover = vi.fn()
     render(
       <ul>
         <BatchItemRow
@@ -328,13 +328,13 @@ describe('BatchItemRow unlock handoff', () => {
           route="/compress"
           undownloadedDoneCount={2}
           onRemove={vi.fn()}
-          onUnlock={onUnlock}
+          onRecover={onRecover}
         />
       </ul>,
     )
 
     fireEvent.click(screen.getByRole('button', { name: /Unlock PDF/i }))
-    expect(onUnlock).not.toHaveBeenCalled()
+    expect(onRecover).not.toHaveBeenCalled()
     expect(
       screen.getByText(/2 finished files have not been downloaded yet\. Leave this queue to unlock\?/i),
     ).toBeInTheDocument()
@@ -344,7 +344,7 @@ describe('BatchItemRow unlock handoff', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Unlock PDF/i }))
     fireEvent.click(screen.getByRole('button', { name: 'Open Unlock PDF' }))
-    expect(onUnlock).toHaveBeenCalledWith(baseErrorItem)
+    expect(onRecover).toHaveBeenCalledWith(baseErrorItem, 'ENCRYPTED_PDF')
   })
 
   it('notifies onDownload when clicking an individual done item download link', () => {
@@ -473,7 +473,7 @@ describe('BatchItemRow unlock handoff', () => {
           route="/compress"
           onRetry={onRetry}
           onRemove={vi.fn()}
-          onUnlock={vi.fn()}
+          onRecover={vi.fn()}
         />
       </ul>,
     )
@@ -493,7 +493,7 @@ describe('BatchItemRow unlock handoff', () => {
           retryDisabled
           onRetry={onRetry}
           onRemove={vi.fn()}
-          onUnlock={vi.fn()}
+          onRecover={vi.fn()}
         />
       </ul>,
     )
@@ -512,16 +512,15 @@ describe('BatchItemRow repair handoff', () => {
     errorCode: 'CORRUPT_PDF',
   }
 
-  it('renders a Repair PDF button (not Unlock PDF) for CORRUPT_PDF rows and invokes onRepair', () => {
-    const onRepair = vi.fn()
+  it('renders a Repair PDF button (not Unlock PDF) for CORRUPT_PDF rows and invokes onRecover', () => {
+    const onRecover = vi.fn()
     render(
       <ul>
         <BatchItemRow
           item={corruptErrorItem}
           route="/compress"
           onRemove={vi.fn()}
-          onUnlock={vi.fn()}
-          onRepair={onRepair}
+          onRecover={onRecover}
         />
       </ul>,
     )
@@ -529,7 +528,7 @@ describe('BatchItemRow repair handoff', () => {
     expect(screen.queryByRole('button', { name: /Unlock PDF/i })).toBeNull()
     const repairButton = screen.getByRole('button', { name: /Repair PDF/i })
     fireEvent.click(repairButton)
-    expect(onRepair).toHaveBeenCalledWith(corruptErrorItem)
+    expect(onRecover).toHaveBeenCalledWith(corruptErrorItem, 'CORRUPT_PDF')
   })
 
   it('triggers unified onRecover with CORRUPT_PDF and confirms when undownloaded results remain', () => {
@@ -567,7 +566,7 @@ describe('BatchItemRow repair handoff', () => {
           item={corruptErrorItem}
           route="/repair/"
           onRemove={vi.fn()}
-          onRepair={vi.fn()}
+          onRecover={vi.fn()}
         />
       </ul>,
     )
@@ -580,7 +579,7 @@ describe('BatchItemRow repair handoff', () => {
           route="/compress"
           recoveryDisabled
           onRemove={vi.fn()}
-          onRepair={vi.fn()}
+          onRecover={vi.fn()}
         />
       </ul>,
     )
@@ -750,7 +749,7 @@ describe('BatchItemRow inline unlock', () => {
   })
 
   it('auto-opens InlinePdfUnlockCard on ENCRYPTED_PDF error, guards Open Unlock PDF fallback, and supports Remove file', () => {
-    const onUnlock = vi.fn()
+    const onRecover = vi.fn()
     const onRemove = vi.fn()
     const errorItem: BatchItem = {
       id: 'row-locked-err',
@@ -768,7 +767,7 @@ describe('BatchItemRow inline unlock', () => {
           undownloadedDoneCount={2}
           unlockActionVerb="compressing"
           onRemove={onRemove}
-          onUnlock={onUnlock}
+          onRecover={onRecover}
           onInlineUnlock={vi.fn()}
         />
       </ul>,
@@ -777,7 +776,7 @@ describe('BatchItemRow inline unlock', () => {
     expect(screen.getByTestId('inline-pdf-unlock-card')).toBeInTheDocument()
     // Secondary Open Unlock PDF fallback is guarded by the undownloaded results warning.
     fireEvent.click(screen.getByRole('button', { name: 'Open Unlock PDF' }))
-    expect(onUnlock).not.toHaveBeenCalled()
+    expect(onRecover).not.toHaveBeenCalled()
     expect(
       screen.getByText(/2 finished files have not been downloaded yet\. Leave this queue to unlock\?/i),
     ).toBeInTheDocument()
@@ -789,7 +788,7 @@ describe('BatchItemRow inline unlock', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Open Unlock PDF' }))
     fireEvent.click(screen.getByRole('button', { name: 'Open Unlock PDF' }))
-    expect(onUnlock).toHaveBeenCalledWith(errorItem)
+    expect(onRecover).toHaveBeenCalledWith(errorItem, 'ENCRYPTED_PDF')
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
     expect(onRemove).toHaveBeenCalledWith('row-locked-err')

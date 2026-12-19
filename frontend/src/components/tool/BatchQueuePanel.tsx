@@ -32,11 +32,9 @@ export interface BatchQueuePanelProps {
   /** Per-row chaining/recovery state. */
   busyChainKey?: string | null
   busyRecoveryItemId?: string | null
-  busyUnlockItemId?: string | null
   busyOcrItemId?: string | null
   onChainItem?: (item: BatchItem, href: string) => void
   onRecoverItem?: (item: BatchItem, code: RecoveryCode) => void
-  onUnlockItem?: (item: BatchItem) => void
   onOcrItem?: (item: BatchItem) => void
   /** Alert banners rendered between the toolbar and queue card. */
   validationError?: string | null
@@ -45,8 +43,6 @@ export interface BatchQueuePanelProps {
   onDismissChainError?: () => void
   recoveryError?: string | null
   onDismissRecoveryError?: () => void
-  unlockError?: string | null
-  onDismissUnlockError?: () => void
   ocrError?: string | null
   onDismissOcrError?: () => void
   /** Optional left sidebar column; when provided, renders the two-column grid layout. */
@@ -83,11 +79,9 @@ export default function BatchQueuePanel({
   onChainAll,
   busyChainKey = null,
   busyRecoveryItemId = null,
-  busyUnlockItemId = null,
   busyOcrItemId = null,
   onChainItem,
   onRecoverItem,
-  onUnlockItem,
   onOcrItem,
   validationError = null,
   fileNotice = null,
@@ -95,8 +89,6 @@ export default function BatchQueuePanel({
   onDismissChainError,
   recoveryError = null,
   onDismissRecoveryError,
-  unlockError = null,
-  onDismissUnlockError,
   ocrError = null,
   onDismissOcrError,
   sidebar,
@@ -187,7 +179,7 @@ export default function BatchQueuePanel({
               item={item}
               route={route}
               busyChainTarget={busyTarget}
-              isRecovering={busyRecoveryItemId === item.id || busyUnlockItemId === item.id}
+              isRecovering={busyRecoveryItemId === item.id}
               isOcrBusy={busyOcrItemId === item.id}
               retryDisabled={batchJob.isRunning}
               recoveryDisabled={batchJob.isRunning}
@@ -201,7 +193,6 @@ export default function BatchQueuePanel({
               onRemove={onRemove}
               onChain={onChainItem}
               onRecover={onRecoverItem}
-              onUnlock={onUnlockItem}
               onInlineUnlock={canInlineUnlock ? handleInlineUnlock : undefined}
               onInlineUnlockBusyChange={handleUnlockBusyChange}
               onOcr={onOcrItem}
@@ -246,10 +237,8 @@ export default function BatchQueuePanel({
       {chainError ? (
         <AlertBanner onDismiss={onDismissChainError}>{chainError}</AlertBanner>
       ) : null}
-      {recoveryError ?? unlockError ? (
-        <AlertBanner onDismiss={onDismissRecoveryError ?? onDismissUnlockError}>
-          {recoveryError ?? unlockError}
-        </AlertBanner>
+      {recoveryError ? (
+        <AlertBanner onDismiss={onDismissRecoveryError}>{recoveryError}</AlertBanner>
       ) : null}
       {ocrError ? <AlertBanner onDismiss={onDismissOcrError}>{ocrError}</AlertBanner> : null}
 

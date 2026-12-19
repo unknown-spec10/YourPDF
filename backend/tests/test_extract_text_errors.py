@@ -64,12 +64,16 @@ def test_extract_text_valid_pdf_without_text_layer_returns_the_placeholder(clien
     response = client.post(
         "/api/extract-text",
         files={"file": ("blank.pdf", _make_pdf_bytes(), "application/pdf")},
-        data={"export_txt": "false"},
+        data={"export_txt": "false", "ocr_mode": "off"},
     )
 
     assert response.status_code == 200
     assert response.headers["content-type"] == "application/json"
-    assert response.json()["text"] == "No text could be extracted from this document."
+    body = response.json()
+    assert body["text"] == "No text could be extracted from this document."
+    assert body["ocr_applied"] is False
+    assert body["pages_extracted"] == 1
+    assert response.headers["x-ocr-applied"] == "0"
 
 
 def test_extract_text_encrypted_pdf_is_a_clear_400(client):

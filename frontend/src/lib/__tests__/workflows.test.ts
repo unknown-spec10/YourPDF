@@ -440,6 +440,33 @@ describe('workflow sharing and persistence', () => {
         },
       ]),
     ).toMatch(/permissions/i)
+    // JSON booleans must be rejected for numeric options across watermark and page_numbers
+    for (const boolVal of [true, false]) {
+      expect(
+        validateSteps([
+          {
+            ...makeStep('watermark'),
+            options: { text: 'X', font_size: boolVal as unknown as number },
+          },
+        ]),
+      ).toMatch(/font size/i)
+      expect(
+        validateSteps([
+          {
+            ...makeStep('page_numbers'),
+            options: { font_size: boolVal as unknown as number },
+          },
+        ]),
+      ).toMatch(/font size/i)
+      expect(
+        validateSteps([
+          {
+            ...makeStep('page_numbers'),
+            options: { margin: boolVal as unknown as number },
+          },
+        ]),
+      ).toMatch(/margin/i)
+    }
   })
 
   it('validates nup layout options with plain-language messages', () => {

@@ -871,6 +871,74 @@ describe('useBatchJob', () => {
     expect(entries).toEqual(cases.map((entry) => entry.expected).sort())
   })
 
+  it('resolves .xlsx with parameters/case normalization and falls back to .bin for unknown MIME types without Content-Disposition', async () => {
+    const xlsxMime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    const cases = [
+      { input: 'budget.pdf', mime: xlsxMime, expected: 'converted_budget.xlsx' },
+      {
+        input: 'ledger.pdf',
+        mime: ` ${xlsxMime.toUpperCase()} ; charset=binary`,
+        expected: 'converted_ledger.xlsx',
+      },
+      {
+        input: 'unknown.pdf',
+        mime: 'application/x-unknown-binary',
+        expected: 'converted_unknown.bin',
+      },
+    ]
+    const mimeByName = new Map(cases.map((entry) => [entry.input, entry.mime]))
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const file = (init?.body as FormData).get('file') as File
+        const mime = mimeByName.get(file.name) ?? 'application/octet-stream'
+        return {
+          ok: true,
+          status: 200,
+          headers: {
+            get: (header: string) =>
+              header.toLowerCase() === 'content-type' ? mime : null,
+          },
+          json: async () => ({}),
+          blob: async () => new Blob(['xlsx-bytes'], { type: mime }),
+        }
+      }),
+    )
+
+    const { result } = renderHook(() =>
+      useBatchJob(
+        config({
+          endpoint: '/api/v1/pdf-to-xlsx',
+          operation: 'converted',
+        }),
+      ),
+    )
+
+    act(() => {
+      result.current.addFiles(
+        cases.map((entry) => new File(['%PDF-1.4'], entry.input, { type: 'application/pdf' })),
+      )
+    })
+    await act(async () => {
+      await result.current.start()
+    })
+
+    expect(result.current.items.map((item) => item.downloadName)).toEqual(
+      cases.map((entry) => entry.expected),
+    )
+
+    await act(async () => {
+      await result.current.downloadAllZip('converted_spreadsheets.zip')
+    })
+
+    const zipUrls = [...objectUrls.entries()].filter(([, blob]) => blob.type === 'application/zip')
+    expect(zipUrls).toHaveLength(1)
+    const archived = new Uint8Array(await zipUrls[0][1].arrayBuffer())
+    const entries = Object.keys(unzipSync(archived)).sort()
+    expect(entries).toEqual(cases.map((entry) => entry.expected).sort())
+  })
+
   it('stores errorCode on failed batch items and clears it on retry', async () => {
     let failLocked = true
     vi.stubGlobal(

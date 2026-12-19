@@ -23,6 +23,7 @@ from app.notices import (
 )
 from app.tasks.image_metadata import (
     _METADATA_INFO_KEYS,
+    _scan_png_chunks,
     clean_image_info,
     image_has_metadata,
     inspect_image_metadata_task,
@@ -752,15 +753,58 @@ def test_inspect_png_rejects_oversized_compressed_text_chunk(
     assert exc_info.value.http_status == 400
 
 
-def test_inspect_png_rejects_text_chunks_exceeding_max_text_memory(client, monkeypatch):
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        pytest.param(
+            [
+                (b"tEXt", b"Part1\x00" + b"x" * 300),
+                (b"tEXt", b"Part2\x00" + b"y" * 300),
+            ],
+            id="tEXt",
+        ),
+        pytest.param(
+            [
+                (b"zTXt", b"Part1\x00\x00" + zlib.compress(b"x" * 300)),
+                (b"zTXt", b"Part2\x00\x00" + zlib.compress(b"y" * 300)),
+            ],
+            id="zTXt",
+        ),
+        pytest.param(
+            [
+                (b"iTXt", b"Part1\x00\x00\x00en\x00\x00" + b"x" * 300),
+                (b"iTXt", b"Part2\x00\x00\x00en\x00\x00" + b"y" * 300),
+            ],
+            id="iTXt-uncompressed",
+        ),
+        pytest.param(
+            [
+                (b"iTXt", b"Part1\x00\x01\x00en\x00\x00" + zlib.compress(b"x" * 300)),
+                (b"iTXt", b"Part2\x00\x01\x00en\x00\x00" + zlib.compress(b"y" * 300)),
+            ],
+            id="iTXt-compressed",
+        ),
+        pytest.param(
+            [
+                (b"tEXt", b"Part1\x00" + b"x" * 200),
+                (b"zTXt", b"Part2\x00\x00" + zlib.compress(b"y" * 200)),
+                (b"iTXt", b"Part3\x00\x01\x00en\x00\x00" + zlib.compress(b"z" * 200)),
+            ],
+            id="mixed",
+        ),
+    ],
+)
+def test_inspect_png_rejects_text_chunks_exceeding_max_text_memory(client, monkeypatch, chunks):
     """Cumulative PNG text chunks exceeding MAX_TEXT_MEMORY fail with HTTP 400."""
     monkeypatch.setattr(PngImagePlugin, "MAX_TEXT_CHUNK", 4096)
     monkeypatch.setattr(PngImagePlugin, "MAX_TEXT_MEMORY", 512)
-    chunks = [
-        (b"tEXt", b"Part1\x00" + b"x" * 300),
-        (b"tEXt", b"Part2\x00" + b"y" * 300),
-    ]
     png_bytes = _inject_png_chunks(_minimal_png_bytes(), after_idat=chunks)
+
+    with pytest.raises(
+        Image.DecompressionBombError,
+        match=r"Too much memory used in PNG text chunks: 600>512",
+    ):
+        _scan_png_chunks(io.BytesIO(png_bytes))
 
     res = client.post(
         "/api/v1/image/metadata/inspect",

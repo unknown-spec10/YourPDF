@@ -419,6 +419,60 @@ describe('PdfPageCanvas lazy TextLayer, HiDPI pixel caps, and memoization', () =
     )
   })
 
+  it('calls onCanvasBackgroundClick only for blank scrollport clicks, not page or control clicks', async () => {
+    const mockDoc = {
+      numPages: 2,
+      getPage: vi.fn().mockResolvedValue({
+        getViewport: () => ({ width: 500, height: 800, scale: 1 }),
+        render: () => ({ promise: Promise.resolve(), cancel: vi.fn() }),
+        getTextContent: () => Promise.resolve({ items: [] }),
+      }),
+    } as unknown as PDFDocumentProxy
+
+    vi.spyOn(pdfjsModule, 'loadPdfjs').mockResolvedValue({
+      getDocument: () => ({
+        promise: Promise.resolve(mockDoc),
+        destroy: vi.fn().mockResolvedValue(undefined),
+      }),
+    } as unknown as Awaited<ReturnType<typeof pdfjsModule.loadPdfjs>>)
+
+    const onCanvasBackgroundClick = vi.fn()
+    const onZoomChange = vi.fn()
+    const file = new File(['%PDF-1.4'], 'scrollport.pdf', { type: 'application/pdf' })
+    file.arrayBuffer = vi.fn().mockResolvedValue(new ArrayBuffer(8))
+
+    const { container } = render(
+      <PdfCanvasViewer
+        file={file}
+        mode="idle"
+        zoom={1}
+        onZoomChange={onZoomChange}
+        onCanvasBackgroundClick={onCanvasBackgroundClick}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-page-index="0"]')).not.toBeNull()
+    })
+    const scrollport = container.firstElementChild as HTMLElement
+    const page1 = container.querySelector('[data-page-index="0"]') as HTMLElement
+
+    // Blank area of the scrollport itself deselects once.
+    fireEvent.click(scrollport)
+    expect(onCanvasBackgroundClick).toHaveBeenCalledTimes(1)
+    expect(onCanvasBackgroundClick).toHaveBeenLastCalledWith()
+
+    // Clicking a page calls the page handler with its index and does not double-fire via bubbling.
+    fireEvent.click(page1)
+    expect(onCanvasBackgroundClick).toHaveBeenCalledTimes(2)
+    expect(onCanvasBackgroundClick).toHaveBeenLastCalledWith(0)
+
+    // Clicking a zoom control inside the scrollport is not a background click.
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
+    expect(onCanvasBackgroundClick).toHaveBeenCalledTimes(2)
+    expect(onZoomChange).toHaveBeenCalledTimes(1)
+  })
+
   it('exposes registerScrollToPage to scroll the matching page into view and cleans up on unmount', async () => {
     const mockDoc = {
       numPages: 3,

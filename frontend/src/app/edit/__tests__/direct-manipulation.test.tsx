@@ -17,6 +17,7 @@ interface MockViewerProps {
     width: number,
     height: number,
     data: unknown,
+    pageWidthPt: number,
   ) => ReactNode
   onDrawBox?: (pageIndex: number, rect: NormalizedRect) => void
   onDrawLine?: (pageIndex: number, line: NormalizedLine) => void
@@ -47,7 +48,7 @@ vi.mock('next/dynamic', () => ({
             className="relative overflow-hidden"
             style={{ width: 600, height: 800 }}
           >
-            {props.renderPageOverlay?.(0, 600, 800, props.pageOverlayData?.get(0))}
+            {props.renderPageOverlay?.(0, 600, 800, props.pageOverlayData?.get(0), 500)}
           </div>
         </div>
       )
@@ -543,7 +544,7 @@ describe('EditPdfPage direct manipulation, synced inspector, clamped popovers, a
       viewerBridge.latestProps?.onDrawBox?.(0, { x0: 0.15, y0: 0.4, x1: 0.75, y1: 0.5 })
     })
 
-    const expectedCqw = `${(14 / 612) * 100}cqw`
+    const expectedCqw = `${(14 / 500) * 100}cqw`
     const inlineEditor = screen.getByRole('textbox', { name: 'Edit text box on page 1' })
     expect(inlineEditor.style.fontSize).toBe(expectedCqw)
 

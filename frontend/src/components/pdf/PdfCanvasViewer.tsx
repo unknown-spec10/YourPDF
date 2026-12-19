@@ -66,6 +66,7 @@ interface PdfCanvasViewerProps {
     width: number,
     height: number,
     data: unknown,
+    pageWidthPt: number,
   ) => ReactNode
   onDrawBox?: (pageIndex: number, rect: NormalizedRect) => void
   onDrawLine?: (pageIndex: number, line: NormalizedLine) => void
@@ -645,7 +646,7 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
       />
       <div className="pointer-events-none absolute inset-0 z-30">
         {renderPageOverlay
-          ? renderPageOverlay(pageIndex, size.width, size.height, overlayData)
+          ? renderPageOverlay(pageIndex, size.width, size.height, overlayData, baseSize.width)
           : renderOverlay?.(pageIndex, size.width, size.height)}
       </div>
       <div

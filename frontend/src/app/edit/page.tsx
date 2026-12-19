@@ -110,19 +110,16 @@ function isWhiteHex(hex: string | null | undefined): boolean {
   return (hex ?? '').trim().toLowerCase() === '#ffffff'
 }
 
-function resolveVisiblePageIndex(
-  viewerContainer: HTMLElement | null,
-  fallbackPage: number,
-): number {
-  if (!viewerContainer) return fallbackPage
+function findVisiblePageIndex(viewerContainer: HTMLElement | null): number | null {
+  if (!viewerContainer) return null
   const containerRect = viewerContainer.getBoundingClientRect()
-  if (containerRect.height <= 0) return fallbackPage
+  if (containerRect.height <= 0) return null
   const viewTop = Math.max(containerRect.top, 0)
   const viewBottom =
     typeof window !== 'undefined' && window.innerHeight > 0
       ? Math.min(containerRect.bottom, window.innerHeight)
       : containerRect.bottom
-  if (viewBottom <= viewTop) return fallbackPage
+  if (viewBottom <= viewTop) return null
 
   const pageNodes = viewerContainer.querySelectorAll<HTMLElement>('[data-page-index]')
   let bestPage: number | null = null
@@ -137,7 +134,7 @@ function resolveVisiblePageIndex(
       bestPage = rawIndex
     }
   }
-  return bestPage ?? fallbackPage
+  return bestPage
 }
 
 function loadImageDimensions(url: string): Promise<{ width: number; height: number }> {
@@ -291,14 +288,14 @@ function CornerResizeHandles({
 function InlineTextboxEditor({
   value,
   color,
-  fontSize,
+  fontSizeCqw,
   ariaLabel,
   onChange,
   onExit,
 }: {
   value: string
   color: string
-  fontSize: number
+  fontSizeCqw: string
   ariaLabel: string
   onChange: (nextValue: string) => void
   onExit: () => void
@@ -331,7 +328,7 @@ function InlineTextboxEditor({
       }}
       onBlur={onExit}
       className="h-full w-full resize-none bg-transparent text-left leading-tight placeholder:text-neutral-400 focus:outline-none"
-      style={{ color, fontSize: `${(fontSize / 612) * 100}cqw` }}
+      style={{ color, fontSize: fontSizeCqw }}
     />
   )
 }
@@ -1193,7 +1190,8 @@ export default function EditPdfPage() {
         return
       }
 
-      const targetPage = resolveVisiblePageIndex(viewerContainerRef.current, activePageRef.current)
+      const visiblePage = findVisiblePageIndex(viewerContainerRef.current)
+      const targetPage = visiblePage ?? activePageRef.current
       const defaultWidth = 0.24
       // Approximate A4/Letter page ratio (~0.75) so the placed image starts near its natural aspect.
       const aspectRatio = dimensions.height / Math.max(1, dimensions.width)
@@ -1230,7 +1228,9 @@ export default function EditPdfPage() {
       setActiveTool('image')
       setActivePage(targetPage)
       dispatch({ type: 'add-annotation', annotation: next })
-      scrollToPageRef.current?.(targetPage)
+      if (visiblePage === null) {
+        scrollToPageRef.current?.(targetPage)
+      }
       announce(`Placed image ${picked.name} on page ${targetPage + 1}.`)
     },
     [announce, ensureAnnotationCapacity, toolStyles.image],
@@ -1866,9 +1866,18 @@ export default function EditPdfPage() {
   )
 
   const renderPageOverlay = useCallback(
-    (pageIndex: number, pageWidth: number, pageHeight: number, rawData: unknown) => {
+    (
+      pageIndex: number,
+      pageWidth: number,
+      pageHeight: number,
+      rawData: unknown,
+      pageWidthPt: number,
+    ) => {
       const data = rawData as PageOverlayPayload | undefined
       if (!data) return null
+
+      const textboxFontSizeCqw = (fontSize: number) =>
+        `${(fontSize / pageWidthPt) * 100}cqw`
 
       return (
         <div
@@ -2254,7 +2263,7 @@ export default function EditPdfPage() {
                       <InlineTextboxEditor
                         value={ann.text}
                         color={ann.color}
-                        fontSize={ann.fontSize}
+                        fontSizeCqw={textboxFontSizeCqw(ann.fontSize)}
                         ariaLabel={`Edit text box on page ${pageIndex + 1}`}
                         onChange={(nextText) =>
                           dispatch({
@@ -2272,7 +2281,7 @@ export default function EditPdfPage() {
                     ) : (
                       <div
                         className="h-full w-full whitespace-pre-wrap break-words"
-                        style={{ color: ann.color, fontSize: `${(ann.fontSize / 612) * 100}cqw` }}
+                        style={{ color: ann.color, fontSize: textboxFontSizeCqw(ann.fontSize) }}
                       >
                         {ann.text || (
                           <span className="italic text-neutral-400">Double-click to edit</span>

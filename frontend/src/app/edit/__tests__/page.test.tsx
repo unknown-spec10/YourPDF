@@ -58,7 +58,13 @@ interface MockPdfPageProps {
   pageIndex: number
   mode: string
   overlayData: unknown
-  renderPageOverlay?: (pageIndex: number, w: number, h: number, data: unknown) => React.ReactNode
+  renderPageOverlay?: (
+    pageIndex: number,
+    w: number,
+    h: number,
+    data: unknown,
+    pageWidthPt: number,
+  ) => React.ReactNode
   onDrawBox?: (
     pageIndex: number,
     rect: { x0: number; y0: number; x1: number; y1: number },
@@ -106,7 +112,7 @@ const MockPdfPageCanvas = memo(function MockPdfPageCanvas({
       >
         Draw box on page {pageIndex + 1}
       </button>
-      {renderPageOverlay?.(pageIndex, 600, 800, overlayData)}
+      {renderPageOverlay?.(pageIndex, 600, 800, overlayData, 500)}
     </div>
   )
 })
@@ -815,7 +821,7 @@ describe('EditPdfPage', () => {
     expect(screen.getByText(/Whiteout draws a solid white box/i)).toBeInTheDocument()
   })
 
-  it('places uploaded images on the currently visible page and scrolls that page into view', async () => {
+  it('places uploaded images on the currently visible page without jumping the scroll position', async () => {
     stubImageLoad(40, 20)
     render(<EditPdfPage />)
     await uploadPdf()
@@ -867,7 +873,35 @@ describe('EditPdfPage', () => {
 
     const overlay = await screen.findByRole('group', { name: 'Image scrolled.png on page 2' })
     expect(overlay).toHaveAttribute('data-selected', 'true')
-    expect(scrollToPageMock).toHaveBeenCalledWith(1)
+    expect(scrollToPageMock).not.toHaveBeenCalled()
+  })
+
+  it('falls back to the active page and scrolls it into view when no page overlaps the viewer', async () => {
+    stubImageLoad(40, 20)
+    render(<EditPdfPage />)
+    await uploadPdf()
+
+    const viewer = screen.getByTestId('mock-pdf-viewer')
+    const viewerContainer = viewer.parentElement as HTMLElement
+    vi.spyOn(viewerContainer, 'getBoundingClientRect').mockReturnValue({
+      top: 900,
+      bottom: 1100,
+      left: 0,
+      right: 600,
+      width: 600,
+      height: 200,
+      x: 0,
+      y: 900,
+      toJSON: () => ({}),
+    })
+
+    fireEvent.change(imageInput(), {
+      target: { files: [new File(['png'], 'offscreen.png', { type: 'image/png' })] },
+    })
+
+    const overlay = await screen.findByRole('group', { name: 'Image offscreen.png on page 1' })
+    expect(overlay).toHaveAttribute('data-selected', 'true')
+    expect(scrollToPageMock).toHaveBeenCalledWith(0)
   })
 
   it('excludes empty textboxes from activeEditCount, submitDisabled, and doneBody', async () => {

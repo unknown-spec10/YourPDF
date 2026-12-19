@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 
@@ -33,6 +33,7 @@ def select_pdf_pages(
     *,
     pages: str = "all",
     page_budget_dpi: int | None = None,
+    selection_validator: Callable[[list[int]], None] | None = None,
     corrupt_page_count_message: str | None = None,
 ) -> Iterator[PageSubsetSelection]:
     """Validate and materialize a PDF page subset, cleaning up any temp file on exit."""
@@ -56,6 +57,9 @@ def select_pdf_pages(
     if page_budget_dpi is not None:
         for idx in selected_indices:
             validate_pdf_page_pixels(reader.pages[idx], page_budget_dpi, page_number=idx + 1)
+
+    if selection_validator is not None:
+        selection_validator(selected_indices)
 
     if selected_indices == list(range(page_count)):
         yield PageSubsetSelection(

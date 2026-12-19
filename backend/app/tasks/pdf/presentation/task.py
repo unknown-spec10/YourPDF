@@ -136,10 +136,12 @@ def pdf_to_pptx_task(
             resolved_path,
             output_dir,
             pages=pages,
+            selection_validator=(
+                (lambda indices: validate_render_budget(len(indices), unit="slides"))
+                if resolved_mode == "images"
+                else None
+            ),
         ) as subset:
-            if resolved_mode == "images":
-                validate_render_budget(len(subset.selected_indices), unit="slides")
-
             layout: str | None = None
             scanned_local_indices: list[int] = []
             should_run_ocr = False

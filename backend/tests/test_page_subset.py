@@ -176,6 +176,51 @@ def test_select_pdf_pages_enforces_page_budget_dpi_only_on_selected_pages(tmp_pa
         assert selection.selected_indices == [1]
 
 
+def test_select_pdf_pages_selection_validator_runs_before_subset_write(tmp_path: Path):
+    src = tmp_path / "source.pdf"
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    src.write_bytes(_make_blank_pdf(4))
+    reader = PdfReader(str(src))
+    seen: list[list[int]] = []
+
+    def reject(indices: list[int]) -> None:
+        seen.append(indices)
+        raise InvalidRequest("selection over budget")
+
+    with pytest.raises(InvalidRequest, match="selection over budget"):
+        with select_pdf_pages(
+            reader,
+            str(src),
+            str(work_dir),
+            pages="1, 3, 4",
+            selection_validator=reject,
+        ):
+            pass
+
+    assert seen == [[0, 2, 3]]
+    assert list(work_dir.iterdir()) == []
+
+
+def test_pdf_to_pptx_images_budget_rejected_before_subset_creation(tmp_path: Path, monkeypatch):
+    from app.limits import RenderBudgetExceeded
+    from app.tasks.pdf.presentation.task import pdf_to_pptx_task
+
+    monkeypatch.setattr(settings, "max_render_pages", 2)
+    src = tmp_path / "source.pdf"
+    src.write_bytes(_make_blank_pdf(4))
+
+    with pytest.raises(RenderBudgetExceeded):
+        pdf_to_pptx_task(
+            str(src),
+            original_filename="source.pdf",
+            pages="1, 3, 4",
+            mode="images",
+        )
+
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_select_pdf_pages_over_limit_all_raises_source_budget_exceeded(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(settings, "max_source_pages", 2)
     src = tmp_path / "four.pdf"

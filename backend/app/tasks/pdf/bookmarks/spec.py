@@ -14,6 +14,7 @@ from app.errors import InvalidRequest
 
 MAX_BOOKMARKS = 2000
 MAX_TITLE_LENGTH = 200
+MAX_BOOKMARKS_PAYLOAD_BYTES = 1024 * 1024
 
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]+")
 
@@ -49,11 +50,15 @@ def parse_bookmarks_payload(raw: str | None) -> list[BookmarkEntry]:
     control-character stripping, non-empty titles, and positive target page numbers.
     """
     if raw is None or not raw.strip():
-        return []
+        raise InvalidRequest("bookmarks must be a valid JSON array.")
+    if len(raw.encode("utf-8")) > MAX_BOOKMARKS_PAYLOAD_BYTES:
+        raise InvalidRequest(
+            f"bookmarks exceeds the {MAX_BOOKMARKS_PAYLOAD_BYTES // 1024} KiB payload limit."
+        )
 
     try:
         parsed = json.loads(raw)
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, RecursionError, OverflowError, ValueError) as exc:
         raise InvalidRequest("bookmarks must be a valid JSON array.") from exc
 
     if not isinstance(parsed, list):

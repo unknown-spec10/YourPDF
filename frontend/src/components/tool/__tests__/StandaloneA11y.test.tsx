@@ -41,6 +41,7 @@ vi.mock('@/components/pdf/PdfPagePreview', () => ({
   default: () => <div data-testid="pdf-page-preview" />,
 }))
 
+import BookmarksPage from '@/app/bookmarks/page'
 import ExtractTextPage from '@/app/extract-text/page'
 import WatermarkPage from '@/app/watermark/page'
 import WorkflowsPage from '@/app/workflows/page'
@@ -129,6 +130,59 @@ describe('Standalone pages accessibility', () => {
       expect(regions[0]).toHaveAttribute('role', 'status')
       expect(regions[0]).toHaveAttribute('aria-live', 'polite')
     })
+  })
+
+  it('/bookmarks/ exposes a focusable outline region and announces the saved result in exactly one polite live region', async () => {
+    mocks.submitJob
+      .mockReset()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        json: async () => ({
+          num_pages: 2,
+          has_signatures: false,
+          bookmarks: [{ level: 1, title: 'Intro', page: 1 }],
+          detected_headings: [],
+        }),
+        blob: async () => new Blob(),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: {
+          get: (header: string) => {
+            const lower = header.toLowerCase()
+            if (lower === 'content-type') return 'application/pdf'
+            if (lower === 'content-disposition') {
+              return 'attachment; filename="bookmarked_doc.pdf"'
+            }
+            return null
+          },
+        },
+        json: async () => ({}),
+        blob: async () => new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+      })
+
+    const { container } = render(<BookmarksPage />)
+    dropPdf('doc.pdf')
+
+    const titleInput = await screen.findByLabelText('Bookmark title 1')
+    expect(screen.getByRole('region', { name: 'Bookmark outline list' })).toHaveAttribute(
+      'tabindex',
+      '0',
+    )
+
+    fireEvent.change(titleInput, { target: { value: 'Introduction' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save Bookmarks' }))
+
+    const doneHeading = await screen.findByRole('heading', { name: 'Bookmarks Saved!' })
+    await waitFor(() => {
+      expect(document.activeElement).toBe(doneHeading)
+    })
+    expect(
+      getLiveRegionsContaining(container, 'Edit Bookmarks: Bookmarks Saved!'),
+    ).toHaveLength(1)
   })
 
   it('/workflows/ announces save/share/busy/completion in exactly one live region per transition and focuses Workflow complete heading', async () => {

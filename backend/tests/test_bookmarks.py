@@ -13,6 +13,7 @@ from pypdf.generic import DictionaryObject, NameObject, NumberObject
 from app.errors import InvalidRequest
 from app.tasks.pdf.bookmarks.spec import (
     MAX_BOOKMARKS,
+    MAX_BOOKMARKS_PAYLOAD_BYTES,
     MAX_TITLE_LENGTH,
     parse_bookmarks_payload,
     sanitize_bookmark_title,
@@ -46,6 +47,13 @@ def _make_pdf_bytes(
         return doc.tobytes()
     finally:
         doc.close()
+
+
+def _make_zero_page_pdf_bytes() -> bytes:
+    writer = PdfWriter()
+    buf = io.BytesIO()
+    writer.write(buf)
+    return buf.getvalue()
 
 
 def _make_encrypted_pdf_bytes(password: str = "secret") -> bytes:
@@ -99,8 +107,25 @@ def test_parse_bookmarks_payload_accepts_valid_nested_outline():
 
 def test_parse_bookmarks_payload_accepts_empty_array():
     assert parse_bookmarks_payload("[]") == []
-    assert parse_bookmarks_payload("") == []
-    assert parse_bookmarks_payload(None) == []
+
+
+def test_parse_bookmarks_payload_requires_explicit_non_empty_json():
+    for raw in ("", "   ", None):
+        with pytest.raises(InvalidRequest) as exc_info:
+            parse_bookmarks_payload(raw)
+        assert "json array" in str(exc_info.value).lower()
+
+
+def test_parse_bookmarks_payload_rejects_oversized_and_deeply_nested_payloads():
+    oversized = "[" + (" " * MAX_BOOKMARKS_PAYLOAD_BYTES) + "]"
+    with pytest.raises(InvalidRequest) as exc_info:
+        parse_bookmarks_payload(oversized)
+    assert "payload limit" in str(exc_info.value).lower()
+
+    deeply_nested = "[" * 10000 + "]" * 10000
+    with pytest.raises(InvalidRequest) as exc_info:
+        parse_bookmarks_payload(deeply_nested)
+    assert "json array" in str(exc_info.value).lower()
 
 
 @pytest.mark.parametrize(
@@ -167,6 +192,24 @@ def test_bookmarks_inspect_reads_nested_outline_and_headings(client):
     ]
     assert len(body["detected_headings"]) >= 2
     assert any("Chapter 1: Overview" in h["title"] for h in body["detected_headings"])
+
+
+def test_bookmarks_heading_detection_is_bounded_on_large_documents(client):
+    doc = pymupdf.open()
+    try:
+        for i in range(1, 131):
+            page = doc.new_page()
+            page.insert_text((72, 72), f"Chapter {i} Heading", fontsize=22, fontname="hebo")
+            page.insert_text((72, 110), "body text " * 20, fontsize=11, fontname="helv")
+        pdf = doc.tobytes()
+    finally:
+        doc.close()
+
+    response = client.post("/api/v1/bookmarks/inspect", files=_pdf_file(pdf, "long.pdf"))
+    assert response.status_code == 200, response.text
+    headings = response.json()["detected_headings"]
+    assert 0 < len(headings) <= 200
+    assert all(heading["page"] <= 120 for heading in headings)
 
 
 def test_bookmarks_inspect_returns_422_for_encrypted_pdf(client):
@@ -278,3 +321,74 @@ def test_bookmarks_apply_returns_422_for_encrypted_pdf(client):
     )
     assert response.status_code == 422
     assert response.json().get("code") == "ENCRYPTED_PDF"
+
+
+def test_bookmarks_apply_rejects_deeply_nested_json_as_400(client):
+    pdf = _make_pdf_bytes(2)
+    response = client.post(
+        "/api/v1/bookmarks/apply",
+        files=_pdf_file(pdf),
+        data={"bookmarks": "[" * 10000 + "]" * 10000},
+    )
+    assert response.status_code == 400
+    assert "json array" in response.json()["detail"].lower()
+
+
+def test_bookmarks_apply_requires_explicit_bookmarks_field(client):
+    pdf = _make_pdf_bytes(2)
+    missing = client.post("/api/v1/bookmarks/apply", files=_pdf_file(pdf))
+    assert missing.status_code == 422
+    assert "bookmarks" in missing.text.lower()
+
+    blank = client.post(
+        "/api/v1/bookmarks/apply",
+        files=_pdf_file(pdf),
+        data={"bookmarks": ""},
+    )
+    assert blank.status_code in (400, 422)
+
+
+def test_bookmarks_inspect_and_apply_reject_zero_page_pdf(client):
+    pdf = _make_zero_page_pdf_bytes()
+    inspect = client.post("/api/v1/bookmarks/inspect", files=_pdf_file(pdf, "empty.pdf"))
+    assert inspect.status_code == 400
+    assert "no pages" in inspect.json()["detail"].lower()
+
+    apply_resp = client.post(
+        "/api/v1/bookmarks/apply",
+        files=_pdf_file(pdf, "empty.pdf"),
+        data={"bookmarks": "[]"},
+    )
+    assert apply_resp.status_code == 400
+    assert "no pages" in apply_resp.json()["detail"].lower()
+
+
+def test_bookmarks_reject_existing_external_destination(client):
+    pdf = _make_pdf_bytes(3, toc=[[1, "External", -1], [1, "Safe", 2]])
+    inspect = client.post("/api/v1/bookmarks/inspect", files=_pdf_file(pdf))
+    assert inspect.status_code == 400
+    assert "external or unsupported" in inspect.json()["detail"].lower()
+
+    apply_resp = client.post(
+        "/api/v1/bookmarks/apply",
+        files=_pdf_file(pdf),
+        data={"bookmarks": json.dumps([{"level": 1, "title": "Safe", "page": 2}])},
+    )
+    assert apply_resp.status_code == 400
+    assert "external or unsupported" in apply_resp.json()["detail"].lower()
+
+
+def test_bookmarks_reject_oversized_existing_outline(client):
+    toc = [[1, f"Item {i}", 1] for i in range(MAX_BOOKMARKS + 1)]
+    pdf = _make_pdf_bytes(2, toc=toc)
+    inspect = client.post("/api/v1/bookmarks/inspect", files=_pdf_file(pdf))
+    assert inspect.status_code == 400
+    assert "more than 2,000" in inspect.json()["detail"].lower()
+
+    apply_resp = client.post(
+        "/api/v1/bookmarks/apply",
+        files=_pdf_file(pdf),
+        data={"bookmarks": "[]"},
+    )
+    assert apply_resp.status_code == 400
+    assert "more than 2,000" in apply_resp.json()["detail"].lower()

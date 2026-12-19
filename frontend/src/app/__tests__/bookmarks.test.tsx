@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -200,10 +200,16 @@ describe('BookmarksPage (/bookmarks)', () => {
     })
 
     const saveBtn = screen.getByRole('button', { name: 'Save Bookmarks' })
-    expect(saveBtn).not.toBeDisabled()
+    expect(saveBtn).toBeDisabled()
 
-    // Clear title -> shows inline error and disables Save
-    fireEvent.change(screen.getByDisplayValue('Executive Summary'), { target: { value: '   ' } })
+    // A real edit enables Save; clearing the title then shows an error and disables it again
+    fireEvent.change(screen.getByDisplayValue('Executive Summary'), {
+      target: { value: 'Executive Summary Updated' },
+    })
+    expect(saveBtn).not.toBeDisabled()
+    fireEvent.change(screen.getByDisplayValue('Executive Summary Updated'), {
+      target: { value: '   ' },
+    })
     expect(screen.getByText(/needs a title/i)).toBeInTheDocument()
     expect(saveBtn).toBeDisabled()
 
@@ -234,7 +240,13 @@ describe('BookmarksPage (/bookmarks)', () => {
       expect(screen.getByText(/digitally signed/i)).toBeInTheDocument()
     })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Save Bookmarks' }))
+    const saveBtn = screen.getByRole('button', { name: 'Save Bookmarks' })
+    expect(saveBtn).toBeDisabled()
+    fireEvent.change(screen.getByDisplayValue('Executive Summary'), {
+      target: { value: 'Executive Summary Updated' },
+    })
+    expect(saveBtn).not.toBeDisabled()
+    fireEvent.click(saveBtn)
 
     await waitFor(() => {
       expect(screen.getByText('Bookmarks Saved!')).toBeInTheDocument()
@@ -243,7 +255,57 @@ describe('BookmarksPage (/bookmarks)', () => {
     const applyCall = mocks.submitJob.mock.calls[1]
     expect(applyCall[0]).toBe('/api/v1/bookmarks/apply')
     const sentForm = applyCall[1] as FormData
-    expect(JSON.parse(String(sentForm.get('bookmarks')))).toEqual(MOCK_INSPECT_RESPONSE.bookmarks)
+    expect(JSON.parse(String(sentForm.get('bookmarks')))).toEqual([
+      { ...MOCK_INSPECT_RESPONSE.bookmarks[0], title: 'Executive Summary Updated' },
+      ...MOCK_INSPECT_RESPONSE.bookmarks.slice(1),
+    ])
+  })
+
+  it('exposes a focusable outline scroll region and supports keyboard/button sibling reordering', async () => {
+    mocks.submitJob.mockResolvedValueOnce(jsonResponse(MOCK_INSPECT_RESPONSE))
+
+    render(<BookmarksPage />)
+    uploadSamplePdf()
+
+    await waitFor(() => {
+      expect(screen.getByTestId('bookmark-count')).toHaveTextContent('4 bookmarks')
+    })
+
+    const outlineRegion = screen.getByRole('region', { name: 'Bookmark outline list' })
+    expect(outlineRegion).toHaveAttribute('tabindex', '0')
+
+    expect(screen.getByRole('button', { name: 'Move bookmark 1 up' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Move bookmark 4 down' })).toBeDisabled()
+
+    // Alt+ArrowUp moves the focused sibling subtree before its previous sibling.
+    fireEvent.keyDown(screen.getByDisplayValue('Financial Results'), {
+      key: 'ArrowUp',
+      altKey: true,
+    })
+    expect((screen.getByLabelText('Bookmark title 1') as HTMLInputElement).value).toBe(
+      'Financial Results',
+    )
+    expect((screen.getByLabelText('Bookmark title 2') as HTMLInputElement).value).toBe(
+      'Q4 Revenue Breakdown',
+    )
+    expect((screen.getByLabelText('Bookmark title 3') as HTMLInputElement).value).toBe(
+      'Executive Summary',
+    )
+
+    // The move-down button moves the whole subtree after its next sibling.
+    const financialRow = screen
+      .getByDisplayValue('Financial Results')
+      .closest('[data-testid="bookmark-row"]') as HTMLElement
+    fireEvent.click(within(financialRow).getByRole('button', { name: 'Move bookmark 1 down' }))
+    const titles = screen
+      .getAllByLabelText(/^Bookmark title \d+$/)
+      .map((input) => (input as HTMLInputElement).value)
+    expect(titles).toEqual([
+      'Executive Summary',
+      'Financial Results',
+      'Q4 Revenue Breakdown',
+      'Appendix',
+    ])
   })
 
   it('surfaces ENCRYPTED_PDF errors from inspect with unlock recovery', async () => {

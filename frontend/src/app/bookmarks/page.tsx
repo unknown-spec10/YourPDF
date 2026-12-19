@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { DragEvent } from 'react'
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   Bookmark,
   BookmarkPlus,
   ChevronDown,
@@ -22,6 +24,7 @@ import {
   ZoomIn,
 } from 'lucide-react'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
+import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import ToolShell from '@/components/tool/ToolShell'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import { useFileJob } from '@/hooks/useFileJob'
@@ -35,13 +38,17 @@ import {
   addSiblingBookmark,
   bookmarksSignature,
   canIndentBookmark,
+  canMoveBookmarkDown,
+  canMoveBookmarkUp,
   canOutdentBookmark,
   deleteBookmarkSubtree,
   generatePerPageBookmarks,
   hasBookmarkChildren,
   indentBookmark,
   isHiddenByCollapse,
+  moveBookmarkDown,
   moveBookmarkSubtree,
+  moveBookmarkUp,
   normalizeBookmarkLevels,
   outdentBookmark,
   serializeBookmarksForApi,
@@ -341,9 +348,14 @@ export default function BookmarksPage() {
     return map
   }, [validationIssues])
 
+  const hasChanges = useMemo(
+    () => bookmarksSignature(items) !== initialSignature,
+    [items, initialSignature],
+  )
+
   const hasUnsavedChanges = useMemo(
-    () => Boolean(inspectData) && bookmarksSignature(items) !== initialSignature && !job.isDone,
-    [inspectData, items, initialSignature, job.isDone],
+    () => Boolean(inspectData) && hasChanges && !job.isDone,
+    [inspectData, hasChanges, job.isDone],
   )
 
   const focusBookmarkTitle = useCallback((id: string) => {
@@ -452,6 +464,22 @@ export default function BookmarksPage() {
     (index: number) => {
       const next = outdentBookmark(items, index)
       pushHistory(next)
+    },
+    [items, pushHistory],
+  )
+
+  const handleMoveUp = useCallback(
+    (index: number) => {
+      if (!canMoveBookmarkUp(items, index)) return
+      pushHistory(moveBookmarkUp(items, index))
+    },
+    [items, pushHistory],
+  )
+
+  const handleMoveDown = useCallback(
+    (index: number) => {
+      if (!canMoveBookmarkDown(items, index)) return
+      pushHistory(moveBookmarkDown(items, index))
     },
     [items, pushHistory],
   )
@@ -565,7 +593,7 @@ export default function BookmarksPage() {
   }
 
   const handleSave = async () => {
-    if (!file || isInspecting || !inspectData) return
+    if (!file || isInspecting || !inspectData || !hasChanges) return
     if (validationIssues.length > 0) {
       setSubmitValidationError(validationIssues[0].message)
       return
@@ -749,7 +777,11 @@ export default function BookmarksPage() {
               </div>
 
               {/* Hierarchical Bookmark Tree */}
-              <div className="flex-1 overflow-y-auto p-3 space-y-1 min-h-[280px] max-h-[540px]">
+              <ScrollableRegion
+                variant="custom"
+                aria-label="Bookmark outline list"
+                className="flex-1 overflow-y-auto p-3 space-y-1 min-h-[280px] max-h-[540px]"
+              >
                 {isInspecting ? (
                   <div className="flex h-56 items-center justify-center gap-2 text-xs text-muted">
                     <Loader2 className="h-4 w-4 animate-spin text-accent-text" aria-hidden="true" />
@@ -796,6 +828,8 @@ export default function BookmarksPage() {
                     const isCollapsed = collapsedIds.has(item.id)
                     const canIndent = canIndentBookmark(items, index)
                     const canOutdent = canOutdentBookmark(items, index)
+                    const canMoveUp = canMoveBookmarkUp(items, index)
+                    const canMoveDown = canMoveBookmarkDown(items, index)
                     const rowIssues = issuesById.get(item.id) ?? []
                     const hasRowError = rowIssues.length > 0
                     const isDropHere = dropTarget?.index === index
@@ -815,6 +849,16 @@ export default function BookmarksPage() {
                           onDrop={(e) => handleDrop(e, index)}
                           onDragEnd={handleDragEnd}
                           onClick={() => selectBookmark(item)}
+                          onKeyDown={(e) => {
+                            if (!e.altKey) return
+                            if (e.key === 'ArrowUp') {
+                              e.preventDefault()
+                              handleMoveUp(index)
+                            } else if (e.key === 'ArrowDown') {
+                              e.preventDefault()
+                              handleMoveDown(index)
+                            }
+                          }}
                           data-testid="bookmark-row"
                           data-level={item.level}
                           data-selected={isSelected ? 'true' : 'false'}
@@ -888,6 +932,32 @@ export default function BookmarksPage() {
                                 : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100'
                             }`}
                           >
+                            <button
+                              type="button"
+                              aria-label={`Move bookmark ${index + 1} up`}
+                              title="Move up (Alt+ArrowUp)"
+                              disabled={!canMoveUp}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                handleMoveUp(index)
+                              }}
+                              className="rounded p-1 text-muted hover:bg-background/70 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30 cursor-pointer"
+                            >
+                              <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Move bookmark ${index + 1} down`}
+                              title="Move down (Alt+ArrowDown)"
+                              disabled={!canMoveDown}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                handleMoveDown(index)
+                              }}
+                              className="rounded p-1 text-muted hover:bg-background/70 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30 cursor-pointer"
+                            >
+                              <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
                             {canOutdent && (
                               <button
                                 type="button"
@@ -981,7 +1051,7 @@ export default function BookmarksPage() {
                     )
                   })
                 )}
-              </div>
+              </ScrollableRegion>
 
               {/* Footer Bar */}
               <div className="flex items-center justify-between gap-2 border-t border-border bg-surface-2/40 px-4 py-3">
@@ -996,7 +1066,12 @@ export default function BookmarksPage() {
                 <button
                   type="button"
                   onClick={() => void handleSave()}
-                  disabled={isInspecting || !inspectData || validationIssues.length > 0}
+                  disabled={
+                    isInspecting ||
+                    !inspectData ||
+                    !hasChanges ||
+                    validationIssues.length > 0
+                  }
                   className="inline-flex items-center justify-center rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-foreground transition-colors hover:bg-accent-hover disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                 >
                   Save Bookmarks

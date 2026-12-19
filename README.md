@@ -1,7 +1,7 @@
 # YourPDF
 
 YourPDF is an open-source PDF, image and Office toolkit that runs as a hosted web app:
-**37 tools, no stored documents.** Every tool is one synchronous `POST` that
+**44 tools, no stored documents.** Every tool is one synchronous `POST` that
 returns the processed bytes in the same response — the upload and any temporary output are
 deleted in a `finally` block the moment the task returns. There is no database, no job queue,
 no result store and no storage bucket.
@@ -31,7 +31,7 @@ processor you hand a file to — don't upload what you cannot share.
 
 ## What it does
 
-37 tool pages under `frontend/src/app/`. Each is a client component that POSTs to the API and
+44 tool pages under `frontend/src/app/`. Each is a client component that POSTs to the API and
 downloads the result as a blob.
 
 ### PDF tools (`backend/app/routers/pdf.py`)
@@ -52,6 +52,7 @@ downloads the result as a blob.
 - **Protect / Unlock** — password encrypt/decrypt, in memory.
 - **Rotate** — any angle, `-360…360` excluding `0`; multiples of 90 use the fast `/Rotate` path.
 - **Organize** — reorder/delete pages.
+- **Edit Bookmarks** — inspect, create, rename, nest, reorder, and delete multi-level PDF bookmarks with a live page preview.
 - **Watermark** — text overlay with colour, opacity, rotation, font size and per-page targeting.
 - **Add Page Numbers** - stamp up to six header/footer zones with page, total, filename, date, file-counter, and zero-padded Bates tokens; batch mode stamps each PDF individually with optional continuous numbering across the queue.
 - **OCR** — via ocrmypdf/Tesseract; English, Hindi, Bengali and English + Hindi/Bengali (`language`, default `eng`). Optional scan cleanup (`preprocess`) deskews, removes shadows, and preserves digital pages before recognition.
@@ -102,7 +103,7 @@ YourPDF/
 │   └── tests/                 # pytest suite
 ├── frontend/                  # Next.js 16 App Router, static export
 │   └── src/
-│       ├── app/               # 37 tool pages + tools index + how-it-works
+│       ├── app/               # 44 tool pages + tools index + how-it-works
 │       └── lib/api.ts         # submitJob (direct POST → Response), FormData builders
 ├── web/                       # deployment layer
 │   ├── serve.py               # entrypoint: static export + API on one origin, $PORT

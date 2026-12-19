@@ -5,11 +5,15 @@ import {
   MAX_BOOKMARK_TITLE_LENGTH,
   addChildBookmark,
   addSiblingBookmark,
+  canMoveBookmarkDown,
+  canMoveBookmarkUp,
   deleteBookmarkSubtree,
   generatePerPageBookmarks,
   indentBookmark,
   isHiddenByCollapse,
+  moveBookmarkDown,
   moveBookmarkSubtree,
+  moveBookmarkUp,
   normalizeBookmarkLevels,
   outdentBookmark,
   sanitizeBookmarkTitle,
@@ -69,6 +73,28 @@ describe('bookmarks tree utilities', () => {
     // Outdent it back
     const outdented = outdentBookmark(indented, 1)
     expect(outdented.map((i) => i.level)).toEqual([1, 1, 2, 2, 1])
+  })
+
+  it('moves sibling subtrees up and down with keyboard/button semantics while respecting boundaries', () => {
+    expect(canMoveBookmarkUp(SAMPLE, 0)).toBe(false)
+    expect(canMoveBookmarkUp(SAMPLE, 2)).toBe(false)
+    expect(canMoveBookmarkUp(SAMPLE, 1)).toBe(true)
+    expect(canMoveBookmarkDown(SAMPLE, 4)).toBe(false)
+    expect(canMoveBookmarkDown(SAMPLE, 2)).toBe(true)
+
+    // Moving "Financial Results" up swaps it and its children ahead of Executive Summary.
+    const up = moveBookmarkUp(SAMPLE, 1)
+    expect(up.map((item) => item.id)).toEqual(['2', '3', '4', '1', '5'])
+    expect(up.map((item) => item.level)).toEqual([1, 2, 2, 1, 1])
+
+    // Moving a nested child down swaps it with its next sibling only.
+    const childDown = moveBookmarkDown(SAMPLE, 2)
+    expect(childDown.map((item) => item.id)).toEqual(['1', '2', '4', '3', '5'])
+    expect(childDown.map((item) => item.level)).toEqual([1, 1, 2, 2, 1])
+
+    // Boundary no-ops return an equal copy.
+    expect(moveBookmarkUp(SAMPLE, 0).map((item) => item.id)).toEqual(SAMPLE.map((item) => item.id))
+    expect(moveBookmarkDown(SAMPLE, 4).map((item) => item.id)).toEqual(SAMPLE.map((item) => item.id))
   })
 
   it('deletes a parent along with all of its descendants', () => {

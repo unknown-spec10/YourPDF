@@ -441,7 +441,7 @@ def bookmarks_inspect(file: UploadFile = File(...)):
 @router.post("/bookmarks/apply")
 def bookmarks_apply(
     file: UploadFile = File(...),
-    bookmarks: str = Form("[]"),
+    bookmarks: str = Form(...),
 ):
     parsed_bookmarks = parse_bookmarks_payload(bookmarks)
     validate_pdf_upload(file)

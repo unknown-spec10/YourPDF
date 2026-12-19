@@ -239,15 +239,16 @@ backend/app/
 │   ├── pdf/markdown/  # native PDF→Markdown converter (PyMuPDF 1.27; no pymupdf4llm)
 │   ├── pdf/redact/    # PII detection + irreversible redaction (worker-only PyMuPDF)
 │   ├── pdf/compare/   # page alignment + word diff; 150 DPI pixel diff (worker-only PyMuPDF/NumPy)
+│   ├── pdf/bookmarks/ # outline inspection, heading detection and TOC writing (worker-only PyMuPDF)
 │   ├── pdf/web_to_pdf/ # Markdown/HTML → PDF; nh3 sanitizer, presets, SSRF-safe fetcher (worker-only WeasyPrint)
 │   ├── pdf/enhance_scan/ # OCR scan cleanup: pure options, parent task and worker-only OpenCV engine
 │   ├── pdf/workflow_spec.py # allowlist, ordering and per-step options for custom workflows
 │   ├── pdf/workflow.py # parent: spawns the worker, names the result (no task imports)
 │   └── pdf/workflow_engine.py # child: the chain engine, the only module importing the other tasks
-└── workers/           # protocol.py (shared child contract) + seven entrypoints + timeout/result runner
+└── workers/           # protocol.py (shared child contract) + sixteen entrypoints + timeout/result runner
 
 frontend/src/
-├── app/               # 37 tool pages + tools index + how-it-works (all client components)
+├── app/               # 44 tool pages + tools index + how-it-works (all client components)
 ├── components/tool/   # ToolPageLayout (frame + scrollport), ToolShell, BatchWorkspace, BatchParts,
 │                      # PreviewPane, ZoomDialog, ToolHeader, ChainBar, AlertBanner — compose these
 ├── components/pdf/    # PdfFirstPage (PDF.js page canvas, no embedded viewer), PdfPagePreview,
@@ -260,7 +261,7 @@ frontend/src/
 
 web/
 ├── serve.py           # entrypoint: static mount + API + $PORT
-└── tests/smoke_endpoints.py  # live 49-case suite
+└── tests/smoke_endpoints.py  # live 69-case suite
 ```
 
 The HTTP/processing seam is deliberate: a task fails only by raising a `DomainError`, `main.py`

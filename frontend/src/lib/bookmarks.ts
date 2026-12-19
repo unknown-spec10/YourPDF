@@ -159,6 +159,50 @@ export function outdentBookmark(items: readonly BookmarkItem[], index: number): 
   return normalizeBookmarkLevels(next)
 }
 
+export function canMoveBookmarkUp(items: readonly BookmarkItem[], index: number): boolean {
+  if (index <= 0 || index >= items.length) return false
+  const level = items[index].level
+  for (let i = index - 1; i >= 0; i -= 1) {
+    if (items[i].level === level) return true
+    if (items[i].level < level) return false
+  }
+  return false
+}
+
+export function canMoveBookmarkDown(items: readonly BookmarkItem[], index: number): boolean {
+  if (index < 0 || index >= items.length) return false
+  const level = items[index].level
+  const end = getSubtreeEndIndex(items, index)
+  for (let i = end; i < items.length; i += 1) {
+    if (items[i].level === level) return true
+    if (items[i].level < level) return false
+  }
+  return false
+}
+
+export function moveBookmarkUp(items: readonly BookmarkItem[], index: number): BookmarkItem[] {
+  if (!canMoveBookmarkUp(items, index)) return [...items]
+  const level = items[index].level
+  let siblingIndex = index - 1
+  while (siblingIndex >= 0 && items[siblingIndex].level !== level) {
+    siblingIndex -= 1
+  }
+  if (siblingIndex < 0) return [...items]
+  return moveBookmarkSubtree(items, index, siblingIndex, 'before')
+}
+
+export function moveBookmarkDown(items: readonly BookmarkItem[], index: number): BookmarkItem[] {
+  if (!canMoveBookmarkDown(items, index)) return [...items]
+  const level = items[index].level
+  const end = getSubtreeEndIndex(items, index)
+  let siblingIndex = end
+  while (siblingIndex < items.length && items[siblingIndex].level !== level) {
+    siblingIndex += 1
+  }
+  if (siblingIndex >= items.length) return [...items]
+  return moveBookmarkSubtree(items, index, siblingIndex, 'after')
+}
+
 export function deleteBookmarkSubtree(
   items: readonly BookmarkItem[],
   index: number,

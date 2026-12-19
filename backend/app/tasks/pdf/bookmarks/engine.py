@@ -27,6 +27,10 @@ logger = logging.getLogger(__name__)
 __all__ = ["EncryptedPdf", "inspect_bookmarks", "apply_bookmarks"]
 
 _MAX_DETECTED_HEADINGS = 200
+_MAX_HEADING_SCAN_PAGES = 120
+_MAX_HEADING_SCAN_LINES = 12_000
+_MAX_HEADING_BLOCKS_PER_PAGE = 2_000
+_MAX_HEADING_SPANS_PER_LINE = 64
 _WHITESPACE_RE = re.compile(r"\s+")
 _NUMERIC_OR_PUNCT_RE = re.compile(r"^[\d\s.,:/\-–—()\[\]]+$")
 
@@ -53,34 +57,68 @@ def _normalize_hierarchy(items: list[dict[str, int | str]]) -> list[dict[str, in
 
 
 def _read_existing_bookmarks(doc: pymupdf.Document) -> list[dict[str, int | str]]:
-    """Read the document outline via ``get_toc(simple=False)`` and normalize entries."""
+    """Read the document outline via ``get_toc(simple=False)`` and validate it strictly.
+
+    The editor can only represent plain internal page destinations with bounded titles, so
+    external/unsupported destinations and oversized outlines are refused instead of being
+    silently coerced and overwritten on save.
+    """
     num_pages = doc.page_count
     raw_toc = doc.get_toc(simple=False) or []
+    if len(raw_toc) > MAX_BOOKMARKS:
+        raise InvalidRequest(
+            f"This PDF has more than {MAX_BOOKMARKS:,} existing bookmarks and cannot be edited safely."
+        )
     entries: list[dict[str, int | str]] = []
 
-    for item in raw_toc:
-        if len(entries) >= MAX_BOOKMARKS:
-            break
+    for idx, item in enumerate(raw_toc, start=1):
         if not isinstance(item, (list, tuple)) or len(item) < 3:
-            continue
+            raise InvalidRequest(f"Existing bookmark #{idx} has an unsupported structure.")
         raw_level, raw_title, raw_page = item[0], item[1], item[2]
+        dest = item[3] if len(item) > 3 else None
+        if isinstance(dest, dict):
+            kind = dest.get("kind")
+            if kind is not None:
+                try:
+                    kind_int = int(kind)
+                except (TypeError, ValueError):
+                    kind_int = -1
+                if kind_int != pymupdf.LINK_GOTO:
+                    raise InvalidRequest(
+                        f"Existing bookmark #{idx} uses an external or unsupported destination "
+                        "and cannot be edited safely."
+                    )
+            dest_page = dest.get("page")
+            if isinstance(dest_page, int) and dest_page < 0:
+                raise InvalidRequest(
+                    f"Existing bookmark #{idx} uses an external or unsupported destination "
+                    "and cannot be edited safely."
+                )
+        if (
+            isinstance(raw_page, bool)
+            or not isinstance(raw_page, int)
+            or raw_page < 1
+            or raw_page > num_pages
+        ):
+            raise InvalidRequest(
+                f"Existing bookmark #{idx} uses an external or unsupported destination "
+                "and cannot be edited safely."
+            )
         try:
-            level = max(1, int(raw_level))
-        except (TypeError, ValueError):
-            level = 1
-        try:
-            page = int(raw_page)
-        except (TypeError, ValueError):
-            page = 1
-        if num_pages > 0:
-            page = max(1, min(num_pages, page))
-        else:
-            page = 1
+            level = int(raw_level)
+        except (TypeError, ValueError) as exc:
+            raise InvalidRequest(f"Existing bookmark #{idx} has an unsupported structure.") from exc
+        if level < 1:
+            raise InvalidRequest(f"Existing bookmark #{idx} has an unsupported structure.")
 
-        title = sanitize_bookmark_title(str(raw_title or ""))[:MAX_TITLE_LENGTH]
+        title = sanitize_bookmark_title(str(raw_title or ""))
         if not title:
-            title = f"Page {page}"
-        entries.append({"level": level, "title": title, "page": page})
+            raise InvalidRequest(f"Existing bookmark #{idx} has an empty title.")
+        if len(title) > MAX_TITLE_LENGTH:
+            raise InvalidRequest(
+                f"Existing bookmark #{idx} title exceeds {MAX_TITLE_LENGTH} characters."
+            )
+        entries.append({"level": level, "title": title, "page": raw_page})
 
     return _normalize_hierarchy(entries)
 
@@ -94,24 +132,37 @@ def _detect_heading_candidates(doc: pymupdf.Document) -> list[dict[str, int | st
     size_weights: Counter[float] = Counter()
     line_records: list[tuple[int, str, float, bool]] = []
     text_pages: dict[str, set[int]] = {}
+    line_budget = _MAX_HEADING_SCAN_LINES
 
-    for page_index in range(num_pages):
+    for page_index in range(min(num_pages, _MAX_HEADING_SCAN_PAGES)):
         page_num = page_index + 1
         try:
             page_dict = doc[page_index].get_text("dict")
         except Exception:
             continue
         blocks = page_dict.get("blocks", []) if isinstance(page_dict, dict) else []
-        for block in blocks:
+        stop_scan = False
+        for block in blocks[:_MAX_HEADING_BLOCKS_PER_PAGE]:
             if not isinstance(block, dict) or block.get("type") != 0:
                 continue
-            for line in block.get("lines", []):
+            block_lines = block.get("lines", [])
+            if not isinstance(block_lines, list):
+                continue
+            for line in block_lines:
+                if line_budget <= 0:
+                    stop_scan = True
+                    break
+                line_budget -= 1
                 spans = line.get("spans", []) if isinstance(line, dict) else []
+                if not isinstance(spans, list):
+                    spans = []
                 parts: list[str] = []
                 max_size = 0.0
                 bold_chars = 0
                 total_chars = 0
-                for span in spans:
+                for span in spans[:_MAX_HEADING_SPANS_PER_LINE]:
+                    if not isinstance(span, dict):
+                        continue
                     text = str(span.get("text") or "")
                     if not text.strip():
                         if parts:
@@ -143,6 +194,10 @@ def _detect_heading_candidates(doc: pymupdf.Document) -> list[dict[str, int | st
                 rounded_max = round(max_size * 2.0) / 2.0
                 line_records.append((page_num, cleaned, rounded_max, is_bold))
                 text_pages.setdefault(cleaned.lower(), set()).add(page_num)
+            if stop_scan:
+                break
+        if stop_scan or line_budget <= 0:
+            break
 
     if not size_weights or not line_records:
         return []
@@ -193,6 +248,8 @@ def inspect_bookmarks(file_path: str, *, max_pages: int = 300) -> dict:
     doc = open_unlocked(file_path)
     try:
         num_pages = doc.page_count
+        if num_pages <= 0:
+            raise InvalidRequest("This PDF has no pages.")
         validate_source_pages(num_pages, limit=max_pages)
         has_signatures = has_digital_signature_pymupdf(doc, path=file_path)
         bookmarks = _read_existing_bookmarks(doc)
@@ -218,7 +275,11 @@ def apply_bookmarks(
     doc = open_unlocked(file_path)
     try:
         num_pages = doc.page_count
+        if num_pages <= 0:
+            raise InvalidRequest("This PDF has no pages.")
         validate_source_pages(num_pages, limit=max_pages)
+        # Refuse to overwrite outlines the editor cannot safely round-trip.
+        _read_existing_bookmarks(doc)
 
         if len(bookmarks) > MAX_BOOKMARKS:
             raise InvalidRequest(f"At most {MAX_BOOKMARKS:,} bookmarks are allowed per document.")

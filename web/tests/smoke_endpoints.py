@@ -581,6 +581,19 @@ def build_cases(pdf: bytes) -> list[Case]:
             expect_type=PDF,
         ),
         Case(
+            "pdf/bookmarks-inspect",
+            "/api/v1/bookmarks/inspect",
+            pdf_file,
+            expect_type="application/json",
+        ),
+        Case(
+            "pdf/bookmarks-apply",
+            "/api/v1/bookmarks/apply",
+            pdf_file,
+            {"bookmarks": json.dumps([{"level": 1, "title": "Smoke", "page": 1}])},
+            expect_type=PDF,
+        ),
+        Case(
             "pdf/metadata-inspect",
             "/api/v1/metadata/inspect",
             pdf_file,
@@ -890,6 +903,7 @@ OUTPUT_NAME_PREFIXES = {
     "preview",
     "flattened",
     "metadata",
+    "bookmarked",
     "scrubbed",
     "repaired",
     "edited",

@@ -44,6 +44,43 @@ def test_domain_error_keeps_status_and_code():
 
     assert raised.value.http_status == 413
     assert raised.value.code == "SCAN_TOO_LARGE"
+    assert raised.value.field is None
+
+
+def test_worker_error_preserves_optional_field():
+    from app.errors import InvalidRequest
+    from app.workers.protocol import _error
+
+    corrupt_envelope = _error(
+        "invalid",
+        "Modified PDF could not be read as a PDF. It may be corrupt or truncated.",
+        status=422,
+        code="CORRUPT_PDF",
+        field="file_b",
+    )
+    assert corrupt_envelope["error"]["field"] == "file_b"
+
+    with pytest.raises(InvalidRequest) as corrupt_raised:
+        _raise_worker_error(corrupt_envelope)
+    assert corrupt_raised.value.http_status == 422
+    assert corrupt_raised.value.code == "CORRUPT_PDF"
+    assert corrupt_raised.value.field == "file_b"
+
+    encrypted_envelope = _error(
+        "encrypted",
+        "Unlock Original PDF before comparing it.",
+        field="file_a",
+    )
+    assert encrypted_envelope["error"]["field"] == "file_a"
+
+    with pytest.raises(InvalidRequest) as encrypted_raised:
+        _raise_worker_error(encrypted_envelope)
+    assert encrypted_raised.value.http_status == 422
+    assert encrypted_raised.value.code == "ENCRYPTED_PDF"
+    assert encrypted_raised.value.field == "file_a"
+
+    plain_envelope = _error("invalid", "Bad input", status=400)
+    assert "field" not in plain_envelope["error"]
 
 
 def test_internal_worker_error_appends_the_worker_log(tmp_path):

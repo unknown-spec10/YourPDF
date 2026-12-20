@@ -850,16 +850,6 @@ export const TOOLS: Tool[] = [...PDF_TOOLS, ...IMAGE_TOOLS, ...OFFICE_TOOLS]
  */
 export const SEARCHABLE_TOOLS: Tool[] = [...TOOLS, WORKFLOWS_CHAIN_TOOL]
 
-export {
-  AGGREGATE_TOOL_HREFS,
-  buildOcrHandoffHref,
-  buildRepairHandoffHref,
-  buildUnlockHandoffHref,
-  normalizeToolRoute,
-  resolveReturnTool,
-  type ToolRouteSummary,
-} from '@/lib/toolRoutes'
-
 export interface ToolSection {
   tone: ToolTone
   label: string

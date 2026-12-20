@@ -126,6 +126,8 @@ async def domain_error_handler(request, exc: DomainError):
     content = {"detail": exc.detail or str(exc)}
     if getattr(exc, "code", None):
         content["code"] = exc.code
+    if getattr(exc, "field", None):
+        content["field"] = exc.field
     return JSONResponse(status_code=exc.http_status, content=content)
 
 

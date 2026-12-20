@@ -60,6 +60,7 @@ def rasterise_pdf_to_images(
     entry_prefix: str = "page",
     chunk_size: int = DEFAULT_RASTER_CHUNK_SIZE,
     quality: int = 85,
+    reader: PdfReader | None = None,
 ) -> FileArtifact:
     """Rasterize selected pages of a PDF in bounded chunks; return single image or ZIP artifact.
 
@@ -75,8 +76,8 @@ def rasterise_pdf_to_images(
     keep_output = False
     try:
         try:
-            reader = PdfReader(pdf_path)
-            total_pages = len(reader.pages)
+            active_reader = reader if reader is not None else PdfReader(pdf_path)
+            total_pages = len(active_reader.pages)
         except Exception:
             # A truncated/malformed upload used to surface as an unhandled PdfReadError
             # (500); /pdf-info answers the same bytes with a 400, so this route matches it.
@@ -92,7 +93,10 @@ def rasterise_pdf_to_images(
         selected = list(range(total_pages)) if is_all else target_indices
         validate_render_budget(len(selected), budget_unit)
         for idx in dict.fromkeys(selected):
-            validate_pdf_page_pixels(reader.pages[idx], dpi, page_number=idx + 1)
+            validate_pdf_page_pixels(active_reader.pages[idx], dpi, page_number=idx + 1)
+        # Release the parsed PDF object graph before Poppler rasterization begins.
+        active_reader = None
+        reader = None
 
         # Render in small chunks and write each page into the output as it arrives. Holding
         # every rendered page (a 300 DPI A4 page is ~26 MB in RGB) plus the finished ZIP was
@@ -229,8 +233,6 @@ def pdf_to_images_task(
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"File not found: {file_path}")
 
-    require_pypdf_unlocked(file_path, "Unlock this PDF before converting it to images.")
-
     tmp_dir = ensure_tmp_dir()
 
     try:
@@ -246,6 +248,9 @@ def pdf_to_images_task(
             archive_prefix="images",
             entry_prefix="page",
             quality=quality,
+            reader=require_pypdf_unlocked(
+                file_path, "Unlock this PDF before converting it to images."
+            ),
         )
     except DomainError:
         raise
@@ -357,6 +362,7 @@ def _has_valid_passthrough_trailer(path: str, img_format: str) -> bool:
 
 
 VALID_IMAGE_ROTATIONS = frozenset({0, 90, 180, 270})
+_ROTATED_JPEG_QUALITY = 92
 _CLOCKWISE_ROTATION_TRANSPOSE = {
     90: Image.Transpose.ROTATE_270,
     180: Image.Transpose.ROTATE_180,
@@ -380,10 +386,12 @@ def _prepare_image_for_img2pdf(path: str, tmp_dir: str, rotation: int = 0) -> tu
     """Return ``(ready_path, was_normalized)`` for ``img2pdf.convert``.
 
     Opaque RGB or grayscale JPEG and PNG files with ``rotation == 0`` are passed straight through
-    without decoding or re-encoding after verifying their end-of-stream trailer marker. Other
-    supported raster formats (WebP, BMP, TIFF, GIF, HEIC, AVIF), images with alpha transparency,
-    and any rotated image are normalized via Pillow with ``MAX_IMAGE_DIMENSION`` enforced before
-    decode.
+    without decoding or re-encoding after verifying their end-of-stream trailer marker. Rotated
+    opaque RGB or grayscale JPEGs are transposed via Pillow and re-encoded as high-quality JPEG
+    (``quality=92``) so ``img2pdf`` embeds compact ``DCTDecode`` streams. Other supported raster
+    formats (WebP, BMP, TIFF, GIF, HEIC, AVIF), animated images, images with alpha transparency,
+    and rotated non-JPEG images are normalized as lossless PNG with ``MAX_IMAGE_DIMENSION``
+    enforced before and after transpose.
     """
     rotation = validate_image_rotation(rotation)
     norm_path: str | None = None
@@ -404,6 +412,7 @@ def _prepare_image_for_img2pdf(path: str, tmp_dir: str, rotation: int = 0) -> tu
 
             is_animated = getattr(img, "is_animated", False)
             has_transparency = img.mode in _ALPHA_MODES or "transparency" in img.info
+            icc_profile = img.info.get("icc_profile")
             if (
                 rotation == 0
                 and img.format in _DIRECT_IMG2PDF_FORMATS
@@ -414,6 +423,14 @@ def _prepare_image_for_img2pdf(path: str, tmp_dir: str, rotation: int = 0) -> tu
                 if not _has_valid_passthrough_trailer(path, img.format):
                     raise InvalidRequest(_UNREADABLE_IMAGE_DETAIL)
                 return path, False
+
+            reencode_as_jpeg = (
+                rotation != 0
+                and img.format == "JPEG"
+                and img.mode in _DIRECT_IMG2PDF_MODES
+                and not has_transparency
+                and not is_animated
+            )
 
             if getattr(img, "n_frames", 1) > 1:
                 img.seek(0)
@@ -451,8 +468,17 @@ def _prepare_image_for_img2pdf(path: str, tmp_dir: str, rotation: int = 0) -> tu
                     owned.append(converted)
                     working = converted
 
-                norm_path = os.path.join(tmp_dir, f"norm_{uuid.uuid4()}.png")
-                working.save(norm_path, format="PNG")
+                if reencode_as_jpeg:
+                    norm_path = os.path.join(tmp_dir, f"norm_{uuid.uuid4()}.jpg")
+                    jpeg_options: dict[str, object] = {
+                        "quality": _ROTATED_JPEG_QUALITY,
+                    }
+                    if icc_profile:
+                        jpeg_options["icc_profile"] = icc_profile
+                    working.save(norm_path, format="JPEG", **jpeg_options)
+                else:
+                    norm_path = os.path.join(tmp_dir, f"norm_{uuid.uuid4()}.png")
+                    working.save(norm_path, format="PNG")
                 return norm_path, True
             finally:
                 for extra in owned:

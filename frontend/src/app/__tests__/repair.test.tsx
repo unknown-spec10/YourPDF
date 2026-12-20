@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
   routerPush: vi.fn(),
   takeFiles: vi.fn(() => Promise.resolve([])),
+  stashFile: vi.fn(() => Promise.resolve(true)),
   clearHandoff: vi.fn(),
 }))
 
@@ -23,7 +24,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
 
 vi.mock('@/lib/handoff', () => ({
   takeFiles: mocks.takeFiles,
-  stashFile: vi.fn(() => Promise.resolve(true)),
+  stashFile: mocks.stashFile,
   clearHandoff: mocks.clearHandoff,
 }))
 
@@ -89,6 +90,8 @@ describe('RepairPage', () => {
     mocks.submitJob.mockReset()
     mocks.routerPush.mockReset()
     mocks.takeFiles.mockResolvedValue([])
+    mocks.stashFile.mockReset()
+    mocks.stashFile.mockResolvedValue(true)
     mocks.clearHandoff.mockReset()
     mocks.clearHandoff.mockResolvedValue(undefined)
     window.history.replaceState({}, '', '/repair')
@@ -248,5 +251,31 @@ describe('RepairPage', () => {
 
     await waitFor(() => expect(window.location.search).toBe(''))
     expect(screen.queryByRole('button', { name: 'Change file' })).not.toBeInTheDocument()
+  })
+
+  it('clears stale return handoff error on retry via Adjust settings', async () => {
+    window.history.replaceState({}, '', '/repair?returnTo=%2Fcompress')
+    mocks.submitJob.mockResolvedValue(pdfResponse('repaired_broken.pdf'))
+    mocks.stashFile.mockRejectedValueOnce(new Error('quota exceeded'))
+
+    render(<RepairPage />)
+    await selectPdf('broken.pdf')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Repair PDF' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Continue in Compress PDF/i }))
+
+    const errorMessage =
+      'Could not prepare this file for Compress PDF — download it and open it there manually.'
+    expect(await screen.findByText(errorMessage)).toBeInTheDocument()
+
+    // Retrying via Adjust settings resets the job and clears the stale return error
+    fireEvent.click(screen.getByRole('button', { name: 'Adjust settings' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Repair PDF' }))
+
+    const continueBtn = await screen.findByRole('button', { name: /Continue in Compress PDF/i })
+    expect(screen.queryByText(errorMessage)).not.toBeInTheDocument()
+
+    fireEvent.click(continueBtn)
+    await waitFor(() => expect(mocks.routerPush).toHaveBeenCalledWith('/compress'))
   })
 })

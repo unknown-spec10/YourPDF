@@ -1,17 +1,13 @@
 'use client'
 
-import { useCallback, useState } from 'react'
+import { useState } from 'react'
 import { Key, Unlock } from 'lucide-react'
-import {
-  ReturnContinueButton,
-  ReturnHandoffError,
-  ReturnOriginBanner,
-} from '@/components/tool/ReturnHandoff'
+import { buildReturnHandoffShellProps } from '@/components/tool/ReturnHandoff'
 import ToolShell from '@/components/tool/ToolShell'
 import FormField from '@/components/tool/FormField'
 import PasswordInput from '@/components/tool/PasswordInput'
 import { useFileJob } from '@/hooks/useFileJob'
-import { useReturnToolHandoff } from '@/hooks/useToolHandoffs'
+import { useReturnHandoffLifecycle } from '@/hooks/useToolHandoffs'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { outputFileName } from '@/lib/filenames'
 import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
@@ -30,56 +26,42 @@ export default function UnlockPage() {
 
   const downloadFileName = outputFileName('unlocked', file?.name)
 
-  const {
-    returnTool,
-    isReturning,
-    returnError,
-    clearReturnError,
-    clearReturnTool,
-    handleReturnToTool,
-  } = useReturnToolHandoff({
+  const returnHandoff = useReturnHandoffLifecycle({
     excludeRoute: '/unlock',
     resultBlob: job.resultBlob,
     fileName: job.fileName,
     fallbackFileName: downloadFileName,
     resultLabel: 'unlocked PDF',
+    file,
+    setFile,
+    resetJob: job.reset,
+    onAfterFileAccepted: () => {
+      setVisibilityResetKey((k) => k + 1)
+    },
+    onAfterReset: () => {
+      setPassword('')
+      setVisibilityResetKey((k) => k + 1)
+    },
   })
 
   const handleSubmit = async () => {
     // The password is optional: restriction-only PDFs (an owner password but no open
     // password) unlock without one, and an empty field is unrepresentable over multipart.
     if (!file) return
-    clearReturnError()
+    returnHandoff.clearReturnError()
     await job.submit({ file, password })
   }
 
-  const handleFileAccepted = (nextFile: File) => {
-    if (file) {
-      clearReturnTool()
-    }
-    setFile(nextFile)
-    setVisibilityResetKey((k) => k + 1)
-  }
-
-  const handleReset = () => {
-    setFile(null)
-    setPassword('')
-    setVisibilityResetKey((k) => k + 1)
-    clearReturnTool()
-    job.reset()
-  }
-
-  const handleBatchModeChange = useCallback(
-    (active: boolean) => {
-      if (active) clearReturnTool()
-    },
-    [clearReturnTool],
-  )
-
-  const handleBatchEscalate = () => {
-    setFile(null)
-    job.reset()
-  }
+  const returnShellProps = buildReturnHandoffShellProps({
+    handoff: returnHandoff,
+    hasResultBlob: Boolean(job.resultBlob),
+    originBannerMessage: (toolName) =>
+      `Sent from ${toolName} after a password-protected PDF error. Once unlocked, you can continue directly in ${toolName}.`,
+    returnDoneMessage: (toolName) =>
+      `Your decrypted PDF is ready. Continue in ${toolName} or download it below.`,
+    standaloneDoneBody:
+      'Your decrypted PDF is ready and has no password locks. Click below to download.',
+  })
 
   return (
     <ToolShell
@@ -87,7 +69,7 @@ export default function UnlockPage() {
         title="Unlock PDF"
         subtitle="Remove passwords, encryption, and security locks from your PDF document."
         file={file}
-        onFileAccepted={handleFileAccepted}
+        onFileAccepted={returnHandoff.onFileAccepted}
         supportsBatch
         batch={{
           endpoint: '/api/v1/unlock',
@@ -95,10 +77,10 @@ export default function UnlockPage() {
           concurrency: LIGHT_BATCH_CONCURRENCY,
           operation: 'unlocked',
         }}
-        onReset={handleReset}
-        onBatchModeChange={handleBatchModeChange}
-        onBatchEscalate={handleBatchEscalate}
-        onRetry={job.reset}
+        onReset={returnHandoff.onReset}
+        onBatchModeChange={returnHandoff.onBatchModeChange}
+        onBatchEscalate={returnHandoff.onBatchEscalate}
+        onRetry={returnHandoff.onRetry}
         fileMeta="encrypted — preview locked"
         job={job}
         onSubmit={handleSubmit}
@@ -106,37 +88,13 @@ export default function UnlockPage() {
         dropzoneHint="Enter the current password to decrypt. If the PDF only restricts editing or printing, it opens without one."
         busyMessage="Decrypting PDF..."
         doneTitle="PDF Unlocked!"
-        doneBody={
-          returnTool ? (
-            <>
-              Your decrypted PDF is ready. Continue in {returnTool.name} or download it below.
-              <ReturnHandoffError error={returnError} />
-            </>
-          ) : (
-            'Your decrypted PDF is ready and has no password locks. Click below to download.'
-          )
-        }
+        doneBody={returnShellProps.doneBody}
         downloadLabel="Download Unlocked PDF"
-        doneActions={
-          returnTool && job.resultBlob ? (
-            <ReturnContinueButton
-              toolName={returnTool.name}
-              isReturning={isReturning}
-              onContinue={() => void handleReturnToTool()}
-            />
-          ) : undefined
-        }
+        doneActions={returnShellProps.doneActions}
         enablePdfPreview
         previewFileName={downloadFileName}
         errorTitle="Decryption Failed"
-        contextBanner={
-          returnTool ? (
-            <ReturnOriginBanner
-              message={`Sent from ${returnTool.name} after a password-protected PDF error. Once unlocked, you can continue directly in ${returnTool.name}.`}
-              onChangeFile={handleReset}
-            />
-          ) : null
-        }
+        contextBanner={returnShellProps.contextBanner}
         settings={
           <>
             <span className="text-[13px] font-semibold">01 — Password</span>

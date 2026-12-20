@@ -125,6 +125,18 @@ function toPoints(value: number, unit: MarginUnit): number {
   return unit === 'mm' ? value * PT_PER_MM : value
 }
 
+function formatDimensionReadout(
+  rect: NormalizedRect,
+  pageSize: { width: number; height: number },
+  unit: MarginUnit,
+): string {
+  const width = Math.max(MIN_CROP_PT, pageSize.width * (rect.x1 - rect.x0))
+  const height = Math.max(MIN_CROP_PT, pageSize.height * (rect.y1 - rect.y0))
+  return unit === 'mm'
+    ? `${(width / PT_PER_MM).toFixed(1)} × ${(height / PT_PER_MM).toFixed(1)} mm`
+    : `${Math.round(width)} × ${Math.round(height)} pt`
+}
+
 const cropPdfSubmitter = ({ file, x0, y0, x1, y1, pages }: CropPdfArgs) =>
   submitJob(
     '/api/v1/crop',
@@ -158,6 +170,8 @@ export default function CropPdfPage() {
   const leftMaskRef = useRef<HTMLDivElement | null>(null)
   const rightMaskRef = useRef<HTMLDivElement | null>(null)
   const cropFrameRef = useRef<HTMLDivElement | null>(null)
+  const desktopDimensionsRef = useRef<HTMLSpanElement | null>(null)
+  const mobileDimensionsRef = useRef<HTMLSpanElement | null>(null)
 
   const dragRef = useRef<{
     handle: HandleId
@@ -174,6 +188,8 @@ export default function CropPdfPage() {
     leftMask: HTMLDivElement | null
     rightMask: HTMLDivElement | null
     cropFrame: HTMLDivElement | null
+    desktopDimensions: HTMLSpanElement | null
+    mobileDimensions: HTMLSpanElement | null
     initialStyles: {
       topMaskHeight: string
       bottomMaskHeight: string
@@ -187,6 +203,8 @@ export default function CropPdfPage() {
       frameRight: string
       frameBottom: string
       frameLeft: string
+      desktopDimensions: string
+      mobileDimensions: string
     }
   } | null>(null)
 
@@ -226,14 +244,6 @@ export default function CropPdfPage() {
       right: (1 - crop.x1) * pageSizePt.width,
       bottom: (1 - crop.y1) * pageSizePt.height,
       left: crop.x0 * pageSizePt.width,
-    }),
-    [crop, pageSizePt],
-  )
-
-  const outputSizePt = useMemo(
-    () => ({
-      width: Math.max(MIN_CROP_PT, pageSizePt.width * (crop.x1 - crop.x0)),
-      height: Math.max(MIN_CROP_PT, pageSizePt.height * (crop.y1 - crop.y0)),
     }),
     [crop, pageSizePt],
   )
@@ -400,7 +410,14 @@ export default function CropPdfPage() {
       state.cropFrame.style.bottom = bottomPct
       state.cropFrame.style.left = leftPct
     }
-  }, [])
+    const readout = formatDimensionReadout(rect, pageSizePt, unit)
+    if (state.desktopDimensions) {
+      state.desktopDimensions.textContent = readout
+    }
+    if (state.mobileDimensions) {
+      state.mobileDimensions.textContent = readout
+    }
+  }, [pageSizePt, unit])
 
   const restoreDragPreview = useCallback((state: NonNullable<typeof dragRef.current>) => {
     if (state.rafId !== null) {
@@ -429,6 +446,12 @@ export default function CropPdfPage() {
       state.cropFrame.style.right = initialStyles.frameRight
       state.cropFrame.style.bottom = initialStyles.frameBottom
       state.cropFrame.style.left = initialStyles.frameLeft
+    }
+    if (state.desktopDimensions) {
+      state.desktopDimensions.textContent = initialStyles.desktopDimensions
+    }
+    if (state.mobileDimensions) {
+      state.mobileDimensions.textContent = initialStyles.mobileDimensions
     }
   }, [])
 
@@ -464,6 +487,8 @@ export default function CropPdfPage() {
       const leftMask = leftMaskRef.current
       const rightMask = rightMaskRef.current
       const cropFrame = cropFrameRef.current
+      const desktopDimensions = desktopDimensionsRef.current
+      const mobileDimensions = mobileDimensionsRef.current
 
       dragRef.current = {
         handle,
@@ -480,6 +505,8 @@ export default function CropPdfPage() {
         leftMask,
         rightMask,
         cropFrame,
+        desktopDimensions,
+        mobileDimensions,
         initialStyles: {
           topMaskHeight: topMask?.style.height ?? '',
           bottomMaskHeight: bottomMask?.style.height ?? '',
@@ -493,6 +520,8 @@ export default function CropPdfPage() {
           frameRight: cropFrame?.style.right ?? '',
           frameBottom: cropFrame?.style.bottom ?? '',
           frameLeft: cropFrame?.style.left ?? '',
+          desktopDimensions: desktopDimensions?.textContent ?? '',
+          mobileDimensions: mobileDimensions?.textContent ?? '',
         },
       }
     },
@@ -555,6 +584,7 @@ export default function CropPdfPage() {
         state.lastCrop.y1 !== state.startCrop.y1
       if (!changed) return
 
+      cropRef.current = state.lastCrop
       setCrop(state.lastCrop)
       setActivePreset(null)
       setEmptyFields({})
@@ -658,10 +688,7 @@ export default function CropPdfPage() {
 
   const stepAmount = unit === 'mm' ? 1 : 2
   const unitHint = unit === 'mm' ? '1 mm ≈ 2.83 pt' : '1 pt = 1/72 in'
-  const dimensionReadout =
-    unit === 'mm'
-      ? `${(outputSizePt.width / PT_PER_MM).toFixed(1)} × ${(outputSizePt.height / PT_PER_MM).toFixed(1)} mm`
-      : `${Math.round(outputSizePt.width)} × ${Math.round(outputSizePt.height)} pt`
+  const dimensionReadout = formatDimensionReadout(crop, pageSizePt, unit)
 
   const rangeError = applyScope === 'range' && !parsedRange.valid ? parsedRange.error : null
   const submitDisabled =
@@ -743,6 +770,7 @@ export default function CropPdfPage() {
             </button>
           </div>
           <span
+            ref={mobileDimensionsRef}
             data-testid="crop-mobile-dimensions"
             className="font-mono text-xs tabular-nums text-muted"
           >
@@ -939,6 +967,7 @@ export default function CropPdfPage() {
             )}
 
             <span
+              ref={desktopDimensionsRef}
               data-testid="crop-dimensions"
               className="font-mono text-xs tabular-nums text-muted"
             >

@@ -500,6 +500,9 @@ describe('CropPdfPage', () => {
       expectPct(cropFrame.style.right, 10)
       expectPct(cropFrame.style.bottom, 10)
       expectPct(cropFrame.style.left, 20)
+      // Dimension readout updates imperatively in the rAF with zero React renders; margin inputs commit on release.
+      expect(screen.getByTestId('crop-dimensions')).toHaveTextContent('420 × 560 pt')
+      expect(screen.getByLabelText('Left')).toHaveValue(60)
       expect(pageCommits).toBe(commitsBeforeMove)
       expect(mocks.pdfPageCanvasRenders).toBe(canvasRendersBeforeMove)
 
@@ -551,6 +554,7 @@ describe('CropPdfPage', () => {
       flushRaf(48)
       expectPct(rightMask.style.width, 15)
       expectPct(bottomMask.style.height, 15)
+      expect(screen.getByTestId('crop-dimensions')).toHaveTextContent('360 × 480 pt')
       fireEvent.pointerMove(seHandle, { pointerId: 4, clientX: 250, clientY: 240 })
       expect(rafCallbacks.size).toBe(1)
 
@@ -561,6 +565,7 @@ describe('CropPdfPage', () => {
       expectPct(bottomMask.style.height, 5)
       expectPct(cropFrame.style.right, 5)
       expectPct(cropFrame.style.bottom, 5)
+      expect(screen.getByTestId('crop-dimensions')).toHaveTextContent('420 × 560 pt')
       expect(pageCommits).toBe(commitsBeforeCancel)
       expect(screen.getByLabelText('Right')).toHaveValue(30)
 
@@ -578,6 +583,7 @@ describe('CropPdfPage', () => {
       fireEvent.lostPointerCapture(seHandle, { pointerId: 5 })
       expectPct(cropFrame.style.right, 5)
       expectPct(rightMask.style.width, 5)
+      expect(screen.getByTestId('crop-dimensions')).toHaveTextContent('420 × 560 pt')
       expect(pageCommits).toBe(commitsBeforeCancel)
       expect(screen.getByLabelText('Right')).toHaveValue(30)
 

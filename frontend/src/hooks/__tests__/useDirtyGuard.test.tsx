@@ -164,5 +164,32 @@ describe('useDirtyGuard', () => {
       unmount()
       expect(useAppStore.getState().dirtyWorkspace?.route).toBe('/compress')
     })
+
+    it('forwards explicit reason and custom description to the global dirty workspace store', () => {
+      function CustomReasonHarness() {
+        useDirtyGuard({
+          isDirty: true,
+          route: '/compare',
+          toolTitle: 'Compare PDF',
+          reason: 'edits',
+          fileName: 'a.pdf and b.pdf',
+          description: 'Leaving Compare PDF will discard the active comparison results.',
+        })
+        return <div>Compare</div>
+      }
+
+      const { unmount } = render(<CustomReasonHarness />)
+      expect(useAppStore.getState().dirtyWorkspace).toEqual({
+        route: '/compare',
+        toolTitle: 'Compare PDF',
+        reason: 'edits',
+        undownloadedBatchCount: 0,
+        fileName: 'a.pdf and b.pdf',
+        description: 'Leaving Compare PDF will discard the active comparison results.',
+      })
+
+      unmount()
+      expect(useAppStore.getState().dirtyWorkspace).toBeNull()
+    })
   })
 })

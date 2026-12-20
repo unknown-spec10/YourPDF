@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -555,5 +555,352 @@ describe('ToolShell mobile layout modes', () => {
       }
     })
     expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('renders mobile-bottom-bar and MobileSettingsSheet in batch mode on < lg viewports with state-aware primary actions', async () => {
+    stubMobileViewport(true)
+    URL.createObjectURL = vi.fn(() => 'blob:batch-zip')
+    URL.revokeObjectURL = vi.fn()
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+
+    let resolveFirst!: (value: Response) => void
+    let resolveSecond!: (value: Response) => void
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveFirst = resolve
+          }),
+      )
+      .mockImplementationOnce(
+        (_input: RequestInfo | URL, init?: RequestInit) =>
+          new Promise<Response>((resolve, reject) => {
+            resolveSecond = resolve
+            init?.signal?.addEventListener('abort', () => {
+              reject(new DOMException('Aborted', 'AbortError'))
+            })
+          }),
+      )
+      .mockImplementationOnce(
+        async () =>
+          new Response('%PDF-1.4-resumed', {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/pdf',
+              'Content-Disposition': 'attachment; filename="compressed_file-2.pdf"',
+            },
+          }),
+      )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const onReset = vi.fn()
+    const batchConfig = {
+      endpoint: '/api/v1/compress',
+      buildFormData: (candidate: File) => {
+        const form = new FormData()
+        form.append('file', candidate)
+        return form
+      },
+      concurrency: 2,
+      operation: 'compressed',
+    }
+
+    const makeBatchShell = (submitDisabled = false) => (
+      <ToolShell
+        icon={<span />}
+        title="Compress PDF"
+        subtitle="Reduce file size"
+        file={null}
+        onFileAccepted={vi.fn()}
+        onReset={onReset}
+        job={baseJob}
+        onSubmit={vi.fn()}
+        submitLabel="Compress PDF"
+        submitDisabled={submitDisabled}
+        submitHint="Choose a compression level"
+        escapeClears
+        supportsBatch
+        batch={batchConfig}
+        onBatchEscalate={vi.fn()}
+        settings={
+          <div>
+            <label htmlFor="batch-level">Compression level</label>
+            <input id="batch-level" type="text" defaultValue="recommended" />
+          </div>
+        }
+        busyMessage="Compressing..."
+        doneTitle="Done"
+        doneBody="Ready"
+        downloadLabel="Download PDF"
+        errorTitle="Failed"
+      />
+    )
+
+    const { rerender } = render(makeBatchShell(true))
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement
+    const files = [
+      new File(['%PDF-1.4-a'], 'file-1.pdf', { type: 'application/pdf' }),
+      new File(['%PDF-1.4-b'], 'file-2.pdf', { type: 'application/pdf' }),
+    ]
+    fireEvent.change(fileInput, { target: { files } })
+
+    const queue = await screen.findByTestId('batch-queue')
+    expect(queue.children).toHaveLength(2)
+
+    // Inline sidebar settings are hidden on < lg viewports until the sheet is opened
+    expect(screen.queryByLabelText('Compression level')).not.toBeInTheDocument()
+
+    // Batch workspace wrapper reserves bottom clearance for the fixed mobile bar
+    const batchWrapper = queue.closest('.pb-28')
+    expect(batchWrapper).not.toBeNull()
+    expect(batchWrapper).toHaveClass('lg:pb-0')
+
+    // Sticky mobile bottom bar renders Settings button + disabled Process 2 files when submitDisabled is true
+    const bottomBar = screen.getByTestId('mobile-bottom-bar')
+    const settingsBtn = within(bottomBar).getByRole('button', { name: 'Settings' })
+    const primaryBtn = within(bottomBar).getByRole('button', { name: 'Process 2 files' })
+    expect(primaryBtn).toBeDisabled()
+
+    // Tapping Settings opens MobileSettingsSheet with settings, Add more files, limits notice, and disabled footer button
+    fireEvent.click(settingsBtn)
+    const sheet = screen.getByTestId('mobile-settings-sheet')
+    expect(sheet).toHaveAttribute('open')
+    expect(within(sheet).getByLabelText('Compression level')).toBeInTheDocument()
+    expect(within(sheet).getByRole('button', { name: 'Add more files' })).toBeInTheDocument()
+    expect(within(sheet).getByText(/Settings apply to every file/)).toBeInTheDocument()
+    const footer = within(sheet).getByTestId('mobile-settings-footer')
+    expect(within(footer).getByRole('button', { name: 'Process 2 files' })).toBeDisabled()
+
+    // Pressing Escape closes only the sheet, restores focus to Settings, and keeps the batch queue intact
+    fireEvent.keyDown(sheet, { key: 'Escape' })
+    expect(sheet).not.toHaveAttribute('open')
+    expect(onReset).not.toHaveBeenCalled()
+    expect(screen.getByTestId('batch-queue').children).toHaveLength(2)
+    expect(document.activeElement).toBe(settingsBtn)
+
+    // Enable submit, re-open sheet, and click footer submit to close the sheet and start the batch
+    rerender(makeBatchShell(false))
+    fireEvent.click(settingsBtn)
+    expect(sheet).toHaveAttribute('open')
+    const enabledFooterSubmit = within(within(sheet).getByTestId('mobile-settings-footer')).getByRole(
+      'button',
+      { name: 'Process 2 files' },
+    )
+    expect(enabledFooterSubmit).toBeEnabled()
+    fireEvent.click(enabledFooterSubmit)
+    expect(sheet).not.toHaveAttribute('open')
+
+    // While running, primary action in mobile-bottom-bar transitions to Cancel
+    const cancelBtn = await within(bottomBar).findByRole('button', { name: 'Cancel' })
+    expect(cancelBtn).toBeEnabled()
+
+    // Finish first file, cancel second -> transitions to Resume 1 file
+    await act(async () => {
+      resolveFirst(
+        new Response('%PDF-1.4-done', {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/pdf',
+            'Content-Disposition': 'attachment; filename="compressed_file-1.pdf"',
+          },
+        }),
+      )
+      await Promise.resolve()
+    })
+
+    fireEvent.click(cancelBtn)
+    const resumeBtn = await within(bottomBar).findByRole('button', { name: 'Resume 1 file' })
+    expect(resumeBtn).toBeEnabled()
+
+    // Resume from mobile-bottom-bar -> transitions to Download All (.zip) once finished
+    fireEvent.click(resumeBtn)
+    const downloadAllBtn = await within(bottomBar).findByRole('button', {
+      name: 'Download All (.zip)',
+    })
+    expect(downloadAllBtn).toBeEnabled()
+    void resolveSecond
+  })
+
+  it('exposes Retry failed alongside Download All on mobile when a batch has both done and failed files', async () => {
+    stubMobileViewport(true)
+    URL.createObjectURL = vi.fn(() => 'blob:batch-zip')
+    URL.revokeObjectURL = vi.fn()
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+
+    const pdfOk = () =>
+      new Response('%PDF-1.4-resumed', {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/pdf',
+          'Content-Disposition': 'attachment; filename="compressed_file.pdf"',
+        },
+      })
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(pdfOk())
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ detail: 'Compression failed.' }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(pdfOk())
+    vi.stubGlobal('fetch', fetchMock)
+
+    const batchConfig = {
+      endpoint: '/api/v1/compress',
+      buildFormData: (candidate: File) => {
+        const form = new FormData()
+        form.append('file', candidate)
+        return form
+      },
+      concurrency: 2,
+      operation: 'compressed',
+    }
+
+    render(
+      <ToolShell
+        icon={<span />}
+        title="Compress PDF"
+        subtitle="Reduce file size"
+        file={null}
+        onFileAccepted={vi.fn()}
+        onReset={vi.fn()}
+        job={baseJob}
+        onSubmit={vi.fn()}
+        submitLabel="Compress PDF"
+        supportsBatch
+        batch={batchConfig}
+        onBatchEscalate={vi.fn()}
+        busyMessage="Compressing..."
+        doneTitle="Done"
+        doneBody="Ready"
+        downloadLabel="Download PDF"
+        errorTitle="Failed"
+      />,
+    )
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(fileInput, {
+      target: {
+        files: [
+          new File(['%PDF-1.4-a'], 'file-1.pdf', { type: 'application/pdf' }),
+          new File(['%PDF-1.4-b'], 'file-2.pdf', { type: 'application/pdf' }),
+        ],
+      },
+    })
+    expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
+
+    const bottomBar = screen.getByTestId('mobile-bottom-bar')
+    fireEvent.click(within(bottomBar).getByRole('button', { name: 'Process 2 files' }))
+
+    const downloadBtn = await within(bottomBar).findByRole('button', {
+      name: 'Download All (.zip)',
+    })
+    expect(downloadBtn).toBeEnabled()
+    const retryFailedBtn = within(bottomBar).getByRole('button', { name: 'Retry failed' })
+    expect(retryFailedBtn).toBeEnabled()
+
+    fireEvent.click(retryFailedBtn)
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
+    await waitFor(() =>
+      expect(within(bottomBar).queryByRole('button', { name: 'Retry failed' })).toBeNull(),
+    )
+    expect(within(bottomBar).getByRole('button', { name: 'Download All (.zip)' })).toBeEnabled()
+  })
+
+  it('closes MobileSettingsSheet automatically in batch mode when resizing to >= lg or clearing the batch', async () => {
+    let mediaMatches = true
+    const listeners: Array<() => void> = []
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn((query: string) => ({
+        get matches() {
+          return query.includes('1023px') ? mediaMatches : false
+        },
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn((_type: string, cb: () => void) => {
+          if (query.includes('1023px')) listeners.push(cb)
+        }),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    )
+
+    const onOpenChange = vi.fn()
+    const batchConfig = {
+      endpoint: '/api/v1/compress',
+      buildFormData: (candidate: File) => {
+        const form = new FormData()
+        form.append('file', candidate)
+        return form
+      },
+      concurrency: 2,
+      operation: 'compressed',
+    }
+
+    render(
+      <ToolShell
+        icon={<span />}
+        title="Compress PDF"
+        subtitle="Reduce file size"
+        file={null}
+        onFileAccepted={vi.fn()}
+        onReset={vi.fn()}
+        job={baseJob}
+        onSubmit={vi.fn()}
+        submitLabel="Compress PDF"
+        supportsBatch
+        batch={batchConfig}
+        onBatchEscalate={vi.fn()}
+        onMobileSettingsOpenChange={onOpenChange}
+        settings={<div>Batch settings body</div>}
+        busyMessage="Compressing..."
+        doneTitle="Done"
+        doneBody="Ready"
+        downloadLabel="Download PDF"
+        errorTitle="Failed"
+      />,
+    )
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(fileInput, {
+      target: {
+        files: [
+          new File(['%PDF-1.4-a'], 'one.pdf', { type: 'application/pdf' }),
+          new File(['%PDF-1.4-b'], 'two.pdf', { type: 'application/pdf' }),
+        ],
+      },
+    })
+    await screen.findByTestId('batch-queue')
+
+    // Open sheet on compact viewport
+    const bottomBar = screen.getByTestId('mobile-bottom-bar')
+    fireEvent.click(within(bottomBar).getByRole('button', { name: 'Settings' }))
+    expect(screen.getByTestId('mobile-settings-sheet')).toHaveAttribute('open')
+    expect(onOpenChange).toHaveBeenLastCalledWith(true)
+
+    // Resizing to >= lg closes the sheet and unmounts mobile-bottom-bar
+    act(() => {
+      mediaMatches = false
+      for (const cb of listeners) cb()
+    })
+    expect(onOpenChange).toHaveBeenLastCalledWith(false)
+    expect(screen.queryByTestId('mobile-bottom-bar')).not.toBeInTheDocument()
+
+    // Resize back to < lg, re-open sheet, and leave batch mode via Clear -> closes sheet
+    act(() => {
+      mediaMatches = true
+      for (const cb of listeners) cb()
+    })
+    fireEvent.click(within(screen.getByTestId('mobile-bottom-bar')).getByRole('button', { name: 'Settings' }))
+    expect(screen.getByTestId('mobile-settings-sheet')).toHaveAttribute('open')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear all' }))
+    expect(onOpenChange).toHaveBeenLastCalledWith(false)
+    expect(screen.queryByTestId('mobile-settings-sheet')).not.toBeInTheDocument()
   })
 })

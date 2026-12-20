@@ -52,6 +52,9 @@ export default function RepairPage() {
     file,
     setFile,
     resetJob: job.reset,
+    onAfterReset: () => {
+      setMode('auto')
+    },
   })
 
   const handleSubmit = async () => {
@@ -96,6 +99,7 @@ export default function RepairPage() {
         onBatchModeChange={returnHandoff.onBatchModeChange}
         onBatchEscalate={returnHandoff.onBatchEscalate}
         onRetry={returnHandoff.onRetry}
+        hasUnsavedChanges={mode !== 'auto'}
         fileMeta={mode === 'deep' ? 'Deep rebuild' : 'Automatic staged repair'}
         job={job}
         onSubmit={handleSubmit}

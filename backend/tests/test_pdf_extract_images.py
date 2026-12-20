@@ -19,7 +19,7 @@ from app.errors import InvalidRequest
 from app.limits import MAX_IMAGE_DIMENSION, SourceBudgetExceeded
 from app.main import app
 from app.tasks.pdf import rasterise
-from app.tasks.pdf.encrypted import EncryptedPdf
+from app.tasks.pdf.encrypted import CORRUPT_PDF_MESSAGE, EncryptedPdf
 from app.tasks.pdf.extract_images.engine import extract as extract_engine
 from app.tasks.pdf.extract_images.task import extract_pdf_images_task
 
@@ -564,6 +564,56 @@ def test_extract_engine_rejects_encrypted_pdf(tmp_path: Path):
                 "max_images": 200,
             }
         )
+
+
+def test_extract_engine_rejects_corrupt_pdf_with_422_corrupt_code(tmp_path: Path):
+    corrupt = tmp_path / "broken.pdf"
+    corrupt.write_bytes(b"%PDF-1.4\ntruncated-stream")
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+
+    with pytest.raises(InvalidRequest) as exc_info:
+        extract_engine(
+            {
+                "input_path": str(corrupt),
+                "output_dir": str(out_dir),
+                "format": "png",
+                "quality": 85,
+                "pages": "all",
+                "max_pages": 300,
+                "max_images": 200,
+            }
+        )
+
+    assert exc_info.value.http_status == 422
+    assert exc_info.value.code == "CORRUPT_PDF"
+    assert exc_info.value.detail == CORRUPT_PDF_MESSAGE
+
+
+def test_extract_endpoint_corrupt_and_encrypted_are_422(tmp_path: Path):
+    corrupt_resp = client.post(
+        "/api/v1/pdf-to-images",
+        files={"file": ("broken.pdf", b"%PDF-1.4\ntruncated-stream", "application/pdf")},
+        data={"mode": "extract", "format": "png"},
+    )
+    assert corrupt_resp.status_code == 422
+    assert corrupt_resp.json()["code"] == "CORRUPT_PDF"
+    assert corrupt_resp.json()["detail"] == CORRUPT_PDF_MESSAGE
+
+    src = _build_text_only_pdf(tmp_path / "plain.pdf")
+    enc = tmp_path / "locked.pdf"
+    doc = pymupdf.open(src)
+    doc.save(enc, encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="secret", owner_pw="owner")
+    doc.close()
+
+    enc_resp = client.post(
+        "/api/v1/pdf-to-images",
+        files={"file": ("locked.pdf", enc.read_bytes(), "application/pdf")},
+        data={"mode": "extract", "format": "png"},
+    )
+    assert enc_resp.status_code == 422
+    assert enc_resp.json()["code"] == "ENCRYPTED_PDF"
+    assert enc_resp.json()["detail"] == "Unlock this PDF before processing."
 
 
 def test_extract_worker_subprocess_single_and_zip(tmp_path: Path):

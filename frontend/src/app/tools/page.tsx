@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation'
 import AppLink from '@/components/AppLink'
 import AlertBanner from '@/components/tool/AlertBanner'
 import { stashFile, stashFiles } from '@/lib/handoff'
+import { getDragFileCount, hasDraggedFiles, isWindowDragLeave } from '@/lib/fileDrag'
 import { navigateWithGuard } from '@/lib/navigationGuard'
 import {
   MAX_BATCH_FILES,
@@ -12,8 +13,8 @@ import {
   MAX_FILE_SIZE_MB,
   MAX_TOTAL_UPLOAD_BYTES,
 } from '@/lib/limits'
+import { AGGREGATE_TOOL_HREFS } from '@/lib/toolRoutes'
 import {
-  AGGREGATE_TOOL_HREFS,
   IMAGE_TOOLS,
   OFFICE_RELATED_PDF_EXPORT_HREFS,
   OFFICE_TOOLS,
@@ -52,29 +53,6 @@ function parseCategoryParam(value: string | null): Category {
     return normalized
   }
   return 'all'
-}
-
-function hasDraggedFiles(dataTransfer: DataTransfer | null | undefined): boolean {
-  if (!dataTransfer) return false
-  if (Array.from(dataTransfer.types ?? []).includes('Files')) return true
-  if (dataTransfer.files && dataTransfer.files.length > 0) return true
-  return false
-}
-
-function getDragFileCount(dataTransfer: DataTransfer | null | undefined): number {
-  if (!dataTransfer) return 0
-  const items = dataTransfer.items
-  if (items && items.length > 0) {
-    let fileItemCount = 0
-    for (let index = 0; index < items.length; index += 1) {
-      if (items[index]?.kind === 'file') fileItemCount += 1
-    }
-    return fileItemCount > 0 ? fileItemCount : items.length
-  }
-  if (dataTransfer.files && dataTransfer.files.length > 0) {
-    return dataTransfer.files.length
-  }
-  return hasDraggedFiles(dataTransfer) ? 1 : 0
 }
 
 function getToolMaxDropFiles(tool: Tool): number {
@@ -181,7 +159,7 @@ function ToolsCatalogContent({
     }
 
     const onWindowDragLeave = (event: DragEvent) => {
-      if (event.relatedTarget === null || (event.clientX === 0 && event.clientY === 0)) {
+      if (isWindowDragLeave(event)) {
         clearDrag()
       }
     }

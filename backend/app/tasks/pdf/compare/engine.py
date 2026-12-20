@@ -10,31 +10,15 @@ import time
 
 import pymupdf
 
-from app.errors import InvalidRequest
 from app.limits import validate_source_pages
 from app.tasks.pdf.compare import align
-from app.tasks.pdf.encrypted import EncryptedPdf
+from app.tasks.pdf.encrypted import open_unlocked
 from app.tasks.pdf.textlayer import page_is_scanned
 
 # A page rewritten end to end is one rect per line. This cap keeps a pathological pair from
 # growing the JSON body past the host's response cap.
 MAX_DIFF_RECTS = 20_000
 MAX_DIFF_CHANGES = 5_000
-
-
-def _open_unlocked(path: str) -> pymupdf.Document:
-    try:
-        doc = pymupdf.open(path)
-    except Exception:
-        # Corrupt bytes reached the worker as an unhandled FileDataError and returned a 500;
-        # match the in-request siblings that answer 400 for the same upload.
-        raise InvalidRequest(
-            "This file could not be read as a PDF. It may be corrupt or truncated."
-        )
-    if doc.needs_pass and not doc.authenticate(""):
-        doc.close()
-        raise EncryptedPdf("Unlock this PDF before comparing it.")
-    return doc
 
 
 def _collect_pages(
@@ -112,8 +96,8 @@ def compare_text(
     started = time.monotonic()
     deadline = started + time_budget_sec if time_budget_sec > 0 else float("inf")
 
-    doc_a = _open_unlocked(input_a)
-    doc_b = _open_unlocked(input_b)
+    doc_a = open_unlocked(input_a)
+    doc_b = open_unlocked(input_b)
     try:
         validate_source_pages(doc_a.page_count, limit=max_pages)
         validate_source_pages(doc_b.page_count, limit=max_pages)

@@ -732,8 +732,8 @@ def test_storage_failure_is_a_server_error_without_a_path(client: TestClient, mo
         ("/api/pdf-to-markdown", {"pages": "all"}),
     ],
 )
-def test_worker_backed_tools_answer_400_for_a_malformed_pdf(client: TestClient, path, data):
-    """Passes the %PDF magic gate but cannot be opened: a 400, never a 500 with a path."""
+def test_worker_backed_tools_answer_422_for_a_malformed_pdf(client: TestClient, path, data):
+    """Passes the %PDF magic gate but cannot be opened: 422 CORRUPT_PDF, never a 500 with a path."""
     malformed = b"%PDF-1.7\nthis is not really a pdf"
     fields = {
         "file_a": ("a.pdf", malformed, "application/pdf"),
@@ -744,6 +744,7 @@ def test_worker_backed_tools_answer_400_for_a_malformed_pdf(client: TestClient, 
     else:
         files = {"file": ("a.pdf", malformed, "application/pdf")}
     response = client.post(path, files=files, data=data)
-    assert response.status_code == 400
+    assert response.status_code == 422
+    assert response.json()["code"] == "CORRUPT_PDF"
     detail = response.json()["detail"]
     assert "Traceback" not in detail and "upload_" not in detail

@@ -25,14 +25,21 @@ import ToolShell from '@/components/tool/ToolShell'
 import FormField from '@/components/tool/FormField'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
+import { useUndoRedoShortcuts } from '@/hooks/useUndoRedoShortcuts'
 import { outputFileName } from '@/lib/filenames'
 import { formatPages, pluralize } from '@/lib/format'
+import {
+  createHistoryState,
+  pushHistoryState,
+  redoHistoryState,
+  undoHistoryState,
+  type HistoryState,
+} from '@/lib/history'
 import { pdfPageCount, submitJob, API_URL, apiKeyHeaders } from '@/lib/api'
 import InlinePdfUnlockCard from '@/components/pdf/InlinePdfUnlockCard'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import {
   CanvasPositionControls,
-  isEditableElement,
   useCanvasKeyboardMovement,
   useCanvasLiveAnnouncement,
 } from '@/components/pdf/CanvasPositionControls'
@@ -92,14 +99,7 @@ type StudioTab = 'draw' | 'type' | 'upload'
 
 const MAX_FIELD_HISTORY = 50
 
-interface FieldHistoryState {
-  past: SignField[][]
-  present: SignField[]
-  future: SignField[][]
-  /** Gesture key of the last update (e.g. `move:<id>:<seq>`); consecutive updates
-   * with the same key coalesce into one undo step instead of flooding history. */
-  coalesceKey: string | null
-}
+type FieldHistoryState = HistoryState<SignField[]>
 
 type FieldHistoryAction =
   | { type: 'add'; field: SignField }
@@ -110,30 +110,17 @@ type FieldHistoryAction =
   | { type: 'redo' }
   | { type: 'reset' }
 
-const INITIAL_FIELD_HISTORY: FieldHistoryState = {
-  past: [],
-  present: [],
-  future: [],
-  coalesceKey: null,
-}
+const INITIAL_FIELD_HISTORY: FieldHistoryState = createHistoryState<SignField[]>([])
 
 function fieldHistoryReducer(
   state: FieldHistoryState,
   action: FieldHistoryAction,
 ): FieldHistoryState {
-  const pushPast = (present: SignField[]): SignField[][] => {
-    const next = [...state.past, present]
-    return next.length > MAX_FIELD_HISTORY ? next.slice(next.length - MAX_FIELD_HISTORY) : next
-  }
-
   switch (action.type) {
     case 'add':
-      return {
-        past: pushPast(state.present),
-        present: [...state.present, action.field],
-        future: [],
-        coalesceKey: null,
-      }
+      return pushHistoryState(state, [...state.present, action.field], {
+        maxSteps: MAX_FIELD_HISTORY,
+      })
     case 'update': {
       let changed = false
       const next = state.present.map((field) => {
@@ -145,60 +132,22 @@ function fieldHistoryReducer(
         return { ...field, ...action.patch }
       })
       if (!changed) return state
-      const coalesceKey = action.coalesceKey ?? null
-      if (coalesceKey !== null && coalesceKey === state.coalesceKey) {
-        return {
-          past: state.past,
-          present: next,
-          future: [],
-          coalesceKey,
-        }
-      }
-      return {
-        past: pushPast(state.present),
-        present: next,
-        future: [],
-        coalesceKey,
-      }
+      return pushHistoryState(state, next, {
+        maxSteps: MAX_FIELD_HISTORY,
+        coalesceKey: action.coalesceKey ?? null,
+      })
     }
     case 'replace':
-      return {
-        past: pushPast(state.present),
-        present: action.fields,
-        future: [],
-        coalesceKey: null,
-      }
+      return pushHistoryState(state, action.fields, { maxSteps: MAX_FIELD_HISTORY })
     case 'remove': {
       const next = state.present.filter((field) => field.id !== action.id)
       if (next.length === state.present.length) return state
-      return {
-        past: pushPast(state.present),
-        present: next,
-        future: [],
-        coalesceKey: null,
-      }
+      return pushHistoryState(state, next, { maxSteps: MAX_FIELD_HISTORY })
     }
-    case 'undo': {
-      if (state.past.length === 0) return state
-      const previous = state.past[state.past.length - 1]
-      const nextFuture = [state.present, ...state.future].slice(0, MAX_FIELD_HISTORY)
-      return {
-        past: state.past.slice(0, -1),
-        present: previous,
-        future: nextFuture,
-        coalesceKey: null,
-      }
-    }
-    case 'redo': {
-      if (state.future.length === 0) return state
-      const next = state.future[0]
-      return {
-        past: pushPast(state.present),
-        present: next,
-        future: state.future.slice(1),
-        coalesceKey: null,
-      }
-    }
+    case 'undo':
+      return undoHistoryState(state, { maxSteps: MAX_FIELD_HISTORY })
+    case 'redo':
+      return redoHistoryState(state, { maxSteps: MAX_FIELD_HISTORY })
     case 'reset':
       return INITIAL_FIELD_HISTORY
   }
@@ -1106,29 +1055,12 @@ export default function SignPage() {
     announce('Redid change')
   }, [announce, canRedo])
 
-  useEffect(() => {
-    if (!file || job.isDone) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      // While the signature studio is open, Ctrl+Z belongs to the drawing surface.
-      if (studioOpen) return
-      if (isEditableElement(event.target)) return
-      if (!(event.ctrlKey || event.metaKey)) return
-      const key = event.key.toLowerCase()
-      if (key === 'z') {
-        event.preventDefault()
-        if (event.shiftKey) {
-          handleRedo()
-        } else {
-          handleUndo()
-        }
-      } else if (key === 'y') {
-        event.preventDefault()
-        handleRedo()
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [file, job.isDone, studioOpen, handleUndo, handleRedo])
+  // While the signature studio is open, Ctrl+Z belongs to the drawing surface.
+  useUndoRedoShortcuts({
+    onUndo: handleUndo,
+    onRedo: handleRedo,
+    enabled: Boolean(file) && !job.isDone && !job.isSubmitting && !studioOpen,
+  })
 
   const handleSaveAsset = async (dataUrl: string, label: string, color: InkColorHex) => {
     try {

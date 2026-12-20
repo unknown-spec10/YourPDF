@@ -126,7 +126,11 @@ def run_inline_ocr(
         yield InlineOcrOutcome(source_path=input_path)
         return
 
-    resolved_page_count = page_count if page_count is not None else len(PdfReader(input_path).pages)
+    if page_count is not None:
+        resolved_page_count = page_count
+    else:
+        with PdfReader(input_path) as reader:
+            resolved_page_count = len(reader.pages)
     validate_render_budget(resolved_page_count, unit=budget_unit)
 
     ocr_path: str | None = None

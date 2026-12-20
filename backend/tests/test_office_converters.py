@@ -2365,17 +2365,19 @@ def test_pdf_to_xlsx_enforces_render_budget_before_inline_ocr(client, monkeypatc
 def test_pdf_to_xlsx_allows_over_render_budget_digital_pdf_without_ocr(
     client, monkeypatch, ocr_mode
 ):
+    from app.config import settings
     from app.tasks.pdf import ocr as ocr_tasks
 
     def _fail_if_ocr_called(*args, **kwargs):
         raise AssertionError("ocrmypdf must not run for digital PDFs")
 
     monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fail_if_ocr_called)
+    monkeypatch.setattr(settings, "max_render_pages", 2)
 
-    pdf_bytes = _make_text_pdf_bytes(pages=101)
+    pdf_bytes = _make_text_pdf_bytes(pages=3)
     response = client.post(
         "/api/v1/pdf-to-xlsx",
-        files={"file": ("digital_101.pdf", pdf_bytes, PDF_CT)},
+        files={"file": ("digital_over_budget.pdf", pdf_bytes, PDF_CT)},
         data={"pages": "all", "ocr_mode": ocr_mode, "preprocess": "false"},
     )
     assert response.status_code == 200, response.text
@@ -2477,6 +2479,19 @@ def test_run_inline_ocr_defense_in_depth_enforces_render_budget(tmp_path, monkey
             ocr_mode="auto",
             preprocess=True,
             language="eng",
+        ):
+            pass
+
+    # A non-default budget unit is reported in the error copy.
+    with pytest.raises(RenderBudgetExceeded, match="slides"):
+        with run_inline_ocr(
+            str(src),
+            str(tmp_path),
+            should_run=True,
+            ocr_mode="auto",
+            preprocess=False,
+            language="eng",
+            budget_unit="slides",
         ):
             pass
 

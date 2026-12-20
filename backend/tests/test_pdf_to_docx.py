@@ -1589,18 +1589,20 @@ def test_pdf_to_docx_auto_ocr_enforces_render_budget_before_ocr(client, monkeypa
 def test_pdf_to_docx_allows_over_render_budget_digital_pdf_without_ocr(
     client, monkeypatch, ocr_mode
 ):
+    from app.config import settings
     from app.tasks.pdf import ocr as ocr_tasks
 
     def _fail_if_ocr_called(*args, **kwargs):
         raise AssertionError("ocrmypdf must not run for digital PDFs")
 
     monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fail_if_ocr_called)
+    monkeypatch.setattr(settings, "max_render_pages", 2)
 
-    pdf_bytes = _make_multipage_digital_pdf(pages=101)
+    pdf_bytes = _make_multipage_digital_pdf(pages=3)
     response = _post(
         client,
         pdf_bytes,
-        name="digital_101.pdf",
+        name="digital_over_budget.pdf",
         data={"pages": "all", "ocr_mode": ocr_mode, "preprocess": "false"},
     )
     assert response.status_code == 200, response.text

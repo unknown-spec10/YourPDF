@@ -316,21 +316,27 @@ def test_run_ocrmypdf_raises_when_sidecar_file_missing(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("extra_data", "expected_snippet"),
+    ("extra_data", "expected_snippet", "forbidden_snippet"),
     [
-        ({"ocr_mode": "turbo"}, "ocr_mode"),
-        ({"output_format": "docx"}, "output_format"),
-        ({"auto_rotate": "maybe"}, "auto_rotate"),
+        ({"ocr_mode": "turbo"}, "OCR mode", "ocr_mode"),
+        ({"output_format": "docx"}, "Output format", "output_format"),
+        ({"auto_rotate": "maybe"}, "Auto-rotate", "auto_rotate"),
+        ({"preprocess": "maybe"}, "Scan cleanup", "preprocess"),
     ],
 )
-def test_ocr_endpoint_rejects_invalid_options(client: TestClient, extra_data, expected_snippet):
+def test_ocr_endpoint_rejects_invalid_options(
+    client: TestClient, extra_data, expected_snippet, forbidden_snippet
+):
     response = client.post(
         "/api/v1/ocr",
         files={"file": ("scan.pdf", _pdf(), "application/pdf")},
         data={"language": "eng", **extra_data},
     )
     assert response.status_code == 400
-    assert expected_snippet in response.json()["detail"]
+    detail = response.json()["detail"]
+    assert expected_snippet in detail
+    if forbidden_snippet:
+        assert forbidden_snippet not in detail
 
 
 def test_workflow_ocr_spec_accepts_multilang_mode_and_auto_rotate():
@@ -382,7 +388,10 @@ def test_ocr_endpoint_rejects_preprocess_with_non_skip_mode(client: TestClient, 
         data={"language": "eng", "preprocess": "true", "ocr_mode": mode},
     )
     assert response.status_code == 400
-    assert "must be 'skip'" in response.json()["detail"]
+    detail = response.json()["detail"]
+    assert "must be 'skip'" in detail
+    assert "ocr_mode" not in detail
+    assert "preprocess" not in detail
 
 
 @pytest.mark.parametrize("mode", ["force", "redo"])

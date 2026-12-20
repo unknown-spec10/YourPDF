@@ -10,42 +10,15 @@ import time
 
 import pymupdf
 
-from app.errors import InvalidRequest
 from app.limits import validate_source_pages
 from app.tasks.pdf.compare import align
-from app.tasks.pdf.encrypted import EncryptedPdf
+from app.tasks.pdf.encrypted import open_unlocked
 from app.tasks.pdf.textlayer import page_is_scanned
 
 # A page rewritten end to end is one rect per line. This cap keeps a pathological pair from
 # growing the JSON body past the host's response cap.
 MAX_DIFF_RECTS = 20_000
 MAX_DIFF_CHANGES = 5_000
-
-
-def _open_unlocked(
-    path: str,
-    *,
-    field: str | None = None,
-    label: str = "This PDF",
-) -> pymupdf.Document:
-    try:
-        doc = pymupdf.open(path)
-    except Exception:
-        # Corrupt bytes reached the worker as an unhandled FileDataError and returned a 500;
-        # match sibling PDF tools that answer 422 CORRUPT_PDF with slot attribution.
-        raise InvalidRequest(
-            f"{label} could not be read as a PDF. It may be corrupt or truncated.",
-            status_code=422,
-            code="CORRUPT_PDF",
-            field=field,
-        )
-    if doc.needs_pass and not doc.authenticate(""):
-        doc.close()
-        raise EncryptedPdf(
-            f"Unlock {label} before comparing it.",
-            field=field,
-        )
-    return doc
 
 
 def _collect_pages(
@@ -123,9 +96,9 @@ def compare_text(
     started = time.monotonic()
     deadline = started + time_budget_sec if time_budget_sec > 0 else float("inf")
 
-    doc_a = _open_unlocked(input_a, field="file_a", label="Original PDF")
+    doc_a = open_unlocked(input_a, field="file_a", label="Original PDF")
     try:
-        doc_b = _open_unlocked(input_b, field="file_b", label="Modified PDF")
+        doc_b = open_unlocked(input_b, field="file_b", label="Modified PDF")
     except Exception:
         doc_a.close()
         raise

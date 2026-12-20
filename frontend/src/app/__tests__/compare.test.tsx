@@ -1742,6 +1742,33 @@ describe('Compare page', () => {
     expect(screen.queryByTestId('inline-pdf-repair-card')).not.toBeInTheDocument()
   })
 
+  it('does not attribute a field-less server error to both compare slots', async () => {
+    const fileA = new File(['%PDF-1.4 a'], 'doc-a.pdf', { type: 'application/pdf' })
+    const fileB = new File(['%PDF-1.4 b'], 'doc-b.pdf', { type: 'application/pdf' })
+
+    mocks.submitJob.mockResolvedValueOnce({
+      ok: false,
+      status: 422,
+      headers: { get: () => 'application/json' },
+      json: async () => ({
+        detail: 'This file could not be read as a PDF. It may be corrupt or truncated.',
+        code: 'CORRUPT_PDF',
+      }),
+      blob: async () => new Blob(),
+    })
+
+    render(<ComparePage />)
+    selectFileAt(0, fileA)
+    selectFileAt(1, fileB)
+    fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
+
+    expect(
+      await screen.findByText('This file could not be read as a PDF. It may be corrupt or truncated.'),
+    ).toBeInTheDocument()
+    expect(screen.queryAllByTestId('inline-pdf-repair-card')).toHaveLength(0)
+    expect(screen.queryAllByTestId('inline-pdf-unlock-card')).toHaveLength(0)
+  })
+
   it('renders slot-targeted InlinePdfRepairCard and InlinePdfUnlockCard on server visual diff errors', async () => {
     const fileA = new File(['%PDF-1.4 a'], 'visual-a.pdf', { type: 'application/pdf' })
     const fileB = new File(['%PDF-1.4 b'], 'visual-b.pdf', { type: 'application/pdf' })

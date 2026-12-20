@@ -76,7 +76,7 @@ class JobRequestError extends Error {
 
 function errorTargetsSlot(jobError: JobError | null, code: string, slot: CompareSlot): boolean {
   if (!jobError || jobError.code !== code) return false
-  return !jobError.field || jobError.field === slot
+  return jobError.field === slot
 }
 
 interface CachedTextWindow {

@@ -8,9 +8,8 @@ from pathlib import Path
 
 import pymupdf
 
-from app.errors import InvalidRequest
 from app.limits import MAX_EXTRACTED_BYTES, MAX_EXTRACTED_IMAGES, validate_source_pages
-from app.tasks.pdf.encrypted import EncryptedPdf
+from app.tasks.pdf.encrypted import EncryptedPdf, open_unlocked
 from app.tasks.pdf.legacy_fonts import has_legacy_indic_font
 from app.tasks.pdf.markdown import emit, margins, warnings
 from app.tasks.pdf.markdown.images import ImageExtractionBudget, extract_page_images
@@ -273,19 +272,8 @@ def convert(request: dict) -> Conversion:
     max_bytes = int(request.get("max_bytes", MAX_EXTRACTED_BYTES) or 0)
     raw_pages = str(request.get("pages", "all"))
 
+    doc = open_unlocked(input_path)
     try:
-        doc = pymupdf.open(input_path)
-    except Exception:
-        # Corrupt/truncated bytes reached the worker as an unhandled FileDataError and came
-        # back a 500; the in-request siblings (pdf-info, extract-text) answer 400, so match
-        # them. The worker envelope preserves InvalidRequest's status and code.
-        raise InvalidRequest(
-            "This file could not be read as a PDF. It may be corrupt or truncated."
-        )
-    try:
-        if doc.needs_pass and not doc.authenticate(""):
-            raise EncryptedPdf("Unlock this PDF before processing.")
-
         pages = _parse_watermark_pages(raw_pages, doc.page_count)
         validate_source_pages(len(pages), limit=max_pages)
         if max_images <= 0:

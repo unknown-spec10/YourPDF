@@ -83,25 +83,40 @@ def classify_pdf_error(
     return InvalidRequest(fallback_message)
 
 
-def open_unlocked(path_or_bytes):
+def open_unlocked(
+    path_or_bytes,
+    *,
+    field: str | None = None,
+    label: str | None = None,
+):
     """Open with PyMuPDF, refusing corrupt or password-protected documents.
 
     ``pymupdf`` is imported inside the function so the parent modules can import this file (for
     the exception class) without pulling the engine's native dependency into the request process.
+    Multi-upload callers can attribute an error to a specific upload slot via ``field`` and
+    ``label``; single-file callers keep the generic copy.
     """
     import pymupdf
 
+    corrupt_message = (
+        f"{label} could not be read as a PDF. It may be corrupt or truncated."
+        if label
+        else CORRUPT_PDF_MESSAGE
+    )
     try:
         doc = pymupdf.open(path_or_bytes)
     except (pymupdf.FileDataError, RuntimeError, ValueError) as exc:
         raise InvalidRequest(
-            CORRUPT_PDF_MESSAGE,
+            corrupt_message,
             status_code=422,
             code="CORRUPT_PDF",
+            field=field,
         ) from exc
     if doc.needs_pass and not doc.authenticate(""):
         doc.close()
-        raise EncryptedPdf("Unlock this PDF before processing.")
+        if label:
+            raise EncryptedPdf(f"Unlock {label} before comparing it.", field=field)
+        raise EncryptedPdf("Unlock this PDF before processing.", field=field)
     return doc
 
 

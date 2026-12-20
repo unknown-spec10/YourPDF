@@ -990,9 +990,30 @@ def test_compare_encrypted_endpoint_is_422(client: TestClient, tmp_path):
     )
 
     assert response.status_code == 422
-    assert response.json()["code"] == "ENCRYPTED_PDF"
-    assert response.json()["field"] == "file_a"
-    assert "Original PDF" in response.json()["detail"]
+    body = response.json()
+    assert body["code"] == "ENCRYPTED_PDF"
+    assert body["field"] == "file_a"
+    assert "Original PDF" in body["detail"]
+
+
+def test_compare_visual_encrypted_endpoint_is_422(client: TestClient, tmp_path):
+    source = _encrypted(tmp_path / "locked.pdf")
+    other = _pdf(tmp_path / "other.pdf", [["page"]])
+
+    response = client.post(
+        "/api/v1/compare/visual",
+        files={
+            "file_a": _upload(source, "locked.pdf"),
+            "file_b": _upload(other, "other.pdf"),
+        },
+        data={"page_a": "0", "page_b": "0"},
+    )
+
+    assert response.status_code == 422
+    body = response.json()
+    assert body["code"] == "ENCRYPTED_PDF"
+    assert body["field"] == "file_a"
+    assert "Original PDF" in body["detail"]
 
 
 @pytest.mark.parametrize("slot,label", [("file_a", "Original PDF"), ("file_b", "Modified PDF")])

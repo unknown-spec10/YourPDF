@@ -1,3 +1,4 @@
+import { getCachedPdfMetadata, setCachedPdfMetadata } from '@/components/pdf/usePdfDocument'
 import { loadPdfjs } from '@/lib/pdfjs'
 
 // Same-origin by default: the service serves this export and the API from one container, so an
@@ -240,11 +241,26 @@ export async function pdfPageCount(
   signal?: AbortSignal,
 ): Promise<number | null> {
   if (signal?.aborted) return null
+  const cached = getCachedPdfMetadata(file)
+  if (cached) {
+    if (cached.isEncrypted) return null
+    if (cached.pageCount !== null) return cached.pageCount
+  }
   try {
     const localCount = await readLocalPdfPageCount(file, signal)
-    if (localCount !== null) return localCount
-  } catch {
-    // Fall back to server metadata lookup for encrypted/malformed PDFs or unavailable pdfjs-dist.
+    if (localCount !== null) {
+      if (!signal?.aborted) {
+        setCachedPdfMetadata(file, { pageCount: localCount, isEncrypted: false })
+      }
+      return localCount
+    }
+  } catch (reason) {
+    const err = reason as { name?: string } | undefined
+    if (!signal?.aborted && err?.name === 'PasswordException') {
+      setCachedPdfMetadata(file, { pageCount: null, isEncrypted: true })
+      return null
+    }
+    // Fall back to server metadata lookup for malformed PDFs or unavailable pdfjs-dist.
   }
   if (signal?.aborted) return null
   return fetchServerPdfPageCount(file, signal)

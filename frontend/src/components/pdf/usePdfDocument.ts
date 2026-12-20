@@ -22,6 +22,11 @@ export interface PdfDocumentState {
   loading: boolean
 }
 
+export interface PdfMetadataRecord {
+  pageCount: number | null
+  isEncrypted: boolean
+}
+
 type NonNullPdfSource = Exclude<PdfSource, null>
 type PdfLoadingTask = ReturnType<PdfjsModule['getDocument']>
 
@@ -46,6 +51,33 @@ interface CacheEntry {
 // unmount-and-remount reuses the in-flight load without tearing down the worker).
 const urlCache = new Map<string, CacheEntry>()
 const blobCache = new WeakMap<Blob, CacheEntry>()
+// Lightweight metadata cache keyed by Blob identity so probed page counts and
+// encryption status survive `releaseDocument` without pinning PDFDocumentProxy
+// instances or ArrayBuffer bytes. Replacement File instances (e.g. after inline
+// unlock) are distinct Blob objects and automatically miss.
+const metadataCache = new WeakMap<Blob, PdfMetadataRecord>()
+
+function resolveBlobForSource(source: NonNullPdfSource): Blob | null {
+  if (typeof source === 'string') {
+    return getBlobForObjectUrl(source) ?? null
+  }
+  return source
+}
+
+export function getCachedPdfMetadata(blob: Blob): PdfMetadataRecord | undefined {
+  return metadataCache.get(blob)
+}
+
+export function setCachedPdfMetadata(blob: Blob, record: PdfMetadataRecord): void {
+  metadataCache.set(blob, record)
+}
+
+function recordSourceMetadata(source: NonNullPdfSource, record: PdfMetadataRecord): void {
+  const blob = resolveBlobForSource(source)
+  if (blob) {
+    metadataCache.set(blob, record)
+  }
+}
 
 function getCachedEntry(source: NonNullPdfSource): CacheEntry | undefined {
   if (typeof source === 'string') {
@@ -133,13 +165,25 @@ function acquireDocument(source: NonNullPdfSource): CacheEntry {
       loadingTask = getDocument({ data })
     }
     entry.loadingTask = loadingTask
-    const loaded = await loadingTask.promise
-    if (entry.disposed) {
-      destroyTask(entry)
-      throw new Error('Cancelled')
+    try {
+      const loaded = await loadingTask.promise
+      if (entry.disposed) {
+        destroyTask(entry)
+        throw new Error('Cancelled')
+      }
+      entry.doc = loaded
+      recordSourceMetadata(source, {
+        pageCount: normalizePageCount(loaded?.numPages),
+        isEncrypted: false,
+      })
+      return loaded
+    } catch (reason) {
+      const err = reason as { name?: string } | undefined
+      if (!entry.disposed && err?.name === 'PasswordException') {
+        recordSourceMetadata(source, { pageCount: null, isEncrypted: true })
+      }
+      throw reason
     }
-    entry.doc = loaded
-    return loaded
   }
 
   entry.promise = load()
@@ -708,7 +752,7 @@ interface ActiveEncryptionRecord {
   encrypted: boolean
 }
 
-const ENCRYPTION_PROBE_CONCURRENCY = 2
+export const ENCRYPTION_PROBE_CONCURRENCY = 2
 
 /**
  * Shared encryption detector for multi-file workspaces (e.g. `/workflows`, batch queue).

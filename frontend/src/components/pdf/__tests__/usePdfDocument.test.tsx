@@ -15,6 +15,7 @@ vi.mock('pdfjs-dist', () => ({
 
 import PdfPagePreview from '../PdfPagePreview'
 import {
+  getCachedPdfMetadata,
   usePdfDocument,
   usePdfDocumentCache,
   usePdfEncryptedFiles,
@@ -916,6 +917,57 @@ describe('usePdfPageCount and usePdfPageCountsWithStatus', () => {
       expect(result.current.doc).toBe(secondDoc)
       expect(result.current.loading).toBe(false)
     })
+
+    unmount()
+    await flushMicrotasks()
+  })
+
+  it('caches lightweight metadata on acquireDocument resolve and PasswordException while still destroying loadingTask on release', async () => {
+    const passwordErr = Object.assign(new Error('No password given'), {
+      name: 'PasswordException',
+    })
+    const destroyByByte = new Map<number, ReturnType<typeof vi.fn>>()
+    pdf.getDocument.mockImplementation(({ data }: { data: Uint8Array }) => {
+      const destroy = vi.fn()
+      destroyByByte.set(data[0], destroy)
+      if (data[0] === 2) {
+        return { promise: Promise.reject(passwordErr), destroy }
+      }
+      return { promise: Promise.resolve(makeFakeDoc(data[0] === 1 ? 7 : 11)), destroy }
+    })
+
+    const cleanFile = new File([new Uint8Array([1])], 'clean.pdf', { type: 'application/pdf' })
+    const lockedFile = new File([new Uint8Array([2])], 'locked.pdf', { type: 'application/pdf' })
+    vi.spyOn(cleanFile, 'arrayBuffer').mockResolvedValue(new Uint8Array([1]).buffer)
+    vi.spyOn(lockedFile, 'arrayBuffer').mockResolvedValue(new Uint8Array([2]).buffer)
+
+    const { result, rerender, unmount } = renderHook(
+      ({ files }: { files: File[] }) => usePdfEncryptedFiles(files),
+      { initialProps: { files: [cleanFile, lockedFile] } },
+    )
+
+    await waitFor(() => expect(result.current.has(lockedFile)).toBe(true))
+    await waitFor(() => expect(getCachedPdfMetadata(cleanFile)).toEqual({ pageCount: 7, isEncrypted: false }))
+    expect(getCachedPdfMetadata(lockedFile)).toEqual({ pageCount: null, isEncrypted: true })
+    // releaseDocument still destroys the loadingTask so PDFDocumentProxy/ArrayBuffer are not retained.
+    expect(destroyByByte.get(1)).toHaveBeenCalledTimes(1)
+    expect(destroyByByte.get(2)).toHaveBeenCalledTimes(1)
+
+    // Inline-unlocked replacement File is a distinct Blob identity and misses until probed.
+    const unlockedReplacement = new File([new Uint8Array([3])], 'locked.pdf', {
+      type: 'application/pdf',
+    })
+    vi.spyOn(unlockedReplacement, 'arrayBuffer').mockResolvedValue(new Uint8Array([3]).buffer)
+    expect(getCachedPdfMetadata(unlockedReplacement)).toBeUndefined()
+
+    rerender({ files: [cleanFile, unlockedReplacement] })
+    await waitFor(() =>
+      expect(getCachedPdfMetadata(unlockedReplacement)).toEqual({
+        pageCount: 11,
+        isEncrypted: false,
+      }),
+    )
+    expect(destroyByByte.get(3)).toHaveBeenCalledTimes(1)
 
     unmount()
     await flushMicrotasks()

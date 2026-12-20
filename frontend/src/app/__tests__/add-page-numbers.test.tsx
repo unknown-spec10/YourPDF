@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
+  pdfPageCount: vi.fn(),
   getDocument: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
@@ -28,9 +29,13 @@ vi.mock('@/lib/handoff', () => ({
 
 vi.mock('@/lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api')>()
+  mocks.pdfPageCount.mockImplementation((file: File | Blob, signal?: AbortSignal) =>
+    actual.pdfPageCount(file, signal),
+  )
   return {
     ...actual,
     submitJob: mocks.submitJob,
+    pdfPageCount: (file: File | Blob, signal?: AbortSignal) => mocks.pdfPageCount(file, signal),
   }
 })
 
@@ -123,6 +128,11 @@ describe('/add-page-numbers workspace', () => {
       promise: Promise.resolve({ numPages: 4, getPage: vi.fn() }),
       destroy: vi.fn(),
     }))
+    mocks.pdfPageCount.mockReset()
+    mocks.pdfPageCount.mockImplementation(async (file: File | Blob, signal?: AbortSignal) => {
+      const actual = await vi.importActual<typeof import('@/lib/api')>('@/lib/api')
+      return actual.pdfPageCount(file, signal)
+    })
     mocks.submitJob.mockResolvedValue({
       ok: true,
       blob: new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
@@ -838,5 +848,261 @@ describe('/add-page-numbers workspace', () => {
         value: originalMatchMedia,
       })
     }
+  })
+
+  it('reuses BatchQueuePanel pre-scanned metadata with zero additional arrayBuffer reads on batch start', async () => {
+    const fetchMock = makeBatchFetchMock()
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<AddPageNumbersPage />)
+    const files = ['a.pdf', 'b.pdf', 'c.pdf', 'd.pdf'].map(
+      (name) => new File(['%PDF-1.4'], name, { type: 'application/pdf' }),
+    )
+    const arrayBufferSpies = files.map((f) =>
+      vi.spyOn(f, 'arrayBuffer').mockResolvedValue(new Uint8Array([37, 80, 68, 70]).buffer),
+    )
+
+    const dropzone = screen.getByRole('button', { name: /drop/i })
+    fireEvent.drop(dropzone, { dataTransfer: { files, types: ['Files'] } })
+    expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
+
+    // Wait for BatchQueuePanel's usePdfEncryptedFiles pre-scan to finish all 4 files.
+    await waitFor(() => {
+      for (const spy of arrayBufferSpies) {
+        expect(spy).toHaveBeenCalledTimes(1)
+      }
+    })
+    await waitFor(() => expect(mocks.getDocument).toHaveBeenCalledTimes(4))
+
+    for (const spy of arrayBufferSpies) spy.mockClear()
+    mocks.getDocument.mockClear()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Process 4 files' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4))
+    await waitFor(() => expect(screen.getAllByText('Done')).toHaveLength(4))
+
+    // Zero additional full-file reads or pdfjs parses on batch start.
+    for (const spy of arrayBufferSpies) {
+      expect(spy).not.toHaveBeenCalled()
+    }
+    expect(mocks.getDocument).not.toHaveBeenCalled()
+
+    const byName = new Map<string, FormData>()
+    for (const [, init] of fetchMock.mock.calls as Array<[string, RequestInit]>) {
+      const form = init.body as FormData
+      const file = form.get('file') as File
+      byName.set(file.name, form)
+    }
+    expect(byName.get('a.pdf')?.get('start_number')).toBe('1')
+    expect(byName.get('b.pdf')?.get('start_number')).toBe('5')
+    expect(byName.get('c.pdf')?.get('start_number')).toBe('9')
+    expect(byName.get('d.pdf')?.get('start_number')).toBe('13')
+    expect(byName.get('d.pdf')?.get('total_number')).toBe('16')
+  })
+
+  it('caps concurrent batch page-count parses at 2 across all active useBatchJob workers', async () => {
+    const fetchMock = makeBatchFetchMock()
+    vi.stubGlobal('fetch', fetchMock)
+
+    // Hold BatchQueuePanel's pre-scan pending so the batch starts before pre-scan finishes.
+    mocks.getDocument.mockImplementation(() => ({
+      promise: new Promise(() => {}),
+      destroy: vi.fn(),
+    }))
+
+    let activeCount = 0
+    let maxActiveCount = 0
+    const pendingResolvers: Array<() => void> = []
+    mocks.pdfPageCount.mockImplementation(
+      () =>
+        new Promise<number | null>((resolve) => {
+          activeCount += 1
+          maxActiveCount = Math.max(maxActiveCount, activeCount)
+          pendingResolvers.push(() => {
+            activeCount -= 1
+            resolve(3)
+          })
+        }),
+    )
+
+    render(<AddPageNumbersPage />)
+    dropPdfs(['f1.pdf', 'f2.pdf', 'f3.pdf', 'f4.pdf', 'f5.pdf', 'f6.pdf'])
+    expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Process 6 files' }))
+
+    // Wait for the pool to saturate at its cap of 2 despite LIGHT_BATCH_CONCURRENCY = 3.
+    await waitFor(() => expect(pendingResolvers).toHaveLength(2))
+    await Promise.resolve()
+    expect(maxActiveCount).toBe(2)
+    expect(mocks.pdfPageCount).toHaveBeenCalledTimes(2)
+
+    // Drain the pool one task at a time and assert concurrency never exceeds 2.
+    while (fetchMock.mock.calls.length < 6) {
+      const next = pendingResolvers.shift()
+      if (next) {
+        next()
+      }
+      await new Promise((r) => setTimeout(r, 5))
+      expect(maxActiveCount).toBeLessThanOrEqual(2)
+    }
+
+    await waitFor(() => expect(screen.getAllByText('Done')).toHaveLength(6))
+    expect(maxActiveCount).toBe(2)
+    expect(mocks.pdfPageCount).toHaveBeenCalledTimes(6)
+
+    const byName = new Map<string, FormData>()
+    for (const [, init] of fetchMock.mock.calls as Array<[string, RequestInit]>) {
+      const form = init.body as FormData
+      const file = form.get('file') as File
+      byName.set(file.name, form)
+    }
+    expect(byName.get('f1.pdf')?.get('start_number')).toBe('1')
+    expect(byName.get('f6.pdf')?.get('start_number')).toBe('16')
+    expect(byName.get('f6.pdf')?.get('total_number')).toBe('18')
+  })
+
+  it('skips pdfPageCount in batch mode when active slots contain only non-sequence tokens', async () => {
+    const fetchMock = makeBatchFetchMock()
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<AddPageNumbersPage />)
+    dropPdfs(['alpha.pdf', 'beta.pdf', 'gamma.pdf'])
+    expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
+    expect(
+      await screen.findByRole('switch', { name: /Continuous numbering across batch/ }),
+    ).toHaveAttribute('aria-checked', 'true')
+
+    fireEvent.change(screen.getByLabelText('Footer Center template'), {
+      target: { value: '{filename} - {date} - File {file_n} - Confidential' },
+    })
+    mocks.pdfPageCount.mockClear()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Process 3 files' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
+    await waitFor(() => expect(screen.getAllByText('Done')).toHaveLength(3))
+
+    expect(mocks.pdfPageCount).not.toHaveBeenCalled()
+    const byName = new Map<string, FormData>()
+    for (const [, init] of fetchMock.mock.calls as Array<[string, RequestInit]>) {
+      const form = init.body as FormData
+      const file = form.get('file') as File
+      byName.set(file.name, form)
+    }
+    expect(byName.get('alpha.pdf')?.get('file_n')).toBe('1')
+    expect(byName.get('beta.pdf')?.get('file_n')).toBe('2')
+    expect(byName.get('gamma.pdf')?.get('file_n')).toBe('3')
+    expect(byName.get('alpha.pdf')?.get('total_number')).toBeNull()
+  })
+
+  it('skips /api/v1/pdf-info for PasswordException PDFs in batch mode while preserving unlock error and warning banner', async () => {
+    const baseFetchMock = makeBatchFetchMock()
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => baseFetchMock(url, init))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const passwordErr = Object.assign(new Error('No password given'), {
+      name: 'PasswordException',
+    })
+    mocks.getDocument.mockImplementation((arg?: { data?: Uint8Array }) => {
+      const text = arg?.data ? new TextDecoder().decode(arg.data) : ''
+      if (text.includes('ENCRYPTED')) {
+        return {
+          promise: Promise.reject(passwordErr),
+          destroy: vi.fn(),
+        }
+      }
+      return {
+        promise: Promise.resolve({ numPages: 4, getPage: vi.fn() }),
+        destroy: vi.fn(),
+      }
+    })
+
+    render(<AddPageNumbersPage />)
+    const files = [
+      new File(['%PDF-1.4'], 'exhibit_1.pdf', { type: 'application/pdf' }),
+      new File(['%PDF-ENCRYPTED'], 'encrypted_exhibit.pdf', { type: 'application/pdf' }),
+      new File(['%PDF-1.4'], 'exhibit_3.pdf', { type: 'application/pdf' }),
+    ]
+    const dropzone = screen.getByRole('button', { name: /drop/i })
+    fireEvent.drop(dropzone, { dataTransfer: { files, types: ['Files'] } })
+
+    expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Process 3 files' }))
+
+    await waitFor(() => expect(baseFetchMock).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.getAllByText('Done')).toHaveLength(2))
+
+    // Zero /api/v1/pdf-info uploads for PasswordException PDFs.
+    expect(
+      fetchMock.mock.calls.some(([url]) => String(url).includes('/api/v1/pdf-info')),
+    ).toBe(false)
+
+    expect(
+      await screen.findByText(
+        /Could not read the page count for "encrypted_exhibit\.pdf" needed for continuous numbering\. Unlock or repair it first\./,
+      ),
+    ).toBeInTheDocument()
+    expect(
+      await screen.findByText(
+        /Excluded unreadable file "encrypted_exhibit\.pdf" from continuous sequence offsets\./,
+      ),
+    ).toBeInTheDocument()
+  })
+
+  it('aborts in-flight page-count lookups on batch cancel and does not poison pageCountCacheRef on retry', async () => {
+    const fetchMock = makeBatchFetchMock()
+    vi.stubGlobal('fetch', fetchMock)
+
+    mocks.getDocument.mockImplementation(() => ({
+      promise: new Promise(() => {}),
+      destroy: vi.fn(),
+    }))
+
+    const seenSignals: AbortSignal[] = []
+    mocks.pdfPageCount.mockImplementation(
+      (_file: File | Blob, signal?: AbortSignal) =>
+        new Promise<number | null>((resolve) => {
+          if (signal) {
+            seenSignals.push(signal)
+            if (signal.aborted) {
+              resolve(null)
+              return
+            }
+            signal.addEventListener('abort', () => resolve(null), { once: true })
+          }
+        }),
+    )
+
+    render(<AddPageNumbersPage />)
+    dropPdfs(['one.pdf', 'two.pdf', 'three.pdf'])
+    expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Process 3 files' }))
+    await waitFor(() => expect(seenSignals).toHaveLength(2))
+    expect(seenSignals.every((s) => !s.aborted)).toBe(true)
+
+    // Cancel mid-scan: all active pool AbortControllers abort immediately.
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(seenSignals.every((s) => s.aborted)).toBe(true))
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    // Retry: aborted lookups were not cached, so fresh page counts resolve cleanly.
+    mocks.pdfPageCount.mockResolvedValue(4)
+    const restartButton = await screen.findByRole('button', { name: /Resume 3 files/i })
+    fireEvent.click(restartButton)
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
+    await waitFor(() => expect(screen.getAllByText('Done')).toHaveLength(3))
+
+    const byName = new Map<string, FormData>()
+    for (const [, init] of fetchMock.mock.calls as Array<[string, RequestInit]>) {
+      const form = init.body as FormData
+      const file = form.get('file') as File
+      byName.set(file.name, form)
+    }
+    expect(byName.get('one.pdf')?.get('start_number')).toBe('1')
+    expect(byName.get('two.pdf')?.get('start_number')).toBe('5')
+    expect(byName.get('three.pdf')?.get('start_number')).toBe('9')
+    expect(byName.get('three.pdf')?.get('total_number')).toBe('12')
   })
 })

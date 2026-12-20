@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import uuid
+from typing import Unpack
 
 from app import notices
 from app.errors import DomainError, InvalidRequest
@@ -25,12 +26,12 @@ from app.tasks.common import (
 from app.tasks.pdf.encrypted import classify_pdf_error, require_pypdf_unlocked
 from app.tasks.pdf.inline_ocr import (
     InlineOcrResultBase,
+    InlineOcrTelemetryKwargs,
     run_inline_ocr,
     validate_doc_ocr_options,
 )
 from app.tasks.pdf.page_subset import select_pdf_pages
 from app.tasks.pdf.text import (
-    _pdf_text_layout,
     _pdf_text_layout_with_scanned_pages,
     validate_pdf_embedded_images,
 )
@@ -61,27 +62,13 @@ class PdfToXlsxResult(InlineOcrResultBase):
         *,
         tables_found: int = 0,
         notice_code: str | None = None,
-        ocr_applied: bool = False,
-        cleanup_applied: bool = False,
-        enhance_mode: str | None = None,
-        pages_processed: int = 0,
-        pages_skipped_digital: int = 0,
-        max_deskew_deg: float = 0.0,
-        signatures_invalidated: bool = False,
-        cleanup_skipped: bool = False,
         notice_message: str | None = None,
+        **telemetry: Unpack[InlineOcrTelemetryKwargs],
     ) -> None:
         super().__init__(
             data=data,
             download_name=download_name,
-            ocr_applied=ocr_applied,
-            cleanup_applied=cleanup_applied,
-            enhance_mode=enhance_mode,
-            pages_processed=pages_processed,
-            pages_skipped_digital=pages_skipped_digital,
-            max_deskew_deg=max_deskew_deg,
-            signatures_invalidated=signatures_invalidated,
-            cleanup_skipped=cleanup_skipped,
+            **telemetry,
         )
         self.tables_found = tables_found
         self.notice_code = notice_code
@@ -199,9 +186,11 @@ def pdf_to_xlsx_task(
                 layout, scanned_local_indices = _pdf_text_layout_with_scanned_pages(
                     subset.source_path,
                     validate_images=True,
+                    distinguish_ocr=False,
                 )
             else:
-                layout = _pdf_text_layout(subset.source_path, validate_images=True)
+                layout = None
+                validate_pdf_embedded_images(subset.source_path)
             should_run_ocr = resolved_ocr_mode == "always" or (
                 resolved_ocr_mode == "auto" and layout in ("scan", "mixed")
             )

@@ -8,8 +8,8 @@ import subprocess
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
-from typing import Any
+from dataclasses import dataclass
+from typing import TypedDict
 
 from pypdf import PdfReader
 
@@ -38,6 +38,19 @@ def validate_doc_ocr_options(
     # Language is meaningless with OCR off: don't 400 a request that never reads it.
     resolved_language = validate_ocr_language(language) if resolved_ocr_mode != "off" else "eng"
     return resolved_ocr_mode, resolved_language
+
+
+class InlineOcrTelemetryKwargs(TypedDict, total=False):
+    """Typed keyword arguments forwarded from converter result subclasses to InlineOcrResultBase."""
+
+    ocr_applied: bool
+    cleanup_applied: bool
+    enhance_mode: str | None
+    pages_processed: int
+    pages_skipped_digital: int
+    max_deskew_deg: float
+    signatures_invalidated: bool
+    cleanup_skipped: bool
 
 
 class InlineOcrResultBase(ArtifactResultBase):
@@ -83,8 +96,17 @@ class InlineOcrOutcome:
     signatures_invalidated: bool = False
     cleanup_skipped: bool = False
 
-    def telemetry_kwargs(self) -> dict[str, Any]:
-        return {k: v for k, v in asdict(self).items() if k != "source_path"}
+    def telemetry_kwargs(self) -> InlineOcrTelemetryKwargs:
+        return {
+            "ocr_applied": self.ocr_applied,
+            "cleanup_applied": self.cleanup_applied,
+            "enhance_mode": self.enhance_mode,
+            "pages_processed": self.pages_processed,
+            "pages_skipped_digital": self.pages_skipped_digital,
+            "max_deskew_deg": self.max_deskew_deg,
+            "signatures_invalidated": self.signatures_invalidated,
+            "cleanup_skipped": self.cleanup_skipped,
+        }
 
 
 @contextmanager

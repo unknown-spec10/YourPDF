@@ -764,3 +764,165 @@ def test_file_response_artifact_30mb_cuts_threadpool_reads_4x_and_cleans_up(
     assert all(size == STREAM_CHUNK_SIZE for size in read_calls)
     assert not out_file.exists()
     assert not work_dir.exists()
+
+
+def _make_detached_sig_pdf_bytes(pages: int = 2) -> bytes:
+    """Create a valid PDF carrying /Type /Sig and /ByteRange outside /AcroForm."""
+    from pypdf.generic import NumberObject
+
+    writer = PdfWriter()
+    for _ in range(pages):
+        writer.add_blank_page(width=200, height=200)
+    sig_dict = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Sig"),
+            NameObject("/ByteRange"): ArrayObject(
+                [NumberObject(0), NumberObject(10), NumberObject(20), NumberObject(30)]
+            ),
+        }
+    )
+    sig_ref = writer._add_object(sig_dict)
+    writer._root_object[NameObject("/YourPDFDetachedSig")] = sig_ref
+    buf = io.BytesIO()
+    writer.write(buf)
+    return buf.getvalue()
+
+
+def _install_pdf_reader_counter(monkeypatch):
+    """Patch PdfReader across pypdf and target modules; return list of first args per call."""
+    calls: list[object] = []
+    real_pdf_reader = pypdf.PdfReader
+
+    def counting_reader(*args, **kwargs):
+        calls.append(args[0] if args else kwargs.get("stream"))
+        return real_pdf_reader(*args, **kwargs)
+
+    monkeypatch.setattr(pypdf, "PdfReader", counting_reader)
+    monkeypatch.setattr("app.tasks.pdf.transform.PdfReader", counting_reader)
+    monkeypatch.setattr("app.tasks.pdf.annotate.PdfReader", counting_reader)
+    monkeypatch.setattr("app.tasks.pdf.rasterise.PdfReader", counting_reader)
+    monkeypatch.setattr("app.pdf_security.PdfReader", counting_reader)
+    monkeypatch.setattr("app.pdf_signatures.PdfReader", counting_reader)
+    return calls
+
+
+def test_organize_page_order_and_plan_parse_each_input_pdf_once(monkeypatch):
+    import json
+
+    signed_pdf = _make_signed_pdf_bytes(pages=2)
+    client = TestClient(app)
+
+    # 1. Single-file page_order mode: exactly 1 PdfReader call.
+    calls = _install_pdf_reader_counter(monkeypatch)
+    resp = client.post(
+        "/api/v1/organize",
+        files=[("files", ("signed.pdf", signed_pdf, "application/pdf"))],
+        data={"page_order": "2,1"},
+    )
+    assert resp.status_code == 200
+    assert resp.headers.get(notices.CODE_HEADER.lower()) == notices.SIGNATURES_INVALIDATED
+    assert len(calls) == 1
+
+    # 2. Multi-file structured plan mode: exactly 1 PdfReader call per input file (2 total).
+    calls.clear()
+    plan = json.dumps(
+        [
+            {"type": "page", "file": 0, "page": 1, "rotation": 0},
+            {"type": "page", "file": 1, "page": 2, "rotation": 90},
+        ]
+    )
+    resp_plan = client.post(
+        "/api/v1/organize",
+        files=[
+            ("files", ("first.pdf", signed_pdf, "application/pdf")),
+            ("files", ("second.pdf", signed_pdf, "application/pdf")),
+        ],
+        data={"plan": plan},
+    )
+    assert resp_plan.status_code == 200
+    assert resp_plan.headers.get(notices.CODE_HEADER.lower()) == notices.SIGNATURES_INVALIDATED
+    assert len(calls) == 2
+
+
+def test_add_page_numbers_parses_input_pdf_once(monkeypatch):
+    signed_pdf = _make_signed_pdf_bytes(pages=2)
+    calls = _install_pdf_reader_counter(monkeypatch)
+
+    client = TestClient(app)
+    resp = client.post(
+        "/api/v1/add-page-numbers",
+        files={"file": ("signed.pdf", signed_pdf, "application/pdf")},
+        data={"pages": "all"},
+    )
+    assert resp.status_code == 200
+    assert resp.headers.get(notices.CODE_HEADER.lower()) == notices.SIGNATURES_INVALIDATED
+    # Only input-file path parses count here; per-page ReportLab overlay buffers are io.BytesIO.
+    file_parses = [arg for arg in calls if isinstance(arg, (str, os.PathLike))]
+    assert len(file_parses) == 1
+
+
+def test_pdf_to_images_parses_input_pdf_once_and_releases_reader_before_poppler(monkeypatch):
+    import gc
+    import weakref
+
+    from PIL import Image
+
+    from app.tasks.pdf import rasterise as rasterise_mod
+
+    signed_pdf = _make_signed_pdf_bytes(pages=2)
+    real_pdf_reader = pypdf.PdfReader
+    reader_refs: list[weakref.ReferenceType] = []
+    calls: list[object] = []
+
+    def tracking_reader(*args, **kwargs):
+        calls.append(args[0] if args else kwargs.get("stream"))
+        inst = real_pdf_reader(*args, **kwargs)
+        reader_refs.append(weakref.ref(inst))
+        return inst
+
+    monkeypatch.setattr(pypdf, "PdfReader", tracking_reader)
+    monkeypatch.setattr("app.tasks.pdf.rasterise.PdfReader", tracking_reader)
+
+    reader_alive_during_poppler: list[bool] = []
+
+    def fake_convert(pdf_path, dpi=150, first_page=1, last_page=1, timeout=None):
+        gc.collect()
+        reader_alive_during_poppler.append(any(ref() is not None for ref in reader_refs))
+        return [Image.new("RGB", (20, 20)) for _ in range(last_page - first_page + 1)]
+
+    monkeypatch.setattr(rasterise_mod, "convert_from_path", fake_convert)
+
+    client = TestClient(app)
+    resp = client.post(
+        "/api/v1/pdf-to-images",
+        files={"file": ("doc.pdf", signed_pdf, "application/pdf")},
+        data={"format": "png", "dpi": "72", "pages": "1"},
+    )
+    assert resp.status_code == 200
+    assert len(calls) == 1
+    assert reader_alive_during_poppler == [False]
+
+
+@pytest.mark.parametrize(
+    ("pdf_bytes", "expect_sig"),
+    [
+        (_make_signed_pdf_bytes(pages=2), True),
+        (_make_detached_sig_pdf_bytes(pages=2), True),
+    ],
+    ids=["acroform_sig", "detached_byterange_sig"],
+)
+def test_protect_parses_input_pdf_once_and_preserves_signature_headers(
+    monkeypatch, pdf_bytes, expect_sig
+):
+    calls = _install_pdf_reader_counter(monkeypatch)
+    client = TestClient(app)
+    resp = client.post(
+        "/api/v1/protect",
+        files={"file": ("signed.pdf", pdf_bytes, "application/pdf")},
+        data={"password": "secret"},
+    )
+    assert resp.status_code == 200
+    if expect_sig:
+        assert resp.headers.get(notices.CODE_HEADER.lower()) == notices.SIGNATURES_INVALIDATED
+        assert resp.headers.get(notices.NOTICE_HEADER.lower())
+    assert len(calls) == 1

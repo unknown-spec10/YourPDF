@@ -97,12 +97,15 @@ def _error(
     *,
     status: int | None = None,
     code: str | None = None,
+    field: str | None = None,
 ) -> dict:
     error = {"kind": kind, "message": message}
     if status is not None:
         error["status"] = status
     if code:
         error["code"] = code
+    if field:
+        error["field"] = field
     return {"version": 1, "ok": False, "error": error}
 
 
@@ -115,7 +118,10 @@ def _run_one(handler: Handler, request_path: Path, result_path: Path) -> int:
     try:
         payload = handler(request, output_dir)
     except EncryptedPdf as exc:
-        write_result(result_path, _error("encrypted", describe_error(exc)))
+        write_result(
+            result_path,
+            _error("encrypted", describe_error(exc), field=getattr(exc, "field", None)),
+        )
         return 0
     except RenderBudgetExceeded as exc:
         write_result(
@@ -125,6 +131,7 @@ def _run_one(handler: Handler, request_path: Path, result_path: Path) -> int:
                 exc.detail or describe_error(exc),
                 status=exc.http_status,
                 code=exc.code,
+                field=exc.field,
             ),
         )
         return 0
@@ -136,6 +143,7 @@ def _run_one(handler: Handler, request_path: Path, result_path: Path) -> int:
                 exc.detail or describe_error(exc),
                 status=exc.http_status,
                 code=exc.code,
+                field=exc.field,
             ),
         )
         return 0

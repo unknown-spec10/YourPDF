@@ -59,14 +59,6 @@ class Settings(BaseSettings):
     trusted_proxies: str = Field("", validation_alias="TRUSTED_PROXIES")
 
     @property
-    def max_concurrent_api_jobs(self) -> int:
-        return self.max_concurrent_heavy_jobs
-
-    @property
-    def max_queued_api_jobs(self) -> int:
-        return self.max_queued_heavy_jobs
-
-    @property
     def cors_origins_list(self) -> list[str]:
         raw = (self.cors_origins or "").strip()
         if not raw:

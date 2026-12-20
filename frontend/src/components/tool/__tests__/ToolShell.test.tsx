@@ -3207,6 +3207,45 @@ describe('ToolShell error-state replacement recovery', () => {
     expect(screen.queryByText(/Could not send this file to Repair PDF/i)).toBeNull()
   })
 
+  it('clears recovery errors and resets the failed job when multi-file paste escalates to batch', async () => {
+    mocks.stashFile.mockRejectedValueOnce(new Error('QuotaExceededError'))
+    const callOrder: string[] = []
+    const jobReset = vi.fn(() => callOrder.push('job.reset'))
+    const onRetry = vi.fn(() => callOrder.push('onRetry'))
+    const onBatchEscalate = vi.fn(() => callOrder.push('onBatchEscalate'))
+    const onFileAccepted = vi.fn(() => callOrder.push('onFileAccepted'))
+    const damagedFile = new File(['%PDF-1.4\nbroken'], 'broken.pdf', { type: 'application/pdf' })
+    const replacementA = new File(['%PDF-1.4'], 'clean-a.pdf', { type: 'application/pdf' })
+    const replacementB = new File(['%PDF-1.4'], 'clean-b.pdf', { type: 'application/pdf' })
+
+    renderShell({
+      file: damagedFile,
+      onFileAccepted,
+      onRetry,
+      onBatchEscalate,
+      job: {
+        ...baseJob,
+        isError: true,
+        submitError: 'This file could not be read as a PDF.',
+        errorCode: 'CORRUPT_PDF',
+        reset: jobReset,
+      },
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /Repair PDF/i }))
+    expect(await screen.findByText(/Could not send this file to Repair PDF/i)).toBeInTheDocument()
+
+    fireEvent.paste(window, { clipboardData: { files: [replacementA, replacementB] } })
+
+    expect(jobReset).toHaveBeenCalledTimes(1)
+    expect(onRetry).not.toHaveBeenCalled()
+    expect(onFileAccepted).not.toHaveBeenCalled()
+    expect(onBatchEscalate).toHaveBeenCalledTimes(1)
+    expect(callOrder).toEqual(['job.reset', 'onBatchEscalate'])
+    expect(mocks.clearHandoff).toHaveBeenCalledWith('/compress')
+    expect(screen.queryByText(/Could not send this file to Repair PDF/i)).toBeNull()
+  })
+
   it('clears unlockError and resets job when pasting a valid PDF on an ENCRYPTED_PDF handoff error screen', async () => {
     mocks.stashFile.mockRejectedValueOnce(new Error('QuotaExceededError'))
     const jobReset = vi.fn()

@@ -160,7 +160,10 @@ def test_watermark_tile_string_and_bool_permissions_flag_are_400(client: TestCli
         _one(),
     )
     assert flag.status_code == 400
-    assert "permissions_flag" in flag.json()["detail"]
+    detail = flag.json()["detail"].lower()
+    assert "permissions settings" in detail
+    assert "permissions_flag" not in detail
+    assert "bitmask" not in detail
 
 
 def test_watermark_and_numbers_reach_the_final_pdf(client: TestClient):

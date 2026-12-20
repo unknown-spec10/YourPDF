@@ -42,6 +42,7 @@ import { formatFileRejectionNotice } from '@/lib/fileRejections'
 import { outputFileName } from '@/lib/filenames'
 import { handoffResultFile, handoffResultFiles } from '@/lib/chainHandoff'
 import { clearHandoff, stashFile, takeFiles } from '@/lib/handoff'
+import { isEditableTarget } from '@/lib/keyboard'
 import { normalizeToolRoute, resolveReturnTool } from '@/lib/toolRoutes'
 import {
   MAX_BATCH_FILES,
@@ -365,25 +366,6 @@ function fileSignature(candidate: File): string {
 
 function isInteractiveTarget(target: EventTarget | null): boolean {
   return target instanceof Element && Boolean(target.closest(INTERACTIVE_SELECTOR))
-}
-
-function isEditableTarget(target: EventTarget | null): boolean {
-  const element =
-    target instanceof HTMLElement
-      ? target
-      : target instanceof Node
-        ? target.parentElement
-        : null
-  if (!element) return false
-  if (
-    element.tagName === 'INPUT' ||
-    element.tagName === 'TEXTAREA' ||
-    element.tagName === 'SELECT' ||
-    element.isContentEditable
-  ) {
-    return true
-  }
-  return Boolean(element.closest('[contenteditable="true"], [contenteditable=""]'))
 }
 
 function hasBlockingShellOverlay(): boolean {
@@ -1013,7 +995,6 @@ export default function ToolShell({
       onFileAccepted,
       onFilesAccepted,
       route,
-      onBatchEscalate,
     ],
   )
 
@@ -1403,6 +1384,10 @@ export default function ToolShell({
       }
       if (batchEnabled && incoming.length > 1) {
         const applyBatch = () => {
+          clearRecoveryErrors()
+          if (isError) {
+            ;(job.reset ?? onRetry)?.()
+          }
           void clearHandoff(route)
           batchJob.addFiles(incoming)
           if (selected[0]) {
@@ -1456,6 +1441,10 @@ export default function ToolShell({
       route,
       onBatchEscalate,
       title,
+      clearRecoveryErrors,
+      isError,
+      job.reset,
+      onRetry,
       editorMode,
     ],
   )

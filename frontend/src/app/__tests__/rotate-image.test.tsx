@@ -69,9 +69,9 @@ describe('RotateImagePage', () => {
   })
 
   it('enables submission at 0 degrees when Flip Vertical is toggled and sends flip_vertical=true', async () => {
-    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
-      makeBinaryResponse('image/png', 'rotated_photo.png'),
-    )
+    const fetchMock = vi.fn<
+      (url: string, init?: RequestInit) => Promise<ReturnType<typeof makeBinaryResponse>>
+    >(async () => makeBinaryResponse('image/png', 'rotated_photo.png'))
     vi.stubGlobal('fetch', fetchMock)
 
     render(<RotateImagePage />)
@@ -104,9 +104,9 @@ describe('RotateImagePage', () => {
   })
 
   it('updates live preview for custom angle + horizontal flip, shows conditional corner fill, and resets', async () => {
-    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
-      makeBinaryResponse('image/jpeg', 'rotated_horizon.jpg'),
-    )
+    const fetchMock = vi.fn<
+      (url: string, init?: RequestInit) => Promise<ReturnType<typeof makeBinaryResponse>>
+    >(async () => makeBinaryResponse('image/jpeg', 'rotated_horizon.jpg'))
     vi.stubGlobal('fetch', fetchMock)
 
     render(<RotateImagePage />)

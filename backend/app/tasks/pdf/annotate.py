@@ -1353,8 +1353,7 @@ def add_page_numbers_task(
     try:
         # Shared 422/ENCRYPTED_PDF gate (UI branches on the code, not prose);
         # also maps unreadable bytes to an actionable 400 instead of a 500.
-        require_pypdf_unlocked(file_path, "Unlock this PDF before adding page numbers.")
-        reader = PdfReader(file_path)
+        reader = require_pypdf_unlocked(file_path, "Unlock this PDF before adding page numbers.")
         total_pages = len(reader.pages)
         validate_source_pages(total_pages)
         signatures_invalidated = has_digital_signature_reader(reader, file_path)

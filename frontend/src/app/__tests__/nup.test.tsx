@@ -25,8 +25,12 @@ vi.mock('@/lib/api', async (importOriginal) => {
   }
 })
 
+let mockPageCount = 12
+
 const mockDoc = {
-  numPages: 12,
+  get numPages() {
+    return mockPageCount
+  },
   getPage: vi.fn().mockResolvedValue({
     getViewport: () => ({ width: 842, height: 595 }),
   }),
@@ -35,13 +39,13 @@ const mockDoc = {
 vi.mock('@/components/pdf/usePdfDocument', () => ({
   usePdfDocument: (source: unknown) => ({
     doc: source ? mockDoc : null,
-    pageCount: source ? 12 : 0,
+    pageCount: source ? mockPageCount : 0,
     error: null,
     isEncrypted: false,
     loading: false,
   }),
   usePdfPageCount: (source: unknown) => ({
-    pageCount: source ? 12 : null,
+    pageCount: source ? mockPageCount : null,
     loading: false,
     error: null,
     isEncrypted: false,
@@ -69,6 +73,7 @@ function makePdfFile(name = 'slides.pdf'): File {
 
 describe('NupPage (/nup)', () => {
   beforeEach(() => {
+    mockPageCount = 12
     mockSubmitJob.mockReset()
     mockThumbMount.mockReset()
     mockThumbUnmount.mockReset()
@@ -346,6 +351,26 @@ describe('NupPage (/nup)', () => {
     })
     const batchSubmit = screen.getByRole('button', { name: /Run 2 files|Process 2 files|Start batch/i })
     expect(batchSubmit).not.toBeDisabled()
+  })
+
+  it('shows an inline 300-page limit error and disables Create N-up PDF when source PDF exceeds 300 pages', async () => {
+    mockPageCount = 350
+    const { container } = render(<NupPage />)
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(fileInput, { target: { files: [makePdfFile('giant-deck.pdf')] } })
+
+    const alertText = await screen.findByText(
+      'This PDF has 350 pages, which exceeds the 300-page limit for N-up layout.',
+    )
+    expect(alertText.closest('[role="alert"]')).toBeInTheDocument()
+
+    const submitBtn = screen.getByRole('button', { name: 'Create N-up PDF' })
+    expect(submitBtn).toBeDisabled()
+
+    // Narrowing the page range does not bypass the source PDF page cap (mirrors backend engine)
+    fireEvent.change(screen.getByLabelText('Pages'), { target: { value: '1-4' } })
+    expect(submitBtn).toBeDisabled()
+    expect(mockSubmitJob).not.toHaveBeenCalled()
   })
 
 })

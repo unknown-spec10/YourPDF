@@ -100,6 +100,7 @@ export default function FlattenPage() {
         onReset={handleReset}
         onBatchEscalate={handleBatchEscalate}
         onRetry={job.reset}
+        hasUnsavedChanges={mode !== 'all' || !flattenForms || !flattenAnnotations}
         fileMeta={fileMeta}
         job={job}
         onSubmit={handleSubmit}

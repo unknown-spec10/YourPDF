@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp } from 'lucide-react'
+import { isEditableTarget } from '@/lib/keyboard'
 import type { NormalizedRect } from './PdfCanvasViewer'
 
 export const MIN_RECT_SIZE = 0.004
@@ -127,14 +128,7 @@ export function createCenteredNormalizedRect(
 }
 
 export function isEditableElement(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false
-  const tag = target.tagName
-  return (
-    tag === 'INPUT' ||
-    tag === 'TEXTAREA' ||
-    tag === 'SELECT' ||
-    target.isContentEditable
-  )
+  return isEditableTarget(target)
 }
 
 export interface UseCanvasKeyboardMovementOptions {

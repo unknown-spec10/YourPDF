@@ -14,8 +14,10 @@ import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
 import { IMAGE_ACCEPT } from '@/lib/uploads'
 import {
   appendBaseWatermarkFormData,
+  getWatermarkSubmitHint,
   POSITION_LABEL,
   previewFontSize,
+  selectMobileWatermarkMode,
   type BaseWatermarkArgs,
   type WatermarkColorOption,
   type WatermarkMode,
@@ -200,6 +202,7 @@ export default function WatermarkImagePage() {
     defaultBold: true,
   })
   const job = useFileJob<WatermarkImageArgs>(watermarkImageSubmitter)
+  const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false)
 
   const handleSubmit = async () => {
     if (!file || !watermark.hasWatermarkContent) return
@@ -211,17 +214,27 @@ export default function WatermarkImagePage() {
 
   const handleReset = () => {
     setFile(null)
+    setMobileSettingsOpen(false)
     job.reset()
     watermark.resetWatermark()
   }
 
   const handleBatchEscalate = () => {
     setFile(null)
+    setMobileSettingsOpen(false)
     job.reset()
   }
 
+  const handleMobileModeSelect = (nextMode: WatermarkMode) => {
+    selectMobileWatermarkMode(nextMode, {
+      imageFile: watermark.imageFile,
+      setMode: watermark.setMode,
+      setMobileSettingsOpen,
+    })
+  }
+
   const positionLabel = watermark.tile ? 'Mosaic (Tile)' : POSITION_LABEL[watermark.position]
-  const hasUnsavedChanges = Boolean(file) && !job.isDone && watermark.isModified
+  const hasUnsavedChanges = watermark.isModified
 
   return (
     <ToolShell
@@ -250,12 +263,15 @@ export default function WatermarkImagePage() {
       onSubmit={handleSubmit}
       submitLabel="Apply watermark"
       submitDisabled={!watermark.hasWatermarkContent || !watermark.isHexValid}
+      submitHint={getWatermarkSubmitHint(watermark.mode, watermark.hasWatermarkContent)}
       busyMessage="Stamping watermark on image..."
       doneTitle="Watermarking complete"
       doneBody="Your watermarked image is ready. Preview it below, then download."
       downloadLabel="Download image"
       mobileLayout="canvas-first"
       mobileSettingsLabel="Watermark settings"
+      mobileSettingsOpen={mobileSettingsOpen}
+      onMobileSettingsOpenChange={setMobileSettingsOpen}
       mobileQuickBar={
         <MobileQuickBar
           testId="watermark-image-mobile-quick-bar"
@@ -265,13 +281,13 @@ export default function WatermarkImagePage() {
         >
           <MobileQuickPill
             pressed={watermark.mode === 'text'}
-            onClick={() => watermark.setMode('text')}
+            onClick={() => handleMobileModeSelect('text')}
           >
             Text
           </MobileQuickPill>
           <MobileQuickPill
             pressed={watermark.mode === 'image'}
-            onClick={() => watermark.setMode('image')}
+            onClick={() => handleMobileModeSelect('image')}
           >
             Image
           </MobileQuickPill>

@@ -88,12 +88,17 @@ def _raise_worker_error(payload: dict, log_path: Path | None = None) -> None:
     error = payload.get("error") or {}
     kind = error.get("kind")
     message = str(error.get("message") or "").strip()
+    raw_field = error.get("field")
+    error_field = (
+        str(raw_field).strip() if isinstance(raw_field, str) and raw_field.strip() else None
+    )
 
     if kind == "encrypted":
         raise InvalidRequest(
             message or "Unlock this PDF before processing.",
             status_code=422,
             code="ENCRYPTED_PDF",
+            field=error_field,
         )
     if kind == "render_budget":
         status = error.get("status")
@@ -102,6 +107,7 @@ def _raise_worker_error(payload: dict, log_path: Path | None = None) -> None:
             message or "The document exceeded the render budget.",
             status_code=int(status) if status else None,
             code=str(code) if code else None,
+            field=error_field,
         )
     if kind == "invalid":
         status = error.get("status")
@@ -110,6 +116,7 @@ def _raise_worker_error(payload: dict, log_path: Path | None = None) -> None:
             message or "The document could not be processed.",
             status_code=int(status) if status else None,
             code=str(code) if code else None,
+            field=error_field,
         )
     if kind == "internal" and log_path is not None:
         # The worker prints its traceback to this log. It stays in the server log: `main.py`

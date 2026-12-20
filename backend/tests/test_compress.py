@@ -1186,3 +1186,72 @@ def test_ghostscript_commands_pass_dsafer_in_preset_and_target_modes(tmp_path: P
     for invoked in seen_cmds:
         assert "-dSAFER" in invoked
         assert invoked.index("-dSAFER") < invoked.index("-sDEVICE=pdfwrite")
+
+
+def test_compress_pdf_artifact_cleanup_paths_and_download_name(tmp_path: Path, monkeypatch):
+    import app.tasks.pdf.compress as compress
+
+    # 1. Target already met (use_original fallback)
+    src_small = tmp_path / "small.pdf"
+    original_small = _pdf()
+    src_small.write_bytes(original_small)
+    res_small = compress_pdf_task(
+        str(src_small), "medium", original_filename="report.pdf", target_kb=10_000
+    )
+    assert res_small.artifact is not None
+    assert res_small.artifact.cleanup_paths == (res_small.artifact.path,)
+    assert res_small.download_name == "compressed_report.pdf"
+    assert res_small.artifact.download_name == "compressed_report.pdf"
+    assert res_small.notice_code == "TARGET_ALREADY_MET"
+    assert not src_small.exists()
+    res_small.artifact.cleanup()
+    assert not Path(res_small.artifact.path).exists()
+
+    # 2. Target ladder where final_path differs from output_path
+    src_big = tmp_path / "big.pdf"
+    original_big = _big_pdf(100_000)
+    src_big.write_bytes(original_big)
+    ladder_out = tmp_path / "ladder_win.pdf"
+
+    def fake_compress_to_target(
+        file_path, orig_size, target_bytes, output_dir, *, grayscale=False, linearize=False
+    ):
+        ladder_out.write_bytes(b"%PDF-1.4\n" + b"x" * 10_000)
+        return str(ladder_out), True, "dpi=95", None
+
+    monkeypatch.setattr(compress, "_compress_to_target", fake_compress_to_target)
+    res_ladder = compress_pdf_task(
+        str(src_big), "medium", original_filename="report.pdf", target_kb=30
+    )
+    assert res_ladder.artifact is not None
+    assert res_ladder.artifact.path == str(ladder_out)
+    assert res_ladder.artifact.cleanup_paths == (str(ladder_out),)
+    assert res_ladder.download_name == "compressed_report.pdf"
+    assert res_ladder.notice_code is None
+    assert not src_big.exists()
+    res_ladder.artifact.cleanup()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_compress_pdf_failed_os_replace_cleans_up_temp_files(tmp_path: Path, monkeypatch):
+    import app.tasks.pdf.compress as compress
+
+    source = tmp_path / "already_opt.pdf"
+    original = _image_pdf()
+    source.write_bytes(original)
+
+    def fake_run_tool(cmd, timeout):
+        output = next(part.split("=", 1)[1] for part in cmd if part.startswith("-sOutputFile="))
+        Path(output).write_bytes(b"%PDF-1.4\n" + b"x" * (len(original) + 100))
+
+    def failing_replace(src, dst):
+        raise OSError("simulated replace failure")
+
+    monkeypatch.setattr(compress, "_resolve_ghostscript_binary", lambda: "gs")
+    monkeypatch.setattr(compress, "run_tool", fake_run_tool)
+    monkeypatch.setattr(compress.os, "replace", failing_replace)
+
+    with pytest.raises(OSError, match="simulated replace failure"):
+        compress_pdf_task(str(source), "medium", original_filename="report.pdf")
+
+    assert list(tmp_path.iterdir()) == []

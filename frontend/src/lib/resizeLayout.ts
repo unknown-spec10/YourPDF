@@ -1,7 +1,7 @@
 /**
  * Pure client-side PDF page-resize geometry, unit conversions, and option definitions.
  *
- * Mirrors `backend/app/tasks/pdf/resize.py` so the live target-canvas preview on
+ * Mirrors `backend/app/tasks/pdf/resize/spec.py` so the live target-canvas preview on
  * `/resize-pdf` and validation in Custom Workflows match server-generated PDF geometry.
  */
 

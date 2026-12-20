@@ -18,7 +18,7 @@ import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { outputFileName } from '@/lib/filenames'
 import { formatPages } from '@/lib/format'
-import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
+import { BATCH_CONCURRENCY } from '@/lib/limits'
 import { DEFAULT_PAGE_SIZE_PT, parseNonNegativePt } from '@/lib/pageGeometry'
 import { parsePageSpec } from '@/lib/pageRanges'
 import {
@@ -352,7 +352,7 @@ export default function ResizePdfPage() {
             margin: parsedMargin.error ? 0 : parsedMargin.value,
             pages: pagesTrimmed || 'all',
           }),
-        concurrency: LIGHT_BATCH_CONCURRENCY,
+        concurrency: BATCH_CONCURRENCY,
         operation: 'resized',
       }}
       onReset={handleReset}

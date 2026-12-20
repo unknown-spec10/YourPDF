@@ -4,6 +4,7 @@ import { detailToMessage, messageForStatus } from '@/hooks/useFileJob'
 import {
   NETWORK_ERROR_MESSAGE,
   errorCodeFrom,
+  errorFieldFrom,
   errorMessageFor,
   networkErrorMessage,
   parseJobError,
@@ -169,6 +170,30 @@ describe('parseJobError and errorCodeFrom', () => {
     } as unknown as Response
 
     await expect(errorMessageFor(response)).resolves.toBe('Password required')
+  })
+
+  it('extracts a non-empty string field and includes it in parseJobError when present', async () => {
+    expect(errorFieldFrom({ field: 'file_b' })).toBe('file_b')
+    expect(errorFieldFrom({ field: '  file_a  ' })).toBe('file_a')
+    expect(errorFieldFrom({ field: '' })).toBeNull()
+    expect(errorFieldFrom({ field: 123 })).toBeNull()
+    expect(errorFieldFrom(['file_a'])).toBeNull()
+    expect(errorFieldFrom(null)).toBeNull()
+
+    const response = {
+      status: 422,
+      json: async () => ({
+        detail: 'Modified PDF could not be read as a PDF. It may be corrupt or truncated.',
+        code: 'CORRUPT_PDF',
+        field: 'file_b',
+      }),
+    } as unknown as Response
+
+    await expect(parseJobError(response)).resolves.toEqual({
+      message: 'Modified PDF could not be read as a PDF. It may be corrupt or truncated.',
+      code: 'CORRUPT_PDF',
+      field: 'file_b',
+    })
   })
 
   it('maps unexpected network exceptions to plain recovery copy', () => {

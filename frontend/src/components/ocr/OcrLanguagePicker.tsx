@@ -102,7 +102,7 @@ export default function OcrLanguagePicker({
       }}
     >
       <div
-        className={`rounded-lg border border-border bg-surface transition-colors focus-within:border-accent ${
+        className={`rounded-lg border border-border bg-surface transition-colors focus-within:border-accent focus-within:ring-2 focus-within:ring-ring ${
           compact ? 'p-1.5' : 'p-2.5'
         } ${disabled ? 'cursor-not-allowed opacity-50' : ''}`}
       >

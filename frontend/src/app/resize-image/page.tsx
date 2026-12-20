@@ -390,7 +390,7 @@ export default function ResizeImagePage() {
                     placeholder="Auto"
                     value={width}
                     onChange={(e) => handleWidthChange(e.target.value)}
-                    className="w-full h-11 px-3.5 rounded-lg border border-input-border bg-surface text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-sm tabular-nums"
+                    className="w-full h-11 px-3.5 rounded-lg border border-input-border bg-surface text-foreground placeholder:text-muted focus-ring focus:border-accent transition-colors text-sm tabular-nums"
                   />
                 </div>
                 <div className="flex flex-col gap-1.5 min-w-0">
@@ -403,7 +403,7 @@ export default function ResizeImagePage() {
                     placeholder="Auto"
                     value={height}
                     onChange={(e) => handleHeightChange(e.target.value)}
-                    className="w-full h-11 px-3.5 rounded-lg border border-input-border bg-surface text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-sm tabular-nums"
+                    className="w-full h-11 px-3.5 rounded-lg border border-input-border bg-surface text-foreground placeholder:text-muted focus-ring focus:border-accent transition-colors text-sm tabular-nums"
                   />
                 </div>
               </div>
@@ -441,7 +441,7 @@ export default function ResizeImagePage() {
                     max={MAX_RESIZE_PERCENTAGE}
                     value={percentageInput}
                     onChange={(e) => setPercentageInput(e.target.value)}
-                    className="w-20 h-8 px-2 rounded-lg border border-input-border bg-surface text-foreground text-right text-sm font-semibold tabular-nums focus:outline-none focus:border-accent transition-colors"
+                    className="w-20 h-8 px-2 rounded-lg border border-input-border bg-surface text-foreground text-right text-sm font-semibold tabular-nums focus-ring focus:border-accent transition-colors"
                   />
                   <span className="text-[13px] font-semibold text-muted">%</span>
                 </div>

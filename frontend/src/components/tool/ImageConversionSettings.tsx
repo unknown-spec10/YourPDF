@@ -172,7 +172,7 @@ export default function ImageConversionSettings({
               aria-label={`${unitLabel} to render`}
               aria-invalid={Boolean(pagesError) || undefined}
               aria-describedby={pagesError ? `${pagesErrorId} ${pagesHintId}` : pagesHintId}
-              className={`h-10 w-full rounded-lg border bg-transparent px-3 font-mono text-[13px] outline-none transition-colors ${
+              className={`h-10 w-full rounded-lg border bg-transparent px-3 font-mono text-[13px] focus-ring transition-colors ${
                 pagesError
                   ? 'border-danger focus:border-danger'
                   : 'border-input-border focus:border-accent'

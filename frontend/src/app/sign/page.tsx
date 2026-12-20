@@ -423,7 +423,7 @@ function DrawStudio({
           onChange={(e) => setLabel(e.target.value)}
           placeholder={kind === 'initials' ? 'Label (e.g. AM)' : 'Label (e.g. Alex Morgan)'}
           maxLength={40}
-          className="h-9 flex-1 min-w-0 rounded-lg border border-input-border bg-surface px-2.5 text-xs text-foreground placeholder:text-muted focus:border-accent focus:outline-none"
+          className="h-9 flex-1 min-w-0 rounded-lg border border-input-border bg-surface px-2.5 text-xs text-foreground placeholder:text-muted focus:border-accent focus-ring"
         />
         <button
           type="button"
@@ -528,7 +528,7 @@ function TypeStudio({
             onChange={(e) => setName(e.target.value)}
             placeholder={kind === 'initials' ? 'Type your initials (e.g. AM)' : 'Type your full name'}
             maxLength={kind === 'initials' ? 12 : 60}
-            className="h-9 w-full rounded-lg border border-input-border bg-surface px-3 text-xs text-foreground placeholder:text-muted focus:border-accent focus:outline-none transition-colors"
+            className="h-9 w-full rounded-lg border border-input-border bg-surface px-3 text-xs text-foreground placeholder:text-muted focus:border-accent focus-ring transition-colors"
           />
         )}
       </FormField>
@@ -2006,7 +2006,7 @@ export default function SignPage() {
                           }
                           placeholder={selectedField.type === 'date' ? todayStr : 'Enter text'}
                           maxLength={MAX_TEXT_LENGTH}
-                          className="h-9 flex-1 min-w-0 rounded-lg border border-input-border bg-surface-2 px-2.5 text-xs text-foreground placeholder:text-muted/60 focus:border-accent focus:outline-none"
+                          className="h-9 flex-1 min-w-0 rounded-lg border border-input-border bg-surface-2 px-2.5 text-xs text-foreground placeholder:text-muted/60 focus:border-accent focus-ring"
                         />
                         {selectedField.type === 'date' && (
                           <button
@@ -2121,7 +2121,7 @@ export default function SignPage() {
                             rotation: Number.isNaN(n) ? 0 : clamp(n, -180, 180),
                           })
                         }}
-                        className="h-9 w-full rounded-lg border border-input-border bg-surface-2 px-2.5 text-xs font-mono tabular-nums text-foreground focus:border-accent focus:outline-none"
+                        className="h-9 w-full rounded-lg border border-input-border bg-surface-2 px-2.5 text-xs font-mono tabular-nums text-foreground focus:border-accent focus-ring"
                       />
                     </div>
                     <div className="flex flex-col gap-1">
@@ -2141,7 +2141,7 @@ export default function SignPage() {
                           updateField(selectedField.id, { page: nextPage })
                           setPreviewPage(nextPage)
                         }}
-                        className="h-9 w-full rounded-lg border border-input-border bg-surface-2 px-2.5 text-xs font-mono tabular-nums text-foreground focus:border-accent focus:outline-none"
+                        className="h-9 w-full rounded-lg border border-input-border bg-surface-2 px-2.5 text-xs font-mono tabular-nums text-foreground focus:border-accent focus-ring"
                       />
                     </div>
                   </div>
@@ -2162,7 +2162,7 @@ export default function SignPage() {
                           setRepeatNotice(null)
                         }}
                         placeholder="e.g. 1-3"
-                        className="h-9 flex-1 min-w-0 rounded-lg border border-input-border bg-surface-2 px-2.5 text-xs font-mono text-foreground placeholder:text-muted/60 focus:border-accent focus:outline-none"
+                        className="h-9 flex-1 min-w-0 rounded-lg border border-input-border bg-surface-2 px-2.5 text-xs font-mono text-foreground placeholder:text-muted/60 focus:border-accent focus-ring"
                       />
                       <button
                         type="button"
@@ -2367,7 +2367,7 @@ export default function SignPage() {
                   setPreviewPage(numPages ? clamp(n, 1, numPages) : Math.max(1, n))
                 }}
                 aria-label="Preview page number"
-                className="h-9 sm:h-7 w-11 sm:w-12 rounded-md border border-input-border bg-surface px-1 text-center text-xs font-mono font-semibold tabular-nums text-foreground focus:outline-none focus:border-accent"
+                className="h-9 sm:h-7 w-11 sm:w-12 rounded-md border border-input-border bg-surface px-1 text-center text-xs font-mono font-semibold tabular-nums text-foreground focus-ring focus:border-accent"
               />
               <button
                 type="button"

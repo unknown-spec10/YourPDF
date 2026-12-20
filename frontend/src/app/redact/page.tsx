@@ -1376,7 +1376,7 @@ export default function RedactPage() {
                 labelClassName="text-[11px] font-semibold text-muted"
               >
                 {(fieldProps) => (
-                  <div className="flex min-h-9 flex-wrap items-center gap-1 rounded-lg border border-input-border bg-background p-1.5 focus-within:border-accent">
+                  <div className="flex min-h-9 flex-wrap items-center gap-1 rounded-lg border border-input-border bg-background p-1.5 focus-within:border-accent focus-within:ring-2 focus-within:ring-ring">
                     {customTerms.map((term) => (
                       <span
                         key={term}

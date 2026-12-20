@@ -521,7 +521,7 @@ export default function CropImagePage() {
                   <label htmlFor={id} className="text-xs font-medium text-muted">
                     {label}
                   </label>
-                  <div className="flex items-stretch h-9 rounded-lg overflow-hidden border border-border bg-surface focus-within:border-accent transition-colors">
+                  <div className="flex items-stretch h-9 rounded-lg overflow-hidden border border-border bg-surface focus-within:border-accent focus-within:ring-2 focus-within:ring-ring transition-colors">
                     <button
                       type="button"
                       disabled={!hasDimensions}

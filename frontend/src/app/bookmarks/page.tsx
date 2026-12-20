@@ -1333,7 +1333,7 @@ export default function BookmarksPage() {
                             onFocus={() => selectBookmark(item)}
                             onChange={(e) => handleUpdateTitle(item.id, e.target.value)}
                             onClick={(e) => e.stopPropagation()}
-                            className={`min-w-0 flex-1 bg-transparent text-xs sm:text-[13px] text-foreground placeholder:text-muted focus:outline-none ${
+                            className={`min-w-0 flex-1 rounded bg-transparent text-xs sm:text-[13px] text-foreground placeholder:text-muted focus-ring ${
                               isSelected || hasChildren ? 'font-medium' : 'font-normal'
                             }`}
                           />
@@ -1439,7 +1439,7 @@ export default function BookmarksPage() {
 
                           <label
                             onClick={(e) => e.stopPropagation()}
-                            className={`inline-flex shrink-0 items-center gap-0.5 rounded border px-1.5 py-0.5 font-mono text-xs tabular-nums ${
+                            className={`inline-flex shrink-0 items-center gap-0.5 rounded border px-1.5 py-0.5 font-mono text-xs tabular-nums focus-within:ring-2 focus-within:ring-ring ${
                               hasRowError &&
                               (item.page < 1 || item.page > numPages || !Number.isInteger(item.page))
                                 ? 'border-danger bg-danger-subtle text-danger'

@@ -241,7 +241,7 @@ export default function BeforeAfterSlider({
             aria-orientation="horizontal"
             tabIndex={0}
             onKeyDown={onKeyDown}
-            className={`pointer-events-auto touch-none absolute left-0 top-1/2 flex h-9 w-9 -translate-x-1/2 -translate-y-1/2 cursor-grab items-center justify-center rounded-full border border-white/40 bg-black/55 text-white shadow-lg ring-2 ring-transparent backdrop-blur-md transition-[background-color,box-shadow] focus-visible:outline-none focus-visible:ring-ring ${
+            className={`pointer-events-auto touch-none absolute left-0 top-1/2 flex h-9 w-9 -translate-x-1/2 -translate-y-1/2 cursor-grab items-center justify-center rounded-full border border-white/40 bg-black/55 text-white shadow-lg ring-2 ring-transparent backdrop-blur-md transition-[background-color,box-shadow] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
               dragging ? 'cursor-grabbing bg-black/70 ring-ring' : ''
             }`}
           >

@@ -484,7 +484,7 @@ export default function WatermarkPage() {
                         value={pages}
                         onChange={(e) => setPages(e.target.value)}
                         placeholder="e.g. all or 1-3, 5"
-                        className="w-full h-9 px-3 rounded-lg border border-input-border bg-background text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-xs font-mono"
+                        className="w-full h-9 px-3 rounded-lg border border-input-border bg-background text-foreground placeholder:text-muted focus-ring focus:border-accent transition-colors text-xs font-mono"
                       />
                     )}
                   </FormField>

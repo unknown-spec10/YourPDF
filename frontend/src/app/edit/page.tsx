@@ -481,7 +481,7 @@ function InlineTextboxEditor({
         }
       }}
       onBlur={() => onExit(false)}
-      className="h-full w-full resize-none bg-transparent text-left leading-tight placeholder:text-neutral-400 focus:outline-none"
+      className="h-full w-full resize-none bg-transparent text-left leading-tight placeholder:text-neutral-400 focus-ring-inset"
       style={{ color, fontSize: fontSizeCqw }}
     />
   )

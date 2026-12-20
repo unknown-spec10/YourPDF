@@ -965,7 +965,7 @@ export default function CropPdfPage() {
                   onChange={(e) => setPageRange(e.target.value)}
                   placeholder="e.g. 1-3, 5"
                   aria-invalid={Boolean(rangeError)}
-                  className="h-9 w-full rounded-lg border border-input-border bg-background px-3 font-mono text-xs text-foreground placeholder:text-muted focus:border-accent focus:outline-none"
+                  className="h-9 w-full rounded-lg border border-input-border bg-background px-3 font-mono text-xs text-foreground placeholder:text-muted focus:border-accent focus-ring"
                 />
                 {parsedRange.valid && pageCount > 0 && (
                   <p className="text-xs text-muted">
@@ -1020,7 +1020,7 @@ export default function CropPdfPage() {
                     <label htmlFor={id} className="text-xs font-medium text-muted">
                       {label}
                     </label>
-                    <div className="flex items-stretch h-9 rounded-lg overflow-hidden border border-border bg-surface focus-within:border-accent transition-colors">
+                    <div className="flex items-stretch h-9 rounded-lg overflow-hidden border border-border bg-surface focus-within:border-accent focus-within:ring-2 focus-within:ring-ring transition-colors">
                       <button
                         type="button"
                         onClick={() => handleMarginStep(key, -stepAmount)}

@@ -303,7 +303,7 @@ export default function ConvertImagePage() {
                       ? 'background-color-error background-color-hint'
                       : 'background-color-hint'
                   }
-                  className={`flex-1 min-w-0 h-8 px-2.5 rounded-lg border bg-background text-foreground font-mono text-[13px] tabular-nums focus:outline-none transition-colors ${
+                  className={`flex-1 min-w-0 h-8 px-2.5 rounded-lg border bg-background text-foreground font-mono text-[13px] tabular-nums focus-ring transition-colors ${
                     backgroundColorError
                       ? 'border-danger focus:border-danger'
                       : 'border-input-border focus:border-accent'
@@ -379,7 +379,7 @@ export default function ConvertImagePage() {
                     ? 'svg-render-width-error svg-render-width-hint'
                     : 'svg-render-width-hint'
                 }
-                className={`w-full h-11 px-3.5 rounded-lg border bg-surface text-foreground placeholder:text-muted focus:outline-none transition-colors text-sm ${
+                className={`w-full h-11 px-3.5 rounded-lg border bg-surface text-foreground placeholder:text-muted focus-ring transition-colors text-sm ${
                   renderWidthError
                     ? 'border-danger focus:border-danger'
                     : 'border-input-border focus:border-accent'

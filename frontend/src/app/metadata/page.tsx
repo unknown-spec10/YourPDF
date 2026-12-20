@@ -361,7 +361,7 @@ export default function MetadataPage() {
       : undefined
 
   const inputClass =
-    'w-full h-8 px-2.5 rounded-lg border border-input-border bg-background text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-xs'
+    'w-full h-8 px-2.5 rounded-lg border border-input-border bg-background text-foreground placeholder:text-muted focus-ring focus:border-accent transition-colors text-xs'
 
   return (
     <ToolShell
@@ -646,7 +646,7 @@ export default function MetadataPage() {
                             maxLength={MAX_CUSTOM_METADATA_KEY_LENGTH}
                             onChange={(e) => updateCustomRow(row.id, { key: e.target.value })}
                             placeholder="Key"
-                            className="w-2/5 h-8 px-2.5 rounded-lg border border-input-border bg-background text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-xs font-mono"
+                            className="w-2/5 h-8 px-2.5 rounded-lg border border-input-border bg-background text-foreground placeholder:text-muted focus-ring focus:border-accent transition-colors text-xs font-mono"
                           />
                           <input
                             type="text"
@@ -655,7 +655,7 @@ export default function MetadataPage() {
                             maxLength={MAX_CUSTOM_METADATA_VALUE_LENGTH}
                             onChange={(e) => updateCustomRow(row.id, { value: e.target.value })}
                             placeholder="Value"
-                            className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-input-border bg-background text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-xs"
+                            className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-input-border bg-background text-foreground placeholder:text-muted focus-ring focus:border-accent transition-colors text-xs"
                           />
                           <button
                             type="button"

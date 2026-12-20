@@ -166,7 +166,7 @@ export default function ResultCompletionCard({
         <label className="sr-only" htmlFor="output-filename-input">
           Output filename
         </label>
-        <div className="flex items-center rounded-full border border-border bg-surface px-4 py-2 transition-colors focus-within:border-accent/60">
+        <div className="flex items-center rounded-full border border-border bg-surface px-4 py-2 transition-colors focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-ring">
           <Pencil className="mr-2.5 h-4 w-4 shrink-0 text-muted" aria-hidden="true" />
           <input
             id="output-filename-input"

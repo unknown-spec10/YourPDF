@@ -27,12 +27,12 @@ _ALL_DOCUMENT_PERMISSIONS = int(UserAccessPermissions.all())
 def validate_permissions_flag(permissions_flag: int) -> UserAccessPermissions:
     """Validate an integer PDF permissions bitmask and return UserAccessPermissions."""
     if isinstance(permissions_flag, bool) or not isinstance(permissions_flag, int):
-        raise ValueError("Permissions flag must be an integer bitmask.")
+        raise ValueError("Permissions settings must be a valid whole number.")
     if permissions_flag < 0 or (
         (permissions_flag & ~ALL_PERMISSION_BITS) != 0
         and permissions_flag != _ALL_DOCUMENT_PERMISSIONS
     ):
-        raise ValueError("Permissions flag contains invalid or unsupported bits.")
+        raise ValueError("Permissions settings contain invalid or unsupported options.")
     return UserAccessPermissions(permissions_flag)
 
 

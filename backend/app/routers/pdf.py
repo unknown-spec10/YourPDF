@@ -1106,7 +1106,7 @@ def pdf_to_markdown(
 def _parse_doc_ocr_params(
     preprocess: str | None, ocr_mode: str | None, language: str
 ) -> tuple[bool, str, str]:
-    preprocess_scans = parse_bool(preprocess, "preprocess", True)
+    preprocess_scans = parse_bool(preprocess, "Scan cleanup", True)
     mode, lang = validate_doc_ocr_options(preprocess_scans, ocr_mode, language)
     return preprocess_scans, mode, lang
 
@@ -1284,7 +1284,7 @@ def protect_pdf(
         try:
             parsed_flag = int(permissions_flag.strip())
         except ValueError as e:
-            raise InvalidRequest("Permissions flag must be a valid integer bitmask.") from e
+            raise InvalidRequest("Permissions settings must be a valid whole number.") from e
         try:
             validate_permissions_flag(parsed_flag)
         except ValueError as e:
@@ -1771,9 +1771,9 @@ def ocr_pdf(
 ):
     language = validate_ocr_language(language)
     resolved_ocr_mode = validate_ocr_mode(ocr_mode)
-    resolved_auto_rotate = parse_bool(auto_rotate, "auto_rotate", False)
+    resolved_auto_rotate = parse_bool(auto_rotate, "Auto-rotate", False)
     resolved_output_format = validate_ocr_output_format(output_format)
-    preprocess_scans = parse_bool(preprocess, "preprocess", False)
+    preprocess_scans = parse_bool(preprocess, "Scan cleanup", False)
     validate_ocr_preprocess_mode(preprocess_scans, resolved_ocr_mode)
     validate_pdf_upload(file)
 

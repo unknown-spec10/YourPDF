@@ -60,6 +60,7 @@ def rasterise_pdf_to_images(
     entry_prefix: str = "page",
     chunk_size: int = DEFAULT_RASTER_CHUNK_SIZE,
     quality: int = 85,
+    reader: PdfReader | None = None,
 ) -> FileArtifact:
     """Rasterize selected pages of a PDF in bounded chunks; return single image or ZIP artifact.
 
@@ -75,8 +76,8 @@ def rasterise_pdf_to_images(
     keep_output = False
     try:
         try:
-            reader = PdfReader(pdf_path)
-            total_pages = len(reader.pages)
+            active_reader = reader if reader is not None else PdfReader(pdf_path)
+            total_pages = len(active_reader.pages)
         except Exception:
             # A truncated/malformed upload used to surface as an unhandled PdfReadError
             # (500); /pdf-info answers the same bytes with a 400, so this route matches it.
@@ -92,7 +93,10 @@ def rasterise_pdf_to_images(
         selected = list(range(total_pages)) if is_all else target_indices
         validate_render_budget(len(selected), budget_unit)
         for idx in dict.fromkeys(selected):
-            validate_pdf_page_pixels(reader.pages[idx], dpi, page_number=idx + 1)
+            validate_pdf_page_pixels(active_reader.pages[idx], dpi, page_number=idx + 1)
+        # Release the parsed PDF object graph before Poppler rasterization begins.
+        active_reader = None
+        reader = None
 
         # Render in small chunks and write each page into the output as it arrives. Holding
         # every rendered page (a 300 DPI A4 page is ~26 MB in RGB) plus the finished ZIP was
@@ -229,8 +233,6 @@ def pdf_to_images_task(
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"File not found: {file_path}")
 
-    require_pypdf_unlocked(file_path, "Unlock this PDF before converting it to images.")
-
     tmp_dir = ensure_tmp_dir()
 
     try:
@@ -246,6 +248,9 @@ def pdf_to_images_task(
             archive_prefix="images",
             entry_prefix="page",
             quality=quality,
+            reader=require_pypdf_unlocked(
+                file_path, "Unlock this PDF before converting it to images."
+            ),
         )
     except DomainError:
         raise

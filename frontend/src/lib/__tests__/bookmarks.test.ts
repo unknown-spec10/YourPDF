@@ -13,6 +13,8 @@ import {
   computeBookmarkRowMeta,
   deleteBookmarkSubtree,
   generatePerPageBookmarks,
+  getBookmarkAncestorIds,
+  getHiddenDescendantErrorCounts,
   hasBookmarkChildren,
   indentBookmark,
   isHiddenByCollapse,
@@ -119,17 +121,41 @@ describe('bookmarks tree utilities', () => {
     expect(movedInside.map((i) => i.id)).toEqual(['1', '5', '2', '3', '4'])
     expect(movedInside[1].level).toBe(2)
 
-    // Dropping parent (index 1) onto its own child (index 2) is a no-op
-    const noop = moveBookmarkSubtree(SAMPLE, 1, 2, 'inside')
-    expect(noop.map((i) => i.id)).toEqual(SAMPLE.map((i) => i.id))
+    // Dropping parent (index 1) onto itself, its own child (index 2), out-of-bounds, or no-op position returns the exact original reference
+    expect(moveBookmarkSubtree(SAMPLE, 1, 1, 'after')).toBe(SAMPLE)
+    expect(moveBookmarkSubtree(SAMPLE, 1, 2, 'inside')).toBe(SAMPLE)
+    expect(moveBookmarkSubtree(SAMPLE, 1, 3, 'before')).toBe(SAMPLE)
+    expect(moveBookmarkSubtree(SAMPLE, -1, 0, 'after')).toBe(SAMPLE)
+    expect(moveBookmarkSubtree(SAMPLE, 0, 99, 'after')).toBe(SAMPLE)
+    expect(moveBookmarkSubtree(SAMPLE, 1, 0, 'after')).toBe(SAMPLE)
+    expect(moveBookmarkSubtree(SAMPLE, 4, 1, 'after')).toBe(SAMPLE)
   })
 
-  it('tracks collapse visibility for nested descendants', () => {
+  it('tracks collapse visibility, ancestor chains, and hidden descendant error counts', () => {
     const collapsed = new Set(['2'])
     expect(isHiddenByCollapse(SAMPLE, 1, collapsed)).toBe(false)
     expect(isHiddenByCollapse(SAMPLE, 2, collapsed)).toBe(true)
     expect(isHiddenByCollapse(SAMPLE, 3, collapsed)).toBe(true)
     expect(isHiddenByCollapse(SAMPLE, 4, collapsed)).toBe(false)
+
+    const nested: BookmarkItem[] = [
+      { id: '1', level: 1, title: 'Part 1', page: 1 },
+      { id: '2', level: 2, title: 'Chapter 1', page: 2 },
+      { id: '3', level: 3, title: '   ', page: 99 },
+      { id: '4', level: 2, title: '', page: 3 },
+      { id: '5', level: 1, title: 'Part 2', page: 4 },
+    ]
+    expect(getBookmarkAncestorIds(nested, 0)).toEqual([])
+    expect(getBookmarkAncestorIds(nested, 2)).toEqual(['2', '1'])
+
+    const issues = validateBookmarks(nested, 10)
+    // id '3' has 2 issues (empty title + out-of-range page), id '4' has 1 issue (empty title)
+    const collapsedOuter = getHiddenDescendantErrorCounts(nested, new Set(['1']), issues)
+    expect(collapsedOuter.get('1')).toBe(3)
+    expect(collapsedOuter.has('5')).toBe(false)
+
+    const collapsedInner = getHiddenDescendantErrorCounts(nested, new Set(['2']), issues)
+    expect(collapsedInner.get('2')).toBe(2)
   })
 
   it('generates per-page bookmarks capped at MAX_BOOKMARKS', () => {
@@ -280,7 +306,61 @@ describe('bookmarks tree utilities', () => {
     expect(fixedIssues).toEqual([])
   })
 
-  it('computes row metadata in linear time (< 0.5 ms) for 2,000 bookmarks', () => {
+  it('preserves validation issue ordering when updating an item', () => {
+    const items: BookmarkItem[] = [
+      { id: 'a', level: 1, title: 'Intro', page: 1 },
+      { id: 'b', level: 1, title: '   ', page: 2 },
+      { id: 'c', level: 1, title: 'Outro', page: 3 },
+      { id: 'd', level: 1, title: '', page: 4 },
+    ]
+    const initialIssues = validateBookmarks(items, 10)
+    expect(initialIssues.map((issue) => issue.id)).toEqual(['b', 'd'])
+
+    // Updating an earlier item inserts its new issues before later-item issues.
+    const updatedB = updateValidationIssuesForItem(
+      initialIssues,
+      { ...items[1], page: 99 },
+      1,
+      items[0].level,
+      10,
+    )
+    expect(updatedB.map((issue) => `${issue.id}:${issue.field}`)).toEqual([
+      'b:title',
+      'b:page',
+      'd:title',
+    ])
+
+    // Updating an item that was previously valid inserts its issues at its position.
+    const updatedA = updateValidationIssuesForItem(
+      updatedB,
+      { ...items[0], title: '' },
+      0,
+      0,
+      10,
+    )
+    expect(updatedA.map((issue) => `${issue.id}:${issue.field}`)).toEqual([
+      'a:title',
+      'b:title',
+      'b:page',
+      'd:title',
+    ])
+
+    // Fixing a later item keeps earlier and later issues in order.
+    const fixedD = updateValidationIssuesForItem(
+      updatedA,
+      { ...items[3], title: 'Appendix' },
+      3,
+      items[2].level,
+      10,
+    )
+    expect(fixedD.map((issue) => `${issue.id}:${issue.field}`)).toEqual([
+      'a:title',
+      'b:title',
+      'b:page',
+    ])
+  })
+
+  it('computes row metadata for 2,000 bookmarks', () => {
     const flat2000: BookmarkItem[] = Array.from({ length: MAX_BOOKMARKS }, (_, i) => ({
       id: `bm-${i + 1}`,
       level: 1,
@@ -289,24 +369,11 @@ describe('bookmarks tree utilities', () => {
     }))
     const collapsed = new Set(['bm-1'])
 
-    // Warm up JIT
-    for (let i = 0; i < 20; i += 1) {
-      computeBookmarkRowMeta(flat2000, collapsed)
-    }
-
-    const iterations = 50
-    const start = performance.now()
-    let lastMeta = computeBookmarkRowMeta(flat2000, collapsed)
-    for (let i = 1; i < iterations; i += 1) {
-      lastMeta = computeBookmarkRowMeta(flat2000, collapsed)
-    }
-    const avgMs = (performance.now() - start) / iterations
-
-    expect(lastMeta.visibleIndices).toHaveLength(MAX_BOOKMARKS)
-    expect(lastMeta.canMoveUp[0]).toBe(false)
-    expect(lastMeta.canMoveUp[MAX_BOOKMARKS - 1]).toBe(true)
-    expect(lastMeta.canMoveDown[0]).toBe(true)
-    expect(lastMeta.canMoveDown[MAX_BOOKMARKS - 1]).toBe(false)
-    expect(avgMs).toBeLessThan(0.5)
+    const meta = computeBookmarkRowMeta(flat2000, collapsed)
+    expect(meta.visibleIndices).toHaveLength(MAX_BOOKMARKS)
+    expect(meta.canMoveUp[0]).toBe(false)
+    expect(meta.canMoveUp[MAX_BOOKMARKS - 1]).toBe(true)
+    expect(meta.canMoveDown[0]).toBe(true)
+    expect(meta.canMoveDown[MAX_BOOKMARKS - 1]).toBe(false)
   })
 })

@@ -1,6 +1,6 @@
 'use client'
 
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { DragEvent, UIEvent } from 'react'
 import {
   AlertTriangle,
@@ -29,6 +29,7 @@ import ToolShell from '@/components/tool/ToolShell'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
+import { useUndoRedoShortcuts } from '@/hooks/useUndoRedoShortcuts'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import {
   MAX_BOOKMARKS,
@@ -42,7 +43,11 @@ import {
   computeBookmarkRowMeta,
   deleteBookmarkSubtree,
   generatePerPageBookmarks,
+  getBookmarkAncestorIds,
+  getHiddenDescendantErrorCounts,
+  getSubtreeEndIndex,
   indentBookmark,
+  isHiddenByCollapse,
   moveBookmarkDown,
   moveBookmarkSubtree,
   moveBookmarkUp,
@@ -56,41 +61,30 @@ import {
   type BookmarkValidationIssue,
   type DropPosition,
 } from '@/lib/bookmarks'
+import {
+  createHistoryState,
+  pushHistoryState,
+  redoHistoryState,
+  resetHistoryState,
+  undoHistoryState,
+  type HistoryState,
+} from '@/lib/history'
 import { networkErrorMessage, parseJobError } from '@/lib/job-errors'
 
-interface EditorState {
-  past: BookmarkItem[][]
-  present: BookmarkItem[]
-  future: BookmarkItem[][]
-  validationIssues: BookmarkValidationIssue[]
-}
-
-const INITIAL_EDITOR_STATE: EditorState = {
-  past: [],
-  present: [],
-  future: [],
-  validationIssues: [],
-}
-
+const INITIAL_HISTORY: HistoryState<BookmarkItem[]> = createHistoryState<BookmarkItem[]>([])
 const BOOKMARK_ROW_HEIGHT = 40
 const BOOKMARK_ROW_ERROR_EXTRA_HEIGHT = 20
 const BOOKMARK_OVERSCAN = 6
 const INITIAL_UNMEASURED_ROWS = 24
 
-interface BookmarkApplyArgs {
-  file: File
-  bookmarks: string
+interface EditorState {
+  history: HistoryState<BookmarkItem[]>
+  validationIssues: BookmarkValidationIssue[]
 }
 
-const bookmarkApplySubmitter = ({ file, bookmarks }: BookmarkApplyArgs) =>
-  submitJob('/api/v1/bookmarks/apply', buildSingleFileFormData(file, { bookmarks }))
-
-function isEditableKeyboardTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false
-  if (target.closest('dialog[open]')) return true
-  if (target.isContentEditable || target.closest('[contenteditable="true"]')) return true
-  const tag = target.tagName
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+const INITIAL_EDITOR_STATE: EditorState = {
+  history: INITIAL_HISTORY,
+  validationIssues: [],
 }
 
 function findFirstVisibleRow(offsets: readonly number[], scrollTop: number): number {
@@ -126,289 +120,13 @@ function findEndVisibleRowExclusive(offsets: readonly number[], scrollBottom: nu
   return low
 }
 
-interface BookmarkRowProps {
-  item: BookmarkItem
-  index: number
-  numPages: number
-  isSelected: boolean
-  isCollapsed: boolean
-  hasChildren: boolean
-  canIndent: boolean
-  canOutdent: boolean
-  canMoveUp: boolean
-  canMoveDown: boolean
-  isDragging: boolean
-  dropPosition: DropPosition | null
-  errorMessage: string | null
-  onSelect: (id: string, page: number) => void
-  onToggleCollapse: (id: string) => void
-  onUpdateTitle: (id: string, title: string) => void
-  onUpdatePage: (id: string, rawValue: string) => void
-  onMoveUp: (index: number) => void
-  onMoveDown: (index: number) => void
-  onOutdent: (index: number) => void
-  onIndent: (index: number) => void
-  onAddChild: (index: number) => void
-  onDelete: (index: number) => void
-  onDragStart: (event: DragEvent<HTMLDivElement>, index: number) => void
-  onDragOver: (event: DragEvent<HTMLDivElement>, index: number) => void
-  onDrop: (event: DragEvent<HTMLDivElement>, index: number) => void
-  onDragEnd: () => void
-  onRegisterTitleInput: (id: string, el: HTMLInputElement | null) => void
+interface BookmarkApplyArgs {
+  file: File
+  bookmarks: string
 }
 
-const BookmarkRow = memo(function BookmarkRow({
-  item,
-  index,
-  numPages,
-  isSelected,
-  isCollapsed,
-  hasChildren,
-  canIndent,
-  canOutdent,
-  canMoveUp,
-  canMoveDown,
-  isDragging,
-  dropPosition,
-  errorMessage,
-  onSelect,
-  onToggleCollapse,
-  onUpdateTitle,
-  onUpdatePage,
-  onMoveUp,
-  onMoveDown,
-  onOutdent,
-  onIndent,
-  onAddChild,
-  onDelete,
-  onDragStart,
-  onDragOver,
-  onDrop,
-  onDragEnd,
-  onRegisterTitleInput,
-}: BookmarkRowProps) {
-  const hasRowError = errorMessage !== null
-  const dropBefore = dropPosition === 'before'
-  const dropAfter = dropPosition === 'after'
-  const dropInside = dropPosition === 'inside'
-
-  const handleTitleInputRef = useCallback(
-    (el: HTMLInputElement | null) => {
-      onRegisterTitleInput(item.id, el)
-    },
-    [item.id, onRegisterTitleInput],
-  )
-
-  return (
-    <div className="relative">
-      {dropBefore && (
-        <div className="pointer-events-none absolute -top-0.5 left-2 right-2 z-10 h-0.5 rounded-full bg-accent" />
-      )}
-      <div
-        draggable
-        onDragStart={(e) => onDragStart(e, index)}
-        onDragOver={(e) => onDragOver(e, index)}
-        onDrop={(e) => onDrop(e, index)}
-        onDragEnd={onDragEnd}
-        onClick={() => onSelect(item.id, item.page)}
-        onKeyDown={(e) => {
-          if (!e.altKey) return
-          if (e.key === 'ArrowUp') {
-            e.preventDefault()
-            onMoveUp(index)
-          } else if (e.key === 'ArrowDown') {
-            e.preventDefault()
-            onMoveDown(index)
-          }
-        }}
-        data-testid="bookmark-row"
-        data-level={item.level}
-        data-selected={isSelected ? 'true' : 'false'}
-        style={{ paddingLeft: `${8 + (item.level - 1) * 20}px` }}
-        className={`group flex items-center gap-1.5 rounded-lg border pr-2 py-1.5 transition-colors cursor-pointer ${
-          isDragging ? 'opacity-50' : ''
-        } ${
-          dropInside
-            ? 'border-accent bg-accent-subtle'
-            : hasRowError
-              ? 'border-danger/70 bg-danger-subtle/50'
-              : isSelected
-                ? 'border-accent bg-surface-2'
-                : 'border-transparent hover:bg-surface-2/60'
-        }`}
-      >
-        <span
-          aria-hidden="true"
-          title="Drag to reorder or nest"
-          className={`shrink-0 cursor-grab transition-opacity ${
-            isSelected
-              ? 'text-accent-text opacity-100'
-              : 'text-muted opacity-50 group-hover:opacity-100'
-          }`}
-        >
-          <GripVertical className="h-3.5 w-3.5" />
-        </span>
-
-        {hasChildren ? (
-          <button
-            type="button"
-            aria-label={isCollapsed ? 'Expand section' : 'Collapse section'}
-            onClick={(e) => {
-              e.stopPropagation()
-              onToggleCollapse(item.id)
-            }}
-            className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted hover:bg-background/60 hover:text-foreground cursor-pointer"
-          >
-            {isCollapsed ? (
-              <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-            ) : (
-              <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-          </button>
-        ) : (
-          <span className="h-5 w-5 shrink-0" aria-hidden="true" />
-        )}
-
-        <input
-          ref={handleTitleInputRef}
-          type="text"
-          value={item.title}
-          maxLength={MAX_BOOKMARK_TITLE_LENGTH}
-          aria-label={`Bookmark title ${index + 1}`}
-          placeholder="Bookmark title"
-          onFocus={() => onSelect(item.id, item.page)}
-          onChange={(e) => onUpdateTitle(item.id, e.target.value)}
-          onClick={(e) => e.stopPropagation()}
-          className={`min-w-0 flex-1 bg-transparent text-xs sm:text-[13px] text-foreground placeholder:text-muted focus:outline-none ${
-            isSelected || hasChildren ? 'font-medium' : 'font-normal'
-          }`}
-        />
-
-        <div
-          className={`flex items-center gap-0.5 shrink-0 transition-opacity ${
-            isSelected
-              ? 'opacity-100'
-              : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100'
-          }`}
-        >
-          <button
-            type="button"
-            aria-label={`Move bookmark ${index + 1} up`}
-            title="Move up (Alt+ArrowUp)"
-            disabled={!canMoveUp}
-            onClick={(e) => {
-              e.stopPropagation()
-              onMoveUp(index)
-            }}
-            className="rounded p-1 text-muted hover:bg-background/70 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30 cursor-pointer"
-          >
-            <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            aria-label={`Move bookmark ${index + 1} down`}
-            title="Move down (Alt+ArrowDown)"
-            disabled={!canMoveDown}
-            onClick={(e) => {
-              e.stopPropagation()
-              onMoveDown(index)
-            }}
-            className="rounded p-1 text-muted hover:bg-background/70 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30 cursor-pointer"
-          >
-            <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-          {canOutdent && (
-            <button
-              type="button"
-              aria-label="Outdent bookmark"
-              title="Outdent"
-              onClick={(e) => {
-                e.stopPropagation()
-                onOutdent(index)
-              }}
-              className="rounded p-1 text-muted hover:bg-background/70 hover:text-foreground cursor-pointer"
-            >
-              <Outdent className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-          )}
-          {canIndent && (
-            <button
-              type="button"
-              aria-label="Indent bookmark"
-              title="Indent"
-              onClick={(e) => {
-                e.stopPropagation()
-                onIndent(index)
-              }}
-              className="rounded p-1 text-muted hover:bg-background/70 hover:text-foreground cursor-pointer"
-            >
-              <Indent className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-          )}
-          <button
-            type="button"
-            aria-label="Add child bookmark"
-            title="Add child"
-            onClick={(e) => {
-              e.stopPropagation()
-              onAddChild(index)
-            }}
-            className="rounded p-1 text-muted hover:bg-background/70 hover:text-foreground cursor-pointer"
-          >
-            <CornerDownRight className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            aria-label="Delete bookmark"
-            title="Delete"
-            onClick={(e) => {
-              e.stopPropagation()
-              onDelete(index)
-            }}
-            className="rounded p-1 text-muted hover:bg-danger-subtle hover:text-danger cursor-pointer"
-          >
-            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-        </div>
-
-        <label
-          onClick={(e) => e.stopPropagation()}
-          className={`inline-flex shrink-0 items-center gap-0.5 rounded border px-1.5 py-0.5 font-mono text-xs tabular-nums ${
-            hasRowError &&
-            (item.page < 1 || item.page > numPages || !Number.isInteger(item.page))
-              ? 'border-danger bg-danger-subtle text-danger'
-              : isSelected
-                ? 'border-accent/60 bg-background text-accent-text'
-                : 'border-border bg-background text-muted'
-          }`}
-        >
-          <span className="select-none">p.</span>
-          <input
-            type="number"
-            min={1}
-            max={numPages}
-            aria-label={`Target page for ${item.title || `bookmark ${index + 1}`}`}
-            value={item.page > 0 ? item.page : ''}
-            onFocus={() => onSelect(item.id, item.page)}
-            onChange={(e) => onUpdatePage(item.id, e.target.value)}
-            className="w-7 bg-transparent text-center font-mono text-xs tabular-nums text-inherit focus:outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-          />
-        </label>
-      </div>
-      {dropAfter && (
-        <div className="pointer-events-none absolute -bottom-0.5 left-2 right-2 z-10 h-0.5 rounded-full bg-accent" />
-      )}
-      {hasRowError && (
-        <p
-          style={{ paddingLeft: `${12 + (item.level - 1) * 20}px` }}
-          className="mt-0.5 text-[11px] text-danger"
-        >
-          {errorMessage}
-        </p>
-      )}
-    </div>
-  )
-})
+const bookmarkApplySubmitter = ({ file, bookmarks }: BookmarkApplyArgs) =>
+  submitJob('/api/v1/bookmarks/apply', buildSingleFileFormData(file, { bookmarks }))
 
 export default function BookmarksPage() {
   const [file, setFile] = useState<File | null>(null)
@@ -429,16 +147,28 @@ export default function BookmarksPage() {
     null,
   )
   const [submitValidationError, setSubmitValidationError] = useState<string | null>(null)
+  const [pageDraft, setPageDraft] = useState<{ id: string; value: string } | null>(null)
+  const [pendingFocus, setPendingFocus] = useState<{
+    id: string
+    field: 'title' | 'page'
+    seq: number
+  } | null>(null)
   const [scrollTop, setScrollTop] = useState(0)
   const [viewportHeight, setViewportHeight] = useState(0)
   const [scrollContainer, setScrollContainer] = useState<HTMLDivElement | null>(null)
-  const [pendingFocusId, setPendingFocusId] = useState<string | null>(null)
 
   const inspectAbortRef = useRef<AbortController | null>(null)
   const nextIdRef = useRef(1)
   const autoMenuRef = useRef<HTMLDivElement>(null)
-  const lastEditKeyRef = useRef<string | null>(null)
+  const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map())
   const titleInputRefs = useRef<Map<string, HTMLInputElement>>(new Map())
+  const pageInputRefs = useRef<Map<string, HTMLInputElement>>(new Map())
+  const activeIssueRef = useRef<{
+    id: string
+    field: BookmarkValidationIssue['field']
+  } | null>(null)
+  const focusSeqRef = useRef(0)
+  const numPagesRef = useRef(1)
   const scrollContainerRef = useRef<HTMLDivElement | null>(null)
   const setScrollContainerRef = useCallback((node: HTMLDivElement | null) => {
     scrollContainerRef.current = node
@@ -448,32 +178,20 @@ export default function BookmarksPage() {
       setViewportHeight((prev) => (prev === nextHeight ? prev : nextHeight))
     }
   }, [])
-  const itemsRef = useRef<BookmarkItem[]>(editorState.present)
-  const numPagesRef = useRef(1)
-  const currentPageRef = useRef(1)
-  const dragIndexRef = useRef<number | null>(null)
-  const dropTargetRef = useRef<{ index: number; position: DropPosition } | null>(null)
 
-  const items = editorState.present
+  const history = editorState.history
+  const items = history.present
   const validationIssues = editorState.validationIssues
-  const canUndo = editorState.past.length > 0
-  const canRedo = editorState.future.length > 0
+  const canUndo = history.past.length > 0
+  const canRedo = history.future.length > 0
   const numPages = inspectData?.num_pages ?? 1
 
-  useLayoutEffect(() => {
-    itemsRef.current = items
-  }, [items])
+  const previewUrl = useObjectUrl(file)
+  const job = useFileJob<BookmarkApplyArgs>(bookmarkApplySubmitter)
 
   useLayoutEffect(() => {
     numPagesRef.current = numPages
   }, [numPages])
-
-  useLayoutEffect(() => {
-    currentPageRef.current = currentPage
-  }, [currentPage])
-
-  const previewUrl = useObjectUrl(file)
-  const job = useFileJob<BookmarkApplyArgs>(bookmarkApplySubmitter)
 
   const createId = useCallback(() => `bm-${nextIdRef.current++}`, [])
 
@@ -485,56 +203,39 @@ export default function BookmarksPage() {
   }, [])
 
   const pushHistory = useCallback((nextItems: BookmarkItem[], coalesceKey?: string) => {
-    setEditorState((prev) => {
-      const nextValidationIssues = validateBookmarks(nextItems, numPagesRef.current)
-      if (coalesceKey && lastEditKeyRef.current === coalesceKey && prev.past.length > 0) {
-        return {
-          ...prev,
-          present: nextItems,
-          future: [],
-          validationIssues: nextValidationIssues,
-        }
-      }
-      lastEditKeyRef.current = coalesceKey ?? null
-      const nextPast = [...prev.past, prev.present]
-      if (nextPast.length > MAX_BOOKMARK_HISTORY) {
-        nextPast.shift()
-      }
-      return {
-        past: nextPast,
-        present: nextItems,
-        future: [],
-        validationIssues: nextValidationIssues,
-      }
-    })
+    setEditorState((prev) => ({
+      history: pushHistoryState(prev.history, nextItems, {
+        maxSteps: MAX_BOOKMARK_HISTORY,
+        coalesceKey: coalesceKey ?? null,
+      }),
+      validationIssues: validateBookmarks(nextItems, numPagesRef.current),
+    }))
     setSubmitValidationError(null)
   }, [])
 
   const handleUndo = useCallback(() => {
-    lastEditKeyRef.current = null
+    setPageDraft(null)
+    setPendingFocus(null)
     setEditorState((prev) => {
-      if (prev.past.length === 0) return prev
-      const previous = prev.past[prev.past.length - 1]
+      const nextHistory = undoHistoryState(prev.history, { maxSteps: MAX_BOOKMARK_HISTORY })
+      if (nextHistory === prev.history) return prev
       return {
-        past: prev.past.slice(0, -1),
-        present: previous,
-        future: [prev.present, ...prev.future],
-        validationIssues: validateBookmarks(previous, numPagesRef.current),
+        history: nextHistory,
+        validationIssues: validateBookmarks(nextHistory.present, numPagesRef.current),
       }
     })
     setSubmitValidationError(null)
   }, [])
 
   const handleRedo = useCallback(() => {
-    lastEditKeyRef.current = null
+    setPageDraft(null)
+    setPendingFocus(null)
     setEditorState((prev) => {
-      if (prev.future.length === 0) return prev
-      const [next, ...rest] = prev.future
+      const nextHistory = redoHistoryState(prev.history, { maxSteps: MAX_BOOKMARK_HISTORY })
+      if (nextHistory === prev.history) return prev
       return {
-        past: [...prev.past, prev.present],
-        present: next,
-        future: rest,
-        validationIssues: validateBookmarks(next, numPagesRef.current),
+        history: nextHistory,
+        validationIssues: validateBookmarks(nextHistory.present, numPagesRef.current),
       }
     })
     setSubmitValidationError(null)
@@ -551,11 +252,12 @@ export default function BookmarksPage() {
       setInspectErrorCode(null)
       setInspectData(null)
       setSubmitValidationError(null)
+      setPageDraft(null)
+      setPendingFocus(null)
+      activeIssueRef.current = null
       setAutoMenuOpen(false)
       setZoomOpen(false)
       setCollapsedIds(new Set())
-      setPendingFocusId(null)
-      lastEditKeyRef.current = null
       resetScrollPosition()
 
       try {
@@ -589,9 +291,7 @@ export default function BookmarksPage() {
         numPagesRef.current = loadedNumPages
         setInspectData(payload)
         setEditorState({
-          past: [],
-          present: loaded,
-          future: [],
+          history: resetHistoryState(loaded),
           validationIssues: validateBookmarks(loaded, loadedNumPages),
         })
         setInitialItems(loaded)
@@ -641,24 +341,11 @@ export default function BookmarksPage() {
     }
   }, [autoMenuOpen])
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (isEditableKeyboardTarget(event.target)) return
-      if (!(event.metaKey || event.ctrlKey)) return
-      const key = event.key.toLowerCase()
-      if (key === 'z' && !event.shiftKey && canUndo) {
-        event.preventDefault()
-        handleUndo()
-      } else if ((key === 'z' && event.shiftKey) || key === 'y') {
-        if (canRedo) {
-          event.preventDefault()
-          handleRedo()
-        }
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [canUndo, canRedo, handleUndo, handleRedo])
+  useUndoRedoShortcuts({
+    onUndo: handleUndo,
+    onRedo: handleRedo,
+    enabled: Boolean(file) && !job.isDone && !job.isSubmitting && !zoomOpen,
+  })
 
   useLayoutEffect(() => {
     if (!scrollContainer) return
@@ -687,7 +374,9 @@ export default function BookmarksPage() {
       setInitialItems([])
       setSelectedId(null)
       setCurrentPage(1)
-      setPendingFocusId(null)
+      setPageDraft(null)
+      setPendingFocus(null)
+      activeIssueRef.current = null
       resetScrollPosition()
       void runInspect(nextFile)
     },
@@ -709,10 +398,11 @@ export default function BookmarksPage() {
     setZoomOpen(false)
     setAutoMenuOpen(false)
     setSubmitValidationError(null)
-    setPendingFocusId(null)
+    setPageDraft(null)
+    setPendingFocus(null)
+    activeIssueRef.current = null
     setViewportHeight(0)
     resetScrollPosition()
-    lastEditKeyRef.current = null
     job.reset()
   }, [job, resetScrollPosition])
 
@@ -774,21 +464,13 @@ export default function BookmarksPage() {
         paddingBottom: 0,
       }
     }
-    if (!scrollContainer) {
+    if (!scrollContainer || viewportHeight <= 0) {
       const end = Math.min(visibleCount, INITIAL_UNMEASURED_ROWS)
       return {
         windowStart: 0,
         windowEnd: end,
         paddingTop: 0,
         paddingBottom: Math.max(0, totalListHeight - (rowOffsets[end] ?? totalListHeight)),
-      }
-    }
-    if (viewportHeight <= 0) {
-      return {
-        windowStart: 0,
-        windowEnd: visibleCount,
-        paddingTop: 0,
-        paddingBottom: 0,
       }
     }
     const maxScrollTop = Math.max(0, totalListHeight - viewportHeight)
@@ -815,9 +497,33 @@ export default function BookmarksPage() {
     rowOffsets,
   ])
 
+  const rowValidationIssues = useMemo(
+    () => validationIssues.filter((issue) => issue.id !== null),
+    [validationIssues],
+  )
+
+  const hiddenErrorCounts = useMemo(
+    () => getHiddenDescendantErrorCounts(items, collapsedIds, validationIssues),
+    [items, collapsedIds, validationIssues],
+  )
+
+  const hasPendingPageDraft = useMemo(() => {
+    if (!pageDraft) return false
+    const item = items.find((entry) => entry.id === pageDraft.id)
+    if (!item) return false
+    return pageDraft.value.trim() !== String(item.page)
+  }, [items, pageDraft])
+
+  const hasInvalidPageDraft = useMemo(() => {
+    if (!pageDraft) return false
+    const parsed = Number.parseInt(pageDraft.value, 10)
+    if (Number.isNaN(parsed) || parsed < 1) return true
+    return numPages > 0 && parsed > numPages
+  }, [numPages, pageDraft])
+
   const hasChanges = useMemo(
-    () => !areBookmarksEqual(items, initialItems),
-    [items, initialItems],
+    () => !areBookmarksEqual(items, initialItems) || hasPendingPageDraft,
+    [items, initialItems, hasPendingPageDraft],
   )
 
   const hasUnsavedChanges = useMemo(
@@ -825,22 +531,19 @@ export default function BookmarksPage() {
     [inspectData, hasChanges, job.isDone],
   )
 
-  const focusBookmarkTitle = useCallback((id: string) => {
-    setPendingFocusId(id)
-  }, [])
-
   useEffect(() => {
-    if (!pendingFocusId) return
+    if (!pendingFocus) return
+    const { id, field } = pendingFocus
     const visible = rowMeta.visibleIndices
     let visiblePos = -1
     for (let i = 0; i < visible.length; i += 1) {
-      if (items[visible[i]]?.id === pendingFocusId) {
+      if (items[visible[i]]?.id === id) {
         visiblePos = i
         break
       }
     }
     if (visiblePos === -1) {
-      setPendingFocusId(null)
+      setPendingFocus(null)
       return
     }
 
@@ -865,14 +568,21 @@ export default function BookmarksPage() {
       }
     }
 
-    const input = titleInputRefs.current.get(pendingFocusId)
+    const refMap = field === 'page' ? pageInputRefs : titleInputRefs
+    const input = refMap.current.get(id)
     if (input) {
       input.focus()
-      input.select()
-      setPendingFocusId(null)
+      if (field === 'title' && typeof input.select === 'function') {
+        input.select()
+      }
+      setPendingFocus(null)
+    } else if (visiblePos >= windowStart && visiblePos < windowEnd) {
+      setPendingFocus(null)
+    } else if (!scrollContainer || viewportHeight <= 0) {
+      setPendingFocus(null)
     }
   }, [
-    pendingFocusId,
+    pendingFocus,
     rowMeta.visibleIndices,
     items,
     rowOffsets,
@@ -881,12 +591,75 @@ export default function BookmarksPage() {
     scrollTop,
     windowStart,
     windowEnd,
+    scrollContainer,
   ])
 
-  const registerTitleInput = useCallback((id: string, el: HTMLInputElement | null) => {
-    if (el) titleInputRefs.current.set(id, el)
-    else titleInputRefs.current.delete(id)
+  const requestFocus = useCallback((id: string, field: 'title' | 'page') => {
+    focusSeqRef.current += 1
+    setPendingFocus({ id, field, seq: focusSeqRef.current })
   }, [])
+
+  const focusValidationIssue = useCallback(
+    (issue: BookmarkValidationIssue) => {
+      if (!issue.id) return
+      const idx = items.findIndex((entry) => entry.id === issue.id)
+      if (idx === -1) return
+      const ancestors = getBookmarkAncestorIds(items, idx)
+      if (ancestors.length > 0) {
+        setCollapsedIds((prev) => {
+          let changed = false
+          for (const ancestorId of ancestors) {
+            if (prev.has(ancestorId)) {
+              changed = true
+              break
+            }
+          }
+          if (!changed) return prev
+          const copy = new Set(prev)
+          for (const ancestorId of ancestors) {
+            copy.delete(ancestorId)
+          }
+          return copy
+        })
+      }
+      setSelectedId(issue.id)
+      activeIssueRef.current = { id: issue.id, field: issue.field }
+      requestFocus(issue.id, issue.field === 'page' ? 'page' : 'title')
+    },
+    [items, requestFocus],
+  )
+
+  const handleJumpToNextIssue = useCallback(() => {
+    if (rowValidationIssues.length === 0) return
+    const current = activeIssueRef.current
+    const currentIdx = current
+      ? rowValidationIssues.findIndex(
+          (issue) => issue.id === current.id && issue.field === current.field,
+        )
+      : -1
+    const selectedItemIdx = selectedId
+      ? items.findIndex((entry) => entry.id === selectedId)
+      : -1
+    const selectedHidden =
+      selectedItemIdx !== -1 && isHiddenByCollapse(items, selectedItemIdx, collapsedIds)
+
+    let targetIssue: BookmarkValidationIssue
+    if (currentIdx === -1) {
+      if (selectedHidden) {
+        const selectedIssueIdx = rowValidationIssues.findIndex(
+          (issue) => issue.id === selectedId,
+        )
+        targetIssue = rowValidationIssues[selectedIssueIdx === -1 ? 0 : selectedIssueIdx]
+      } else {
+        targetIssue = rowValidationIssues[0]
+      }
+    } else if (selectedHidden && current?.id === selectedId) {
+      targetIssue = rowValidationIssues[currentIdx]
+    } else {
+      targetIssue = rowValidationIssues[(currentIdx + 1) % rowValidationIssues.length]
+    }
+    focusValidationIssue(targetIssue)
+  }, [collapsedIds, focusValidationIssue, items, rowValidationIssues, selectedId])
 
   const handleScroll = useCallback((event: UIEvent<HTMLDivElement>) => {
     const target = event.currentTarget
@@ -896,12 +669,22 @@ export default function BookmarksPage() {
     }
   }, [])
 
-  const selectBookmark = useCallback((id: string, page: number) => {
-    setSelectedId(id)
-    if (Number.isInteger(page) && page >= 1 && page <= numPagesRef.current) {
-      setCurrentPage(page)
-    }
-  }, [])
+  const focusBookmarkTitle = useCallback(
+    (id: string) => {
+      requestFocus(id, 'title')
+    },
+    [requestFocus],
+  )
+
+  const selectBookmark = useCallback(
+    (item: BookmarkItem) => {
+      setSelectedId(item.id)
+      if (Number.isInteger(item.page) && item.page >= 1 && item.page <= numPages) {
+        setCurrentPage(item.page)
+      }
+    },
+    [numPages],
+  )
 
   const handleAddBookmark = useCallback(
     (targetPage: number, title?: string) => {
@@ -927,21 +710,17 @@ export default function BookmarksPage() {
 
   const handleAddChild = useCallback(
     (parentIndex: number) => {
-      const currentItems = itemsRef.current
-      if (currentItems.length >= MAX_BOOKMARKS) {
+      if (items.length >= MAX_BOOKMARKS) {
         setSubmitValidationError(
           `At most ${MAX_BOOKMARKS.toLocaleString()} bookmarks are allowed per document.`,
         )
         return
       }
-      const parent = currentItems[parentIndex]
+      const parent = items[parentIndex]
       if (!parent) return
       const id = createId()
-      const targetPage = Math.max(
-        1,
-        Math.min(numPagesRef.current, currentPageRef.current || parent.page),
-      )
-      const { items: next } = addChildBookmark(currentItems, parentIndex, {
+      const targetPage = Math.max(1, Math.min(numPages, currentPage || parent.page))
+      const { items: next } = addChildBookmark(items, parentIndex, {
         id,
         title: `Sub-section (p. ${targetPage})`,
         page: targetPage,
@@ -957,129 +736,118 @@ export default function BookmarksPage() {
       setCurrentPage(targetPage)
       focusBookmarkTitle(id)
     },
-    [createId, pushHistory, focusBookmarkTitle],
+    [items, numPages, currentPage, createId, pushHistory, focusBookmarkTitle],
   )
 
-  const handleUpdateTitle = useCallback((id: string, title: string) => {
-    const coalesceKey = `title:${id}`
-    setEditorState((prev) => {
-      const index = prev.present.findIndex((item) => item.id === id)
-      if (index === -1) return prev
-      const updatedItem: BookmarkItem = { ...prev.present[index], title }
-      const nextPresent = prev.present.slice()
-      nextPresent[index] = updatedItem
-      const prevLevel = index > 0 ? prev.present[index - 1].level : 0
-      const nextValidationIssues = updateValidationIssuesForItem(
-        prev.validationIssues,
-        updatedItem,
-        index,
-        prevLevel,
-        numPagesRef.current,
-      )
-      if (lastEditKeyRef.current === coalesceKey && prev.past.length > 0) {
+  const updateItemIncremental = useCallback(
+    (id: string, update: (item: BookmarkItem) => BookmarkItem, coalesceKey: string) => {
+      setEditorState((prev) => {
+        const present = prev.history.present
+        const index = present.findIndex((item) => item.id === id)
+        if (index === -1) return prev
+        const updatedItem = update(present[index])
+        const nextPresent = present.slice()
+        nextPresent[index] = updatedItem
+        const prevLevel = index > 0 ? present[index - 1].level : 0
+        const nextValidationIssues = updateValidationIssuesForItem(
+          prev.validationIssues,
+          updatedItem,
+          index,
+          prevLevel,
+          numPagesRef.current,
+        )
         return {
-          ...prev,
-          present: nextPresent,
-          future: [],
+          history: pushHistoryState(prev.history, nextPresent, {
+            maxSteps: MAX_BOOKMARK_HISTORY,
+            coalesceKey,
+          }),
           validationIssues: nextValidationIssues,
         }
-      }
-      lastEditKeyRef.current = coalesceKey
-      const nextPast = [...prev.past, prev.present]
-      if (nextPast.length > MAX_BOOKMARK_HISTORY) {
-        nextPast.shift()
-      }
-      return {
-        past: nextPast,
-        present: nextPresent,
-        future: [],
-        validationIssues: nextValidationIssues,
-      }
-    })
-    setSubmitValidationError(null)
-  }, [])
+      })
+      setSubmitValidationError(null)
+    },
+    [],
+  )
 
-  const handleUpdatePage = useCallback((id: string, rawValue: string) => {
-    const parsed = Number.parseInt(rawValue, 10)
-    const nextPage = Number.isNaN(parsed) ? 0 : parsed
-    const coalesceKey = `page:${id}`
-    setEditorState((prev) => {
-      const index = prev.present.findIndex((item) => item.id === id)
-      if (index === -1) return prev
-      const updatedItem: BookmarkItem = { ...prev.present[index], page: nextPage }
-      const nextPresent = prev.present.slice()
-      nextPresent[index] = updatedItem
-      const prevLevel = index > 0 ? prev.present[index - 1].level : 0
-      const nextValidationIssues = updateValidationIssuesForItem(
-        prev.validationIssues,
-        updatedItem,
-        index,
-        prevLevel,
-        numPagesRef.current,
-      )
-      if (lastEditKeyRef.current === coalesceKey && prev.past.length > 0) {
-        return {
-          ...prev,
-          present: nextPresent,
-          future: [],
-          validationIssues: nextValidationIssues,
-        }
+  const handleUpdateTitle = useCallback(
+    (id: string, title: string) => {
+      updateItemIncremental(id, (item) => ({ ...item, title }), `title:${id}`)
+    },
+    [updateItemIncremental],
+  )
+
+  const handleUpdatePage = useCallback(
+    (id: string, rawValue: string) => {
+      const parsed = Number.parseInt(rawValue, 10)
+      const nextPage = Number.isNaN(parsed) ? 0 : parsed
+      updateItemIncremental(id, (item) => ({ ...item, page: nextPage }), `page:${id}`)
+      if (nextPage >= 1 && nextPage <= numPages) {
+        setCurrentPage(nextPage)
       }
-      lastEditKeyRef.current = coalesceKey
-      const nextPast = [...prev.past, prev.present]
-      if (nextPast.length > MAX_BOOKMARK_HISTORY) {
-        nextPast.shift()
+    },
+    [numPages, updateItemIncremental],
+  )
+
+  const handlePageInputChange = useCallback(
+    (id: string, rawValue: string) => {
+      if (rawValue.trim() === '') {
+        setPageDraft({ id, value: rawValue })
+        setSubmitValidationError(null)
+        return
       }
-      return {
-        past: nextPast,
-        present: nextPresent,
-        future: [],
-        validationIssues: nextValidationIssues,
-      }
-    })
-    setSubmitValidationError(null)
-    if (nextPage >= 1 && nextPage <= numPagesRef.current) {
-      setCurrentPage(nextPage)
-    }
-  }, [])
+      setPageDraft((prev) => (prev?.id === id ? null : prev))
+      handleUpdatePage(id, rawValue)
+    },
+    [handleUpdatePage],
+  )
+
+  const handlePageInputBlur = useCallback(
+    (id: string) => {
+      if (pageDraft?.id !== id) return
+      const draftValue = pageDraft.value
+      setPageDraft(null)
+      handleUpdatePage(id, draftValue)
+    },
+    [handleUpdatePage, pageDraft],
+  )
 
   const handleIndent = useCallback(
     (index: number) => {
-      const next = indentBookmark(itemsRef.current, index)
+      const next = indentBookmark(items, index)
       pushHistory(next)
     },
-    [pushHistory],
+    [items, pushHistory],
   )
 
   const handleOutdent = useCallback(
     (index: number) => {
-      const next = outdentBookmark(itemsRef.current, index)
+      const next = outdentBookmark(items, index)
       pushHistory(next)
     },
-    [pushHistory],
+    [items, pushHistory],
   )
 
   const handleMoveUp = useCallback(
     (index: number) => {
-      const currentItems = itemsRef.current
-      if (!canMoveBookmarkUp(currentItems, index)) return
-      pushHistory(moveBookmarkUp(currentItems, index))
+      if (!canMoveBookmarkUp(items, index)) return
+      pushHistory(moveBookmarkUp(items, index))
     },
-    [pushHistory],
+    [items, pushHistory],
   )
 
   const handleMoveDown = useCallback(
     (index: number) => {
-      const currentItems = itemsRef.current
-      if (!canMoveBookmarkDown(currentItems, index)) return
-      pushHistory(moveBookmarkDown(currentItems, index))
+      if (!canMoveBookmarkDown(items, index)) return
+      pushHistory(moveBookmarkDown(items, index))
     },
-    [pushHistory],
+    [items, pushHistory],
   )
 
   const handleDelete = useCallback(
     (index: number) => {
-      const next = deleteBookmarkSubtree(itemsRef.current, index)
+      setPageDraft(null)
+      setPendingFocus(null)
+      const next = deleteBookmarkSubtree(items, index)
       pushHistory(next)
       if (next.length === 0) {
         setSelectedId(null)
@@ -1088,11 +856,13 @@ export default function BookmarksPage() {
         setSelectedId(fallback.id)
       }
     },
-    [pushHistory],
+    [items, pushHistory],
   )
 
   const handleClearAll = useCallback(() => {
     if (items.length === 0) return
+    setPageDraft(null)
+    setPendingFocus(null)
     pushHistory([])
     setSelectedId(null)
     setCollapsedIds(new Set())
@@ -1110,6 +880,7 @@ export default function BookmarksPage() {
 
   const handleAutoGenerateHeadings = useCallback(() => {
     setAutoMenuOpen(false)
+    setPageDraft(null)
     const detected = inspectData?.detected_headings ?? []
     if (detected.length === 0) return
     const generated = normalizeBookmarkLevels(
@@ -1131,6 +902,7 @@ export default function BookmarksPage() {
 
   const handleAutoGeneratePerPage = useCallback(() => {
     setAutoMenuOpen(false)
+    setPageDraft(null)
     const generated = generatePerPageBookmarks(numPages, createId)
     pushHistory(generated)
     setCollapsedIds(new Set())
@@ -1141,77 +913,72 @@ export default function BookmarksPage() {
     }
   }, [numPages, createId, pushHistory, resetScrollPosition])
 
-  const handleDragStart = useCallback((event: DragEvent<HTMLDivElement>, index: number) => {
-    dragIndexRef.current = index
+  const handleDragStart = (event: DragEvent<HTMLElement>, index: number, id: string) => {
     setDragIndex(index)
-    event.dataTransfer.effectAllowed = 'move'
-    event.dataTransfer.setData('text/plain', String(index))
-  }, [])
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'move'
+      event.dataTransfer.setData('text/plain', String(index))
+      const rowEl = rowRefs.current.get(id)
+      if (rowEl && typeof event.dataTransfer.setDragImage === 'function') {
+        const rect = rowEl.getBoundingClientRect()
+        const offsetX = Math.max(0, Math.min(rect.width, event.clientX - rect.left))
+        const offsetY = Math.max(0, Math.min(rect.height, event.clientY - rect.top))
+        event.dataTransfer.setDragImage(rowEl, offsetX, offsetY)
+      }
+    }
+  }
 
-  const handleDragOver = useCallback((event: DragEvent<HTMLDivElement>, index: number) => {
-    const activeDragIndex = dragIndexRef.current
-    if (activeDragIndex === null || activeDragIndex === index) return
+  const handleDragOver = (event: DragEvent<HTMLDivElement>, index: number) => {
+    if (dragIndex === null) return
+    const dragSubtreeEnd = getSubtreeEndIndex(items, dragIndex)
+    if (index >= dragIndex && index < dragSubtreeEnd) {
+      setDropTarget((prev) => (prev === null ? prev : null))
+      return
+    }
     event.preventDefault()
-    event.dataTransfer.dropEffect = 'move'
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = 'move'
+    }
     const rect = event.currentTarget.getBoundingClientRect()
     const ratio = rect.height > 0 ? (event.clientY - rect.top) / rect.height : 0.5
     let position: DropPosition = 'inside'
     if (ratio < 0.25) position = 'before'
     else if (ratio > 0.75) position = 'after'
-    const prevTarget = dropTargetRef.current
-    if (prevTarget && prevTarget.index === index && prevTarget.position === position) {
-      return
-    }
-    const nextTarget = { index, position }
-    dropTargetRef.current = nextTarget
-    setDropTarget(nextTarget)
-  }, [])
+    setDropTarget((prev) =>
+      prev && prev.index === index && prev.position === position ? prev : { index, position },
+    )
+  }
 
-  const handleDrop = useCallback(
-    (event: DragEvent<HTMLDivElement>, targetIndex: number) => {
-      event.preventDefault()
-      const activeDragIndex = dragIndexRef.current
-      if (activeDragIndex === null) return
-      const activeDropTarget = dropTargetRef.current
-      const position =
-        activeDropTarget && activeDropTarget.index === targetIndex
-          ? activeDropTarget.position
-          : 'after'
-      const currentItems = itemsRef.current
-      const next = moveBookmarkSubtree(currentItems, activeDragIndex, targetIndex, position)
-      if (next !== currentItems) {
-        pushHistory(next)
-        if (position === 'inside' && currentItems[targetIndex]) {
-          const parentId = currentItems[targetIndex].id
-          setCollapsedIds((prev) => {
-            if (!prev.has(parentId)) return prev
-            const copy = new Set(prev)
-            copy.delete(parentId)
-            return copy
-          })
-        }
+  const handleDrop = (event: DragEvent<HTMLDivElement>, targetIndex: number) => {
+    event.preventDefault()
+    if (dragIndex === null) return
+    const position =
+      dropTarget && dropTarget.index === targetIndex ? dropTarget.position : 'after'
+    const next = moveBookmarkSubtree(items, dragIndex, targetIndex, position)
+    if (next !== items && !areBookmarksEqual(next, items)) {
+      pushHistory(next)
+      if (position === 'inside' && items[targetIndex]) {
+        const parentId = items[targetIndex].id
+        setCollapsedIds((prev) => {
+          if (!prev.has(parentId)) return prev
+          const copy = new Set(prev)
+          copy.delete(parentId)
+          return copy
+        })
       }
-      dragIndexRef.current = null
-      dropTargetRef.current = null
-      setDragIndex(null)
-      setDropTarget(null)
-    },
-    [pushHistory],
-  )
-
-  const handleDragEnd = useCallback(() => {
-    dragIndexRef.current = null
-    dropTargetRef.current = null
+    }
     setDragIndex(null)
     setDropTarget(null)
-  }, [])
+  }
+
+  const handleDragEnd = () => {
+    setDragIndex(null)
+    setDropTarget(null)
+  }
 
   const handleSave = async () => {
     if (!file || isInspecting || !inspectData || !hasChanges) return
-    if (validationIssues.length > 0) {
-      setSubmitValidationError(validationIssues[0].message)
-      return
-    }
+    if (validationIssues.length > 0 || hasInvalidPageDraft) return
     setSubmitValidationError(null)
     const serialized = serializeBookmarksForApi(items)
     await job.submit({
@@ -1240,6 +1007,13 @@ export default function BookmarksPage() {
 
   const detectedHeadingCount = inspectData?.detected_headings?.length ?? 0
   const countIssue = validationIssues.find((issue) => issue.field === 'count')
+  const activeValidationSummary = useMemo(() => {
+    if (validationIssues.length === 0) return null
+    if (countIssue) return countIssue.message
+    return validationIssues.length === 1
+      ? '1 bookmark validation issue to fix before saving.'
+      : `${validationIssues.length} bookmark validation issues to fix before saving.`
+  }, [countIssue, validationIssues.length])
 
   return (
     <ToolShell
@@ -1252,7 +1026,7 @@ export default function BookmarksPage() {
       onRetry={handleRetry}
       fileMeta={fileMeta}
       job={effectiveJob}
-      validationError={submitValidationError ?? countIssue?.message ?? null}
+      validationError={submitValidationError ?? activeValidationSummary}
       hasUnsavedChanges={hasUnsavedChanges}
       onEscapeOverlay={() => {
         if (autoMenuOpen) {
@@ -1438,7 +1212,6 @@ export default function BookmarksPage() {
                   </div>
                 ) : (
                   <div
-                    className="space-y-1"
                     style={
                       paddingTop > 0 || paddingBottom > 0
                         ? { paddingTop: `${paddingTop}px`, paddingBottom: `${paddingBottom}px` }
@@ -1446,47 +1219,303 @@ export default function BookmarksPage() {
                     }
                   >
                     {rowMeta.visibleIndices.slice(windowStart, windowEnd).map((index) => {
-                      const item = items[index]
-                      const rowIssues = issuesById.get(item.id)
-                      return (
-                        <BookmarkRow
-                          key={item.id}
-                          item={item}
-                          index={index}
-                          numPages={numPages}
-                          isSelected={item.id === selectedId}
-                          isCollapsed={collapsedIds.has(item.id)}
-                          hasChildren={rowMeta.hasChildren[index]}
-                          canIndent={rowMeta.canIndent[index]}
-                          canOutdent={rowMeta.canOutdent[index]}
-                          canMoveUp={rowMeta.canMoveUp[index]}
-                          canMoveDown={rowMeta.canMoveDown[index]}
-                          isDragging={dragIndex === index}
-                          dropPosition={dropTarget?.index === index ? dropTarget.position : null}
-                          errorMessage={rowIssues?.[0] ?? null}
-                          onSelect={selectBookmark}
-                          onToggleCollapse={toggleCollapse}
-                          onUpdateTitle={handleUpdateTitle}
-                          onUpdatePage={handleUpdatePage}
-                          onMoveUp={handleMoveUp}
-                          onMoveDown={handleMoveDown}
-                          onOutdent={handleOutdent}
-                          onIndent={handleIndent}
-                          onAddChild={handleAddChild}
-                          onDelete={handleDelete}
-                          onDragStart={handleDragStart}
-                          onDragOver={handleDragOver}
-                          onDrop={handleDrop}
-                          onDragEnd={handleDragEnd}
-                          onRegisterTitleInput={registerTitleInput}
-                        />
-                      )
+                    const item = items[index]
+                    const isSelected = item.id === selectedId
+                    const hasChildren = rowMeta.hasChildren[index]
+                    const isCollapsed = collapsedIds.has(item.id)
+                    const canIndent = rowMeta.canIndent[index]
+                    const canOutdent = rowMeta.canOutdent[index]
+                    const canMoveUp = rowMeta.canMoveUp[index]
+                    const canMoveDown = rowMeta.canMoveDown[index]
+                    const rowIssues = issuesById.get(item.id) ?? []
+                    const hasRowError = rowIssues.length > 0
+                    const hiddenErrorCount = isCollapsed ? (hiddenErrorCounts.get(item.id) ?? 0) : 0
+                    const hasHiddenDescendantErrors = hiddenErrorCount > 0
+                    const isDropHere = dropTarget?.index === index
+                    const dropBefore = isDropHere && dropTarget.position === 'before'
+                    const dropAfter = isDropHere && dropTarget.position === 'after'
+                    const dropInside = isDropHere && dropTarget.position === 'inside'
+                    const rowHeight = hasRowError
+                      ? BOOKMARK_ROW_HEIGHT + BOOKMARK_ROW_ERROR_EXTRA_HEIGHT
+                      : BOOKMARK_ROW_HEIGHT
+
+                    return (
+                      <div
+                        key={item.id}
+                        data-row-height={rowHeight}
+                        className="relative pb-1"
+                        style={{ height: `${rowHeight}px` }}
+                      >
+                        {dropBefore && (
+                          <div className="pointer-events-none absolute -top-0.5 left-2 right-2 z-10 h-0.5 rounded-full bg-accent" />
+                        )}
+                        <div
+                          ref={(el) => {
+                            if (el) rowRefs.current.set(item.id, el)
+                            else rowRefs.current.delete(item.id)
+                          }}
+                          onDragOver={(e) => handleDragOver(e, index)}
+                          onDrop={(e) => handleDrop(e, index)}
+                          onClick={() => selectBookmark(item)}
+                          onKeyDown={(e) => {
+                            if (!e.altKey) return
+                            if (e.key === 'ArrowUp') {
+                              e.preventDefault()
+                              handleMoveUp(index)
+                            } else if (e.key === 'ArrowDown') {
+                              e.preventDefault()
+                              handleMoveDown(index)
+                            }
+                          }}
+                          data-testid="bookmark-row"
+                          data-level={item.level}
+                          data-selected={isSelected ? 'true' : 'false'}
+                          style={{ paddingLeft: `${8 + (item.level - 1) * 20}px` }}
+                          className={`group flex h-9 items-center gap-1.5 rounded-lg border pr-2 py-1.5 transition-colors cursor-pointer ${
+                            dragIndex === index ? 'opacity-50' : ''
+                          } ${
+                            dropInside
+                              ? 'border-accent bg-accent-subtle'
+                              : hasRowError || hasHiddenDescendantErrors
+                                ? 'border-danger/70 bg-danger-subtle/50'
+                                : isSelected
+                                  ? 'border-accent bg-surface-2'
+                                  : 'border-transparent hover:bg-surface-2/60'
+                          }`}
+                        >
+                          <span
+                            draggable
+                            data-testid="bookmark-drag-handle"
+                            onDragStart={(e) => handleDragStart(e, index, item.id)}
+                            onDragEnd={handleDragEnd}
+                            onClick={(e) => e.stopPropagation()}
+                            aria-hidden="true"
+                            title="Drag to reorder or nest"
+                            className={`shrink-0 cursor-grab active:cursor-grabbing transition-opacity ${
+                              isSelected
+                                ? 'text-accent-text opacity-100'
+                                : 'text-muted opacity-50 group-hover:opacity-100'
+                            }`}
+                          >
+                            <GripVertical className="h-3.5 w-3.5" />
+                          </span>
+
+                          {hasChildren ? (
+                            <button
+                              type="button"
+                              aria-label={isCollapsed ? 'Expand section' : 'Collapse section'}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                toggleCollapse(item.id)
+                              }}
+                              className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted hover:bg-background/60 hover:text-foreground cursor-pointer"
+                            >
+                              {isCollapsed ? (
+                                <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                              ) : (
+                                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                              )}
+                            </button>
+                          ) : (
+                            <span className="h-5 w-5 shrink-0" aria-hidden="true" />
+                          )}
+
+                          <input
+                            ref={(el) => {
+                              if (el) titleInputRefs.current.set(item.id, el)
+                              else titleInputRefs.current.delete(item.id)
+                            }}
+                            type="text"
+                            value={item.title}
+                            maxLength={MAX_BOOKMARK_TITLE_LENGTH}
+                            aria-label={`Bookmark title ${index + 1}`}
+                            placeholder="Bookmark title"
+                            onFocus={() => selectBookmark(item)}
+                            onChange={(e) => handleUpdateTitle(item.id, e.target.value)}
+                            onClick={(e) => e.stopPropagation()}
+                            className={`min-w-0 flex-1 bg-transparent text-xs sm:text-[13px] text-foreground placeholder:text-muted focus:outline-none ${
+                              isSelected || hasChildren ? 'font-medium' : 'font-normal'
+                            }`}
+                          />
+
+                          {hasHiddenDescendantErrors && (
+                            <span
+                              data-testid="collapsed-error-badge"
+                              aria-label={`${hiddenErrorCount} ${hiddenErrorCount === 1 ? 'error' : 'errors'} in collapsed section`}
+                              title={`${hiddenErrorCount} ${hiddenErrorCount === 1 ? 'error' : 'errors'} in collapsed section`}
+                              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-danger/40 bg-danger-subtle px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-danger"
+                            >
+                              <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                              <span>{hiddenErrorCount}</span>
+                            </span>
+                          )}
+
+                          <div
+                            className={`flex items-center gap-0.5 shrink-0 transition-opacity ${
+                              isSelected
+                                ? 'opacity-100'
+                                : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              aria-label={`Move bookmark ${index + 1} up`}
+                              title="Move up (Alt+ArrowUp)"
+                              disabled={!canMoveUp}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                handleMoveUp(index)
+                              }}
+                              className="rounded p-1 text-muted hover:bg-background/70 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30 cursor-pointer"
+                            >
+                              <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Move bookmark ${index + 1} down`}
+                              title="Move down (Alt+ArrowDown)"
+                              disabled={!canMoveDown}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                handleMoveDown(index)
+                              }}
+                              className="rounded p-1 text-muted hover:bg-background/70 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30 cursor-pointer"
+                            >
+                              <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                            {canOutdent && (
+                              <button
+                                type="button"
+                                aria-label="Outdent bookmark"
+                                title="Outdent"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  handleOutdent(index)
+                                }}
+                                className="rounded p-1 text-muted hover:bg-background/70 hover:text-foreground cursor-pointer"
+                              >
+                                <Outdent className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            )}
+                            {canIndent && (
+                              <button
+                                type="button"
+                                aria-label="Indent bookmark"
+                                title="Indent"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  handleIndent(index)
+                                }}
+                                className="rounded p-1 text-muted hover:bg-background/70 hover:text-foreground cursor-pointer"
+                              >
+                                <Indent className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              aria-label="Add child bookmark"
+                              title="Add child"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                handleAddChild(index)
+                              }}
+                              className="rounded p-1 text-muted hover:bg-background/70 hover:text-foreground cursor-pointer"
+                            >
+                              <CornerDownRight className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label="Delete bookmark"
+                              title="Delete"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                handleDelete(index)
+                              }}
+                              className="rounded p-1 text-muted hover:bg-danger-subtle hover:text-danger cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+
+                          <label
+                            onClick={(e) => e.stopPropagation()}
+                            className={`inline-flex shrink-0 items-center gap-0.5 rounded border px-1.5 py-0.5 font-mono text-xs tabular-nums ${
+                              hasRowError &&
+                              (item.page < 1 || item.page > numPages || !Number.isInteger(item.page))
+                                ? 'border-danger bg-danger-subtle text-danger'
+                                : isSelected
+                                  ? 'border-accent/60 bg-background text-accent-text'
+                                  : 'border-border bg-background text-muted'
+                            }`}
+                          >
+                            <span className="select-none">p.</span>
+                            <input
+                              ref={(el) => {
+                                if (el) pageInputRefs.current.set(item.id, el)
+                                else pageInputRefs.current.delete(item.id)
+                              }}
+                              type="number"
+                              min={1}
+                              max={numPages}
+                              aria-label={`Target page for ${item.title || `bookmark ${index + 1}`}`}
+                              value={
+                                pageDraft?.id === item.id
+                                  ? pageDraft.value
+                                  : item.page > 0
+                                    ? item.page
+                                    : ''
+                              }
+                              onFocus={() => selectBookmark(item)}
+                              onChange={(e) => handlePageInputChange(item.id, e.target.value)}
+                              onBlur={() => handlePageInputBlur(item.id)}
+                              className="w-7 bg-transparent text-center font-mono text-xs tabular-nums text-inherit focus:outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                            />
+                          </label>
+                        </div>
+                        {dropAfter && (
+                          <div className="pointer-events-none absolute -bottom-0.5 left-2 right-2 z-10 h-0.5 rounded-full bg-accent" />
+                        )}
+                        {hasRowError && (
+                          <p
+                            style={{ paddingLeft: `${12 + (item.level - 1) * 20}px` }}
+                            className="mt-0.5 text-[11px] leading-4 text-danger"
+                          >
+                            {rowIssues[0]}
+                          </p>
+                        )}
+                      </div>
+                    )
                     })}
                   </div>
                 )}
               </ScrollableRegion>
 
               {/* Footer Bar */}
+              {validationIssues.length > 0 && (
+                <div
+                  role="status"
+                  data-testid="bookmark-validation-summary"
+                  className="flex items-center justify-between gap-2 border-t border-danger/30 bg-danger-subtle/60 px-4 py-2 text-xs text-danger"
+                >
+                  <span className="inline-flex items-center gap-1.5 font-medium">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>
+                      {validationIssues.length === 1
+                        ? '1 issue to fix'
+                        : `${validationIssues.length} issues to fix`}
+                    </span>
+                  </span>
+                  {rowValidationIssues.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleJumpToNextIssue}
+                      className="shrink-0 rounded-md border border-danger/40 bg-background/80 px-2.5 py-1 text-xs font-medium text-danger transition-colors hover:bg-background cursor-pointer"
+                    >
+                      {rowValidationIssues.length === 1 ? 'Jump to issue' : 'Next issue'}
+                    </button>
+                  )}
+                </div>
+              )}
               <div className="flex items-center justify-between gap-2 border-t border-border bg-surface-2/40 px-4 py-3">
                 <button
                   type="button"
@@ -1503,7 +1532,8 @@ export default function BookmarksPage() {
                     isInspecting ||
                     !inspectData ||
                     !hasChanges ||
-                    validationIssues.length > 0
+                    validationIssues.length > 0 ||
+                    hasInvalidPageDraft
                   }
                   className="inline-flex items-center justify-center rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-foreground transition-colors hover:bg-accent-hover disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                 >

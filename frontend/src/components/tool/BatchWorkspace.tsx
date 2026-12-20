@@ -5,7 +5,6 @@ import { Plus } from 'lucide-react'
 
 import FilePickerButton from '@/components/FilePickerButton'
 import BatchQueuePanel from '@/components/tool/BatchQueuePanel'
-import { useBatchZipStem } from '@/hooks/useBatchZipStem'
 import { MAX_BATCH_FILES, MAX_FILE_SIZE_BYTES, MAX_FILE_SIZE_MB } from '@/lib/limits'
 import { getBatchChainableTools } from '@/lib/tools'
 import type { BatchItem, BatchJob } from '@/hooks/useBatchJob'
@@ -20,7 +19,11 @@ interface BatchWorkspaceProps {
   submitDisabled: boolean
   submitHint?: string
   accept?: string
-  zipName: string
+  zipStem: string
+  onZipStemChange: (value: string) => void
+  resolvedZipName: string
+  hideSidebar?: boolean
+  onUnlockInFlightChange?: (busy: boolean) => void
   route?: string
   inlineUnlockEnabled?: boolean
   unlockActionVerb?: string
@@ -54,7 +57,11 @@ export default function BatchWorkspace({
   submitDisabled,
   submitHint,
   accept,
-  zipName,
+  zipStem,
+  onZipStemChange,
+  resolvedZipName,
+  hideSidebar = false,
+  onUnlockInFlightChange,
   route = '',
   inlineUnlockEnabled = false,
   unlockActionVerb,
@@ -73,11 +80,6 @@ export default function BatchWorkspace({
   onOcrItem,
   onClear,
 }: BatchWorkspaceProps) {
-  const { zipStem, resolvedZipName, setZipStem } = useBatchZipStem({
-    zipName,
-    fallbackStem: 'batch_files',
-  })
-
   const doneItems = useMemo(
     () => batchJob.items.filter((item) => item.status === 'done' && Boolean(item.resultBlob)),
     [batchJob.items],
@@ -113,8 +115,9 @@ export default function BatchWorkspace({
           : null
       }
       zipStem={zipStem}
-      onZipStemChange={setZipStem}
+      onZipStemChange={onZipStemChange}
       resolvedZipName={resolvedZipName}
+      onUnlockInFlightChange={onUnlockInFlightChange}
       onClear={onClear}
       route={route}
       inlineUnlockEnabled={inlineUnlockEnabled}
@@ -137,26 +140,28 @@ export default function BatchWorkspace({
       ocrError={ocrError}
       onDismissOcrError={onDismissOcrError}
       sidebar={
-        <div className="order-1 flex min-w-0 flex-col gap-4 lg:sticky lg:top-0 lg:max-h-[calc(100dvh-var(--navbar-h)-var(--workspace-chrome-h))] lg:overflow-y-auto lg:pr-1">
-          {settings}
-          <FilePickerButton
-            accept={accept}
-            multiple
-            disabled={batchJob.isRunning}
-            className={`inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-border bg-surface px-3 text-[12px] font-semibold transition-colors ${
-              batchJob.isRunning
-                ? 'cursor-not-allowed opacity-50'
-                : 'cursor-pointer hover:bg-surface-2'
-            }`}
-            onFilesSelected={(next) => batchJob.addFiles(next)}
-          >
-            <Plus className="h-4 w-4" aria-hidden="true" />
-            Add more files
-          </FilePickerButton>
-          <p className="text-center text-[10px] leading-relaxed text-muted">
-            Settings apply to every file. {MAX_BATCH_FILES} files max, {MAX_FILE_SIZE_MB} MB each.
-          </p>
-        </div>
+        hideSidebar ? undefined : (
+          <div className="order-1 hidden min-w-0 flex-col gap-4 lg:sticky lg:top-0 lg:flex lg:max-h-[calc(100dvh-var(--navbar-h)-var(--workspace-chrome-h))] lg:overflow-y-auto lg:pr-1">
+            {settings}
+            <FilePickerButton
+              accept={accept}
+              multiple
+              disabled={batchJob.isRunning}
+              className={`inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-border bg-surface px-3 text-[12px] font-semibold transition-colors ${
+                batchJob.isRunning
+                  ? 'cursor-not-allowed opacity-50'
+                  : 'cursor-pointer hover:bg-surface-2'
+              }`}
+              onFilesSelected={(next) => batchJob.addFiles(next)}
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              Add more files
+            </FilePickerButton>
+            <p className="text-center text-[10px] leading-relaxed text-muted">
+              Settings apply to every file. {MAX_BATCH_FILES} files max, {MAX_FILE_SIZE_MB} MB each.
+            </p>
+          </div>
+        )
       }
     />
   )

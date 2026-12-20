@@ -113,13 +113,15 @@ artifacts cannot compound. The search is bounded to ~35 s and returns the smalle
 ## 5. Render budget
 
 `validate_render_budget` (default 100 pages/slides per job, `MAX_RENDER_PAGES`) is enforced at
-three places, each at the earliest point the count is knowable:
+every place that renders or runs inline OCR, each at the earliest point the count is knowable:
 
 | Tool | When |
 |---|---|
 | `pdf-to-images` | after parsing the page spec, on the **selection** - rendering 2 of 500 pages is fine |
 | `pptx-to-images` | after LibreOffice conversion, counted from the converted PDF |
 | `docx-to-images` | after LibreOffice conversion - a DOCX has no page count before layout |
+| `extract-text` inline OCR | on the selected pages before scan cleanup/OCR; skipped when OCR is off |
+| `pdf-to-docx` / `pdf-to-xlsx` / `pdf-to-pptx` inline OCR | on the selected pages/slides before scan cleanup/OCR; skipped when OCR is off |
 
 `pdf-to-images` renders the selection in contiguous runs of at most 10 pages and writes each
 page into the output as it arrives, so rendering peak memory is one chunk rather than every
@@ -129,7 +131,8 @@ stream it, so the output itself still lives in memory - the render budget sizes 
 The rejected job still deletes its upload (`cleanup_paths` runs in `finally`), so a 400 leaves
 no debris.
 
-Text-only jobs use a separate `MAX_SOURCE_PAGES` cap (default 300). It is enforced inside the
+Standalone `POST /ocr` is intentionally capped by `MAX_SOURCE_PAGES` (default 300) rather than
+the 100-page render budget. Text-only jobs use a separate `MAX_SOURCE_PAGES` cap (default 300). It is enforced inside the
 worker for PDF→Markdown, redaction and comparison, after the document is opened and its real
 page count is known. Comparison renders only one page pair per visual request, so that endpoint
 checks page bounds instead of a document-wide budget. The same number caps one page selection
@@ -245,7 +248,7 @@ backend/app/
 │   ├── pdf/workflow_spec.py # allowlist, ordering and per-step options for custom workflows
 │   ├── pdf/workflow.py # parent: spawns the worker, names the result (no task imports)
 │   └── pdf/workflow_engine.py # child: the chain engine, the only module importing the other tasks
-└── workers/           # protocol.py (shared child contract) + sixteen entrypoints + timeout/result runner
+└── workers/           # protocol.py (shared child contract) + seventeen entrypoints + timeout/result runner
 
 frontend/src/
 ├── app/               # 44 tool pages + tools index + how-it-works (all client components)

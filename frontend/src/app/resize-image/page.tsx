@@ -290,7 +290,7 @@ export default function ResizeImagePage() {
     !maintainAspect ||
     !doNotEnlarge ||
     percentageInput !== '50'
-  const hasUnsavedChanges = Boolean(file) && !job.isDone && hasResizeChanges
+  const hasUnsavedChanges = hasResizeChanges
 
   return (
     <ToolShell

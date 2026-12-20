@@ -548,6 +548,39 @@ def compress_image_task(
     output_path = os.path.join(output_dir, output_filename)
 
     keep_output = False
+
+    def _build_result(
+        *,
+        output_size: int,
+        use_original: bool = False,
+        notice_code: str | None = None,
+        already_optimized: bool = False,
+        metadata_stripped: bool = False,
+        metadata_present: bool = False,
+        target_bytes: int | None = None,
+        target_reached: bool | None = None,
+    ) -> ImageCompressResult:
+        nonlocal keep_output
+        if use_original:
+            os.replace(file_path, output_path)
+        keep_output = True
+        return ImageCompressResult(
+            artifact=FileArtifact(
+                path=output_path,
+                download_name=download_name,
+                cleanup_paths=(output_path,),
+            ),
+            download_name=download_name,
+            original_size=original_size,
+            output_size=output_size,
+            notice_code=notice_code,
+            already_optimized=already_optimized,
+            metadata_stripped=metadata_stripped,
+            metadata_present=metadata_present,
+            target_bytes=target_bytes,
+            target_reached=target_reached,
+        )
+
     try:
         if target_bytes is not None and original_size <= target_bytes:
             # Decode before returning so a truncated upload fails with 400 instead of 200.
@@ -566,17 +599,9 @@ def compress_image_task(
                             original_size,
                             target_bytes,
                         )
-                        os.replace(file_path, output_path)
-                        keep_output = True
-                        return ImageCompressResult(
-                            artifact=FileArtifact(
-                                path=output_path,
-                                download_name=download_name,
-                                cleanup_paths=(output_path,),
-                            ),
-                            download_name=download_name,
-                            original_size=original_size,
+                        return _build_result(
                             output_size=original_size,
+                            use_original=True,
                             notice_code=TARGET_ALREADY_MET,
                             already_optimized=True,
                             metadata_stripped=False,
@@ -592,15 +617,7 @@ def compress_image_task(
                     _save_clean_image(oriented, output_path, ext, icc_profile=icc_profile_early)
                     clean_size = os.path.getsize(output_path)
                     if clean_size <= target_bytes:
-                        keep_output = True
-                        return ImageCompressResult(
-                            artifact=FileArtifact(
-                                path=output_path,
-                                download_name=download_name,
-                                cleanup_paths=(output_path,),
-                            ),
-                            download_name=download_name,
-                            original_size=original_size,
+                        return _build_result(
                             output_size=clean_size,
                             notice_code=TARGET_MET_METADATA_STRIPPED,
                             already_optimized=True,
@@ -835,15 +852,7 @@ def compress_image_task(
                 if best_meeting is not None:
                     with open(output_path, "wb") as out_file:
                         out_file.write(best_meeting)
-                    keep_output = True
-                    target_fallback_result = ImageCompressResult(
-                        artifact=FileArtifact(
-                            path=output_path,
-                            download_name=download_name,
-                            cleanup_paths=(output_path,),
-                        ),
-                        download_name=download_name,
-                        original_size=original_size,
+                    target_fallback_result = _build_result(
                         output_size=len(best_meeting),
                         metadata_stripped=bool(strip_metadata and had_metadata),
                         metadata_present=had_metadata,
@@ -853,15 +862,7 @@ def compress_image_task(
                 elif smallest is not None and len(smallest) < original_size:
                     with open(output_path, "wb") as out_file:
                         out_file.write(smallest)
-                    keep_output = True
-                    target_fallback_result = ImageCompressResult(
-                        artifact=FileArtifact(
-                            path=output_path,
-                            download_name=download_name,
-                            cleanup_paths=(output_path,),
-                        ),
-                        download_name=download_name,
-                        original_size=original_size,
+                    target_fallback_result = _build_result(
                         output_size=len(smallest),
                         notice_code=TARGET_NOT_REACHED,
                         metadata_stripped=bool(strip_metadata and had_metadata),
@@ -950,25 +951,21 @@ def compress_image_task(
             return target_fallback_result
 
         if replace_with_original:
-            if strip_metadata and had_metadata and smallest_clean_bytes is not None:
+            use_original = not (
+                strip_metadata and had_metadata and smallest_clean_bytes is not None
+            )
+            if not use_original:
+                assert smallest_clean_bytes is not None
                 with open(output_path, "wb") as out_file:
                     out_file.write(smallest_clean_bytes)
                 output_size_val = len(smallest_clean_bytes)
                 was_metadata_stripped = True
             else:
-                os.replace(file_path, output_path)
                 output_size_val = original_size
                 was_metadata_stripped = False
-            keep_output = True
-            return ImageCompressResult(
-                artifact=FileArtifact(
-                    path=output_path,
-                    download_name=download_name,
-                    cleanup_paths=(output_path,),
-                ),
-                download_name=download_name,
-                original_size=original_size,
+            return _build_result(
                 output_size=output_size_val,
+                use_original=use_original,
                 notice_code=TARGET_NOT_REACHED,
                 already_optimized=True,
                 metadata_stripped=was_metadata_stripped,
@@ -985,15 +982,7 @@ def compress_image_task(
                     original_size,
                     compressed_size,
                 )
-                keep_output = True
-                return ImageCompressResult(
-                    artifact=FileArtifact(
-                        path=output_path,
-                        download_name=download_name,
-                        cleanup_paths=(output_path,),
-                    ),
-                    download_name=download_name,
-                    original_size=original_size,
+                return _build_result(
                     output_size=compressed_size,
                     notice_code=IMAGE_METADATA_STRIPPED_ONLY,
                     already_optimized=True,
@@ -1005,32 +994,16 @@ def compress_image_task(
                 original_size,
                 compressed_size,
             )
-            os.replace(file_path, output_path)
-            keep_output = True
-            return ImageCompressResult(
-                artifact=FileArtifact(
-                    path=output_path,
-                    download_name=download_name,
-                    cleanup_paths=(output_path,),
-                ),
-                download_name=download_name,
-                original_size=original_size,
+            return _build_result(
                 output_size=original_size,
+                use_original=True,
                 notice_code=IMAGE_ALREADY_OPTIMIZED,
                 already_optimized=True,
                 metadata_stripped=False,
                 metadata_present=had_metadata,
             )
 
-        keep_output = True
-        return ImageCompressResult(
-            artifact=FileArtifact(
-                path=output_path,
-                download_name=download_name,
-                cleanup_paths=(output_path,),
-            ),
-            download_name=download_name,
-            original_size=original_size,
+        return _build_result(
             output_size=compressed_size,
             metadata_stripped=bool(strip_metadata and had_metadata),
             metadata_present=had_metadata,

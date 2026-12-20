@@ -431,4 +431,25 @@ describe('OCR page controls and language picker', () => {
     await waitFor(() => expect(window.location.search).toBe(''))
     expect(screen.queryByRole('button', { name: 'Change file' })).not.toBeInTheDocument()
   })
+
+  it('clears stale return handoff error on retry via Adjust settings', async () => {
+    window.history.replaceState({}, '', '/ocr?returnTo=%2Fpdf-to-xlsx')
+    mocks.stashFile.mockRejectedValueOnce(new Error('quota exceeded'))
+    render(<OcrPage />)
+    selectFile()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Make Searchable' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Continue in PDF to Excel/i }))
+
+    const errorMessage =
+      'Could not prepare this file for PDF to Excel — download it and open it there manually.'
+    expect(await screen.findByText(errorMessage)).toBeInTheDocument()
+
+    // Retrying via Adjust settings resets the job and clears the stale return error
+    fireEvent.click(screen.getByRole('button', { name: 'Adjust settings' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Make Searchable' }))
+
+    expect(await screen.findByRole('button', { name: /Continue in PDF to Excel/i })).toBeInTheDocument()
+    expect(screen.queryByText(errorMessage)).not.toBeInTheDocument()
+  })
 })

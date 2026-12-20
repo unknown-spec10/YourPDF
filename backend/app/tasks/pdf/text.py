@@ -12,6 +12,7 @@ import io
 import logging
 import os
 import uuid
+from typing import Unpack
 
 from pypdf import PdfReader, PdfWriter
 
@@ -34,6 +35,7 @@ from app.tasks.libreoffice import convert_office_to_pdf, run_office_to_pdf_task
 from app.tasks.pdf.encrypted import require_pypdf_unlocked
 from app.tasks.pdf.inline_ocr import (
     InlineOcrResultBase,
+    InlineOcrTelemetryKwargs,
     run_inline_ocr,
     validate_doc_ocr_options,
 )
@@ -64,26 +66,12 @@ class ExtractTextResult(InlineOcrResultBase):
         pages_extracted: int = 0,
         notice: str | None = None,
         notice_code: str | None = None,
-        ocr_applied: bool = False,
-        cleanup_applied: bool = False,
-        enhance_mode: str | None = None,
-        pages_processed: int = 0,
-        pages_skipped_digital: int = 0,
-        max_deskew_deg: float = 0.0,
-        signatures_invalidated: bool = False,
-        cleanup_skipped: bool = False,
+        **telemetry: Unpack[InlineOcrTelemetryKwargs],
     ) -> None:
         super().__init__(
             data=data,
             download_name=download_name,
-            ocr_applied=ocr_applied,
-            cleanup_applied=cleanup_applied,
-            enhance_mode=enhance_mode,
-            pages_processed=pages_processed,
-            pages_skipped_digital=pages_skipped_digital,
-            max_deskew_deg=max_deskew_deg,
-            signatures_invalidated=signatures_invalidated,
-            cleanup_skipped=cleanup_skipped,
+            **telemetry,
         )
         self.text = text
         self.pages_extracted = pages_extracted
@@ -272,30 +260,16 @@ class PdfToDocxResult(InlineOcrResultBase):
         self,
         data: bytes | FileArtifact | None = None,
         download_name: str = "",
-        ocr_applied: bool = False,
-        notice: str | None = None,
-        cleanup_applied: bool = False,
-        enhance_mode: str | None = None,
-        pages_processed: int = 0,
-        pages_skipped_digital: int = 0,
-        max_deskew_deg: float = 0.0,
-        signatures_invalidated: bool = False,
-        cleanup_skipped: bool = False,
         *,
         artifact: FileArtifact | None = None,
+        notice: str | None = None,
+        **telemetry: Unpack[InlineOcrTelemetryKwargs],
     ) -> None:
         super().__init__(
             data=data,
             download_name=download_name,
             artifact=artifact,
-            ocr_applied=ocr_applied,
-            cleanup_applied=cleanup_applied,
-            enhance_mode=enhance_mode,
-            pages_processed=pages_processed,
-            pages_skipped_digital=pages_skipped_digital,
-            max_deskew_deg=max_deskew_deg,
-            signatures_invalidated=signatures_invalidated,
-            cleanup_skipped=cleanup_skipped,
+            **telemetry,
         )
         self.notice = notice
 

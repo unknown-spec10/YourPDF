@@ -152,14 +152,47 @@ export default function CropPdfPage() {
   const { doc, pageCount, error: docError, isEncrypted, loading } = usePdfDocument(file)
   const job = useFileJob<CropPdfArgs>(cropPdfSubmitter)
 
+  const cropRef = useRef<NormalizedRect>(crop)
+  const topMaskRef = useRef<HTMLDivElement | null>(null)
+  const bottomMaskRef = useRef<HTMLDivElement | null>(null)
+  const leftMaskRef = useRef<HTMLDivElement | null>(null)
+  const rightMaskRef = useRef<HTMLDivElement | null>(null)
+  const cropFrameRef = useRef<HTMLDivElement | null>(null)
+
   const dragRef = useRef<{
     handle: HandleId
+    pointerId: number
     startX: number
     startY: number
     startCrop: NormalizedRect
+    lastCrop: NormalizedRect
     boxWidth: number
     boxHeight: number
+    rafId: number | null
+    topMask: HTMLDivElement | null
+    bottomMask: HTMLDivElement | null
+    leftMask: HTMLDivElement | null
+    rightMask: HTMLDivElement | null
+    cropFrame: HTMLDivElement | null
+    initialStyles: {
+      topMaskHeight: string
+      bottomMaskHeight: string
+      leftMaskTop: string
+      leftMaskBottom: string
+      leftMaskWidth: string
+      rightMaskTop: string
+      rightMaskBottom: string
+      rightMaskWidth: string
+      frameTop: string
+      frameRight: string
+      frameBottom: string
+      frameLeft: string
+    }
   } | null>(null)
+
+  useEffect(() => {
+    cropRef.current = crop
+  }, [crop])
 
   const safePage = pageCount > 0 ? Math.min(currentPage, pageCount) : 1
 
@@ -338,6 +371,80 @@ export default function CropPdfPage() {
     [pageSizePt],
   )
 
+  const applyDragPreview = useCallback((state: NonNullable<typeof dragRef.current>) => {
+    const rect = state.lastCrop
+    const leftPct = `${rect.x0 * 100}%`
+    const topPct = `${rect.y0 * 100}%`
+    const rightPct = `${(1 - rect.x1) * 100}%`
+    const bottomPct = `${(1 - rect.y1) * 100}%`
+
+    if (state.topMask) {
+      state.topMask.style.height = topPct
+    }
+    if (state.bottomMask) {
+      state.bottomMask.style.height = bottomPct
+    }
+    if (state.leftMask) {
+      state.leftMask.style.top = topPct
+      state.leftMask.style.bottom = bottomPct
+      state.leftMask.style.width = leftPct
+    }
+    if (state.rightMask) {
+      state.rightMask.style.top = topPct
+      state.rightMask.style.bottom = bottomPct
+      state.rightMask.style.width = rightPct
+    }
+    if (state.cropFrame) {
+      state.cropFrame.style.top = topPct
+      state.cropFrame.style.right = rightPct
+      state.cropFrame.style.bottom = bottomPct
+      state.cropFrame.style.left = leftPct
+    }
+  }, [])
+
+  const restoreDragPreview = useCallback((state: NonNullable<typeof dragRef.current>) => {
+    if (state.rafId !== null) {
+      cancelAnimationFrame(state.rafId)
+      state.rafId = null
+    }
+    const { initialStyles } = state
+    if (state.topMask) {
+      state.topMask.style.height = initialStyles.topMaskHeight
+    }
+    if (state.bottomMask) {
+      state.bottomMask.style.height = initialStyles.bottomMaskHeight
+    }
+    if (state.leftMask) {
+      state.leftMask.style.top = initialStyles.leftMaskTop
+      state.leftMask.style.bottom = initialStyles.leftMaskBottom
+      state.leftMask.style.width = initialStyles.leftMaskWidth
+    }
+    if (state.rightMask) {
+      state.rightMask.style.top = initialStyles.rightMaskTop
+      state.rightMask.style.bottom = initialStyles.rightMaskBottom
+      state.rightMask.style.width = initialStyles.rightMaskWidth
+    }
+    if (state.cropFrame) {
+      state.cropFrame.style.top = initialStyles.frameTop
+      state.cropFrame.style.right = initialStyles.frameRight
+      state.cropFrame.style.bottom = initialStyles.frameBottom
+      state.cropFrame.style.left = initialStyles.frameLeft
+    }
+  }, [])
+
+  const cancelActiveGesture = useCallback(() => {
+    const state = dragRef.current
+    if (!state) return
+    restoreDragPreview(state)
+    dragRef.current = null
+  }, [restoreDragPreview])
+
+  useEffect(() => {
+    return () => {
+      cancelActiveGesture()
+    }
+  }, [cancelActiveGesture])
+
   const startDrag = useCallback(
     (
       handle: HandleId,
@@ -345,25 +452,58 @@ export default function CropPdfPage() {
       boxHeight: number,
       event: ReactPointerEvent<HTMLElement>,
     ) => {
+      if (event.pointerType === 'mouse' && event.button !== 0) return
       event.preventDefault()
       event.stopPropagation()
-      event.currentTarget.setPointerCapture(event.pointerId)
+      cancelActiveGesture()
+      event.currentTarget.setPointerCapture?.(event.pointerId)
+
+      const startCrop = cropRef.current
+      const topMask = topMaskRef.current
+      const bottomMask = bottomMaskRef.current
+      const leftMask = leftMaskRef.current
+      const rightMask = rightMaskRef.current
+      const cropFrame = cropFrameRef.current
+
       dragRef.current = {
         handle,
+        pointerId: event.pointerId,
         startX: event.clientX,
         startY: event.clientY,
-        startCrop: crop,
+        startCrop,
+        lastCrop: startCrop,
         boxWidth: Math.max(1, boxWidth),
         boxHeight: Math.max(1, boxHeight),
+        rafId: null,
+        topMask,
+        bottomMask,
+        leftMask,
+        rightMask,
+        cropFrame,
+        initialStyles: {
+          topMaskHeight: topMask?.style.height ?? '',
+          bottomMaskHeight: bottomMask?.style.height ?? '',
+          leftMaskTop: leftMask?.style.top ?? '',
+          leftMaskBottom: leftMask?.style.bottom ?? '',
+          leftMaskWidth: leftMask?.style.width ?? '',
+          rightMaskTop: rightMask?.style.top ?? '',
+          rightMaskBottom: rightMask?.style.bottom ?? '',
+          rightMaskWidth: rightMask?.style.width ?? '',
+          frameTop: cropFrame?.style.top ?? '',
+          frameRight: cropFrame?.style.right ?? '',
+          frameBottom: cropFrame?.style.bottom ?? '',
+          frameLeft: cropFrame?.style.left ?? '',
+        },
       }
     },
-    [crop],
+    [cancelActiveGesture],
   )
 
   const moveDrag = useCallback(
     (event: ReactPointerEvent<HTMLElement>) => {
       const state = dragRef.current
-      if (!state) return
+      if (!state || state.pointerId !== event.pointerId) return
+      event.stopPropagation()
       const dx = (event.clientX - state.startX) / state.boxWidth
       const dy = (event.clientY - state.startY) / state.boxHeight
       const { startCrop, handle } = state
@@ -384,16 +524,57 @@ export default function CropPdfPage() {
         if (handle.includes('n')) next.y0 = clamp(startCrop.y0 + dy, 0, startCrop.y1 - minH)
         if (handle.includes('s')) next.y1 = clamp(startCrop.y1 + dy, startCrop.y0 + minH, 1)
       }
-      setCrop(clampCropRect(next, pageSizePt))
+
+      state.lastCrop = clampCropRect(next, pageSizePt)
+      if (state.rafId === null) {
+        state.rafId = requestAnimationFrame(() => {
+          state.rafId = null
+          if (dragRef.current !== state) return
+          applyDragPreview(state)
+        })
+      }
+    },
+    [applyDragPreview, pageSizePt],
+  )
+
+  const endDrag = useCallback(
+    (event: ReactPointerEvent<HTMLElement>) => {
+      const state = dragRef.current
+      if (!state || state.pointerId !== event.pointerId) return
+      event.stopPropagation()
+      restoreDragPreview(state)
+      dragRef.current = null
+      if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+        event.currentTarget.releasePointerCapture?.(event.pointerId)
+      }
+
+      const changed =
+        state.lastCrop.x0 !== state.startCrop.x0 ||
+        state.lastCrop.y0 !== state.startCrop.y0 ||
+        state.lastCrop.x1 !== state.startCrop.x1 ||
+        state.lastCrop.y1 !== state.startCrop.y1
+      if (!changed) return
+
+      setCrop(state.lastCrop)
       setActivePreset(null)
       setEmptyFields({})
     },
-    [pageSizePt],
+    [restoreDragPreview],
   )
 
-  const endDrag = useCallback(() => {
-    dragRef.current = null
-  }, [])
+  const cancelDrag = useCallback(
+    (event: ReactPointerEvent<HTMLElement>) => {
+      const state = dragRef.current
+      if (!state || state.pointerId !== event.pointerId) return
+      event.stopPropagation()
+      restoreDragPreview(state)
+      dragRef.current = null
+      if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+        event.currentTarget.releasePointerCapture?.(event.pointerId)
+      }
+    },
+    [restoreDragPreview],
+  )
 
   const renderCropOverlay = useCallback(
     (_pageIndex: number, width: number, height: number) => {
@@ -409,19 +590,30 @@ export default function CropPdfPage() {
           data-testid="pdf-crop-overlay"
         >
           {/* Dimmed exterior masks */}
-          <div className="absolute top-0 left-0 right-0 bg-black/55" style={{ height: topPct }} />
-          <div className="absolute bottom-0 left-0 right-0 bg-black/55" style={{ height: bottomPct }} />
           <div
+            ref={topMaskRef}
+            className="absolute top-0 left-0 right-0 bg-black/55"
+            style={{ height: topPct }}
+          />
+          <div
+            ref={bottomMaskRef}
+            className="absolute bottom-0 left-0 right-0 bg-black/55"
+            style={{ height: bottomPct }}
+          />
+          <div
+            ref={leftMaskRef}
             className="absolute left-0 bg-black/55"
             style={{ top: topPct, bottom: bottomPct, width: leftPct }}
           />
           <div
+            ref={rightMaskRef}
             className="absolute right-0 bg-black/55"
             style={{ top: topPct, bottom: bottomPct, width: rightPct }}
           />
 
           {/* Interactive crop frame */}
           <div
+            ref={cropFrameRef}
             data-testid="pdf-crop-frame"
             className={`pointer-events-auto absolute border-2 border-dashed border-accent touch-none ${
               isCropped ? 'cursor-move' : ''
@@ -432,7 +624,8 @@ export default function CropPdfPage() {
             }}
             onPointerMove={moveDrag}
             onPointerUp={endDrag}
-            onPointerCancel={endDrag}
+            onPointerCancel={cancelDrag}
+            onLostPointerCapture={cancelDrag}
           >
             {HANDLE_CONFIG.map(({ id, label, cursor, posClass }) => (
               <button
@@ -445,7 +638,8 @@ export default function CropPdfPage() {
                 onPointerDown={(e) => startDrag(id, width, height, e)}
                 onPointerMove={moveDrag}
                 onPointerUp={endDrag}
-                onPointerCancel={endDrag}
+                onPointerCancel={cancelDrag}
+                onLostPointerCapture={cancelDrag}
                 onKeyDown={(e) => handleHandleKeyDown(id, e)}
               >
                 <span className="h-2.5 w-2.5 rounded-[2px] border border-white bg-accent shadow-sm" />
@@ -455,7 +649,7 @@ export default function CropPdfPage() {
         </div>
       )
     },
-    [crop, endDrag, handleHandleKeyDown, moveDrag, startDrag],
+    [cancelDrag, crop, endDrag, handleHandleKeyDown, moveDrag, startDrag],
   )
 
   const hasEmptyField = Object.values(emptyFields).some(Boolean)

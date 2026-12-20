@@ -93,6 +93,8 @@ describe('unlock page', () => {
     expect(passwordInput).toHaveValue('secret')
 
     fireEvent.click(screen.getByRole('button', { name: 'Change file' }))
+    expect(await screen.findByText('Discard unsaved edits?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and remove' }))
 
     expect(await screen.findByRole('button', { name: /drop/i })).toBeInTheDocument()
     expect(screen.queryByLabelText('Enter current password')).not.toBeInTheDocument()
@@ -268,5 +270,30 @@ describe('unlock page', () => {
 
     await waitFor(() => expect(window.location.search).toBe(''))
     expect(screen.queryByRole('button', { name: 'Change file' })).not.toBeInTheDocument()
+  })
+
+  it('clears stale return handoff error on retry via Adjust settings', async () => {
+    window.history.replaceState({}, '', '/unlock?returnTo=%2Fcompress')
+    mocks.stashFile.mockRejectedValueOnce(new Error('quota exceeded'))
+
+    render(<UnlockPage />)
+    upload()
+
+    fireEvent.click(await screen.findByRole('button', { name: /Unlock PDF/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /Continue in Compress PDF/i }))
+
+    const errorMessage =
+      'Could not prepare this file for Compress PDF — download it and open it there manually.'
+    expect(await screen.findByText(errorMessage)).toBeInTheDocument()
+
+    // Retrying via Adjust settings resets the job and clears the stale return error
+    fireEvent.click(screen.getByRole('button', { name: 'Adjust settings' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Unlock PDF/ }))
+
+    const continueBtn = await screen.findByRole('button', { name: /Continue in Compress PDF/i })
+    expect(screen.queryByText(errorMessage)).not.toBeInTheDocument()
+
+    fireEvent.click(continueBtn)
+    await waitFor(() => expect(mocks.push).toHaveBeenCalledWith('/compress'))
   })
 })

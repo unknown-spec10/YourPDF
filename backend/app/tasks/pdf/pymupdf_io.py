@@ -8,8 +8,41 @@ import boundaries remain intact.
 from __future__ import annotations
 
 import io
+from types import MappingProxyType
+from typing import Literal
 
-__all__ = ["save_document", "scrub_document"]
+SaveProfile = Literal["light", "scrub", "redact"]
+
+SAVE_PROFILES: MappingProxyType[SaveProfile, MappingProxyType[str, object]] = MappingProxyType(
+    {
+        "light": MappingProxyType(
+            {
+                "garbage": 1,
+                "deflate": True,
+                "deflate_images": False,
+                "clean": False,
+            }
+        ),
+        "scrub": MappingProxyType(
+            {
+                "garbage": 4,
+                "deflate": True,
+                "deflate_images": False,
+                "clean": True,
+            }
+        ),
+        "redact": MappingProxyType(
+            {
+                "garbage": 4,
+                "deflate": True,
+                "deflate_images": True,
+                "clean": True,
+            }
+        ),
+    }
+)
+
+__all__ = ["SAVE_PROFILES", "SaveProfile", "save_document", "scrub_document"]
 
 
 def save_document(
@@ -17,19 +50,14 @@ def save_document(
     *,
     output_path: str | None,
     signatures_invalidated: bool,
-    garbage: int = 4,
-    deflate: bool = True,
-    deflate_images: bool | None = True,
-    clean: bool = True,
+    profile: SaveProfile,
 ) -> dict | bytes:
-    """Save ``doc`` to ``output_path`` or an in-memory buffer with canonical PDF flags."""
-    save_kwargs: dict[str, object] = {
-        "garbage": garbage,
-        "deflate": deflate,
-        "clean": clean,
-    }
-    if deflate_images is not None:
-        save_kwargs["deflate_images"] = deflate_images
+    """Save ``doc`` to ``output_path`` or an in-memory buffer using an explicit save profile."""
+    if not isinstance(profile, str) or profile not in SAVE_PROFILES:
+        valid = ", ".join(sorted(SAVE_PROFILES))
+        raise ValueError(f"Unknown save profile {profile!r}; expected one of: {valid}.")
+
+    save_kwargs = SAVE_PROFILES[profile]
 
     if output_path is not None:
         doc.save(output_path, **save_kwargs)

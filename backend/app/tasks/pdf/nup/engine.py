@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 import pymupdf
 
 from app.errors import InvalidRequest
@@ -90,20 +88,11 @@ def nup_pdf(
                 if opts.border:
                     sheet.draw_rect(cell_rect, color=border_rgb, width=NUP_BORDER_WIDTH_PT)
 
-        # Light save flags match flatten/edit/metadata engines: skip full stream deduplication,
-        # page-content rewriting, and image re-deflation for speed on multi-page PDFs.
-        save_kwargs: dict[str, Any] = {
-            "garbage": 1,
-            "deflate": True,
-            "deflate_images": False,
-            "clean": False,
-        }
-
         return save_document(
             out_doc,
             output_path=output_path,
             signatures_invalidated=signatures_invalidated,
-            **save_kwargs,
+            profile="light",
         )
     finally:
         if out_doc is not None:

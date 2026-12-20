@@ -123,14 +123,30 @@ export function getHiddenDescendantErrorCounts(
   }
   if (issueCountById.size === 0) return counts
 
+  const ownCounts = new Array<number>(items.length)
+  for (let i = 0; i < items.length; i += 1) {
+    ownCounts[i] = issueCountById.get(items[i].id) ?? 0
+  }
+  const subtreeCounts = [...ownCounts]
+  const stack: number[] = []
+  for (let i = 0; i < items.length; i += 1) {
+    while (stack.length > 0 && items[stack[stack.length - 1]].level >= items[i].level) {
+      const child = stack.pop() as number
+      if (stack.length > 0) {
+        subtreeCounts[stack[stack.length - 1]] += subtreeCounts[child]
+      }
+    }
+    stack.push(i)
+  }
+  while (stack.length > 1) {
+    const child = stack.pop() as number
+    subtreeCounts[stack[stack.length - 1]] += subtreeCounts[child]
+  }
+
   for (let i = 0; i < items.length; i += 1) {
     const parent = items[i]
     if (!collapsedIds.has(parent.id)) continue
-    const end = getSubtreeEndIndex(items, i)
-    let hiddenCount = 0
-    for (let j = i + 1; j < end; j += 1) {
-      hiddenCount += issueCountById.get(items[j].id) ?? 0
-    }
+    const hiddenCount = subtreeCounts[i] - ownCounts[i]
     if (hiddenCount > 0) {
       counts.set(parent.id, hiddenCount)
     }

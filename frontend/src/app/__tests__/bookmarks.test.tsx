@@ -202,7 +202,7 @@ describe('BookmarksPage (/bookmarks)', () => {
     const saveBtn = screen.getByRole('button', { name: 'Save Bookmarks' })
     expect(saveBtn).toBeDisabled()
 
-    // A real edit enables Save; clearing the title shows an error while keeping Save clickable for recovery
+    // A real edit with a valid value enables Save; clearing the title disables it again
     fireEvent.change(screen.getByDisplayValue('Executive Summary'), {
       target: { value: 'Executive Summary Updated' },
     })
@@ -212,11 +212,7 @@ describe('BookmarksPage (/bookmarks)', () => {
     })
     expect(screen.getByText(/needs a title/i)).toBeInTheDocument()
     expect(screen.getByTestId('bookmark-validation-summary')).toHaveTextContent('1 issue to fix')
-    expect(saveBtn).not.toBeDisabled()
-
-    fireEvent.click(saveBtn)
-    expect(mocks.submitJob).toHaveBeenCalledTimes(1)
-    expect(document.activeElement).toBe(screen.getByLabelText('Bookmark title 1'))
+    expect(saveBtn).toBeDisabled()
 
     // Restore title, set out-of-range page
     fireEvent.change(screen.getByLabelText('Bookmark title 1'), {
@@ -225,14 +221,11 @@ describe('BookmarksPage (/bookmarks)', () => {
     const pageInput = screen.getByLabelText('Target page for Executive Summary')
     fireEvent.change(pageInput, { target: { value: '99' } })
     expect(screen.getByText(/between 1 and 24/i)).toBeInTheDocument()
-    expect(saveBtn).not.toBeDisabled()
-
-    fireEvent.click(saveBtn)
+    expect(saveBtn).toBeDisabled()
     expect(mocks.submitJob).toHaveBeenCalledTimes(1)
-    expect(document.activeElement).toBe(pageInput)
   })
 
-  it('shows collapsed error badges and expands, scrolls, and focuses hidden invalid rows on Save or footer summary action', async () => {
+  it('shows collapsed error badges and expands, scrolls, and focuses hidden invalid rows from the footer summary action', async () => {
     mocks.submitJob.mockResolvedValueOnce(jsonResponse(MOCK_INSPECT_RESPONSE))
 
     render(<BookmarksPage />)
@@ -258,34 +251,50 @@ describe('BookmarksPage (/bookmarks)', () => {
     expect(badge).toHaveAttribute('aria-label', '1 error in collapsed section')
     expect(screen.getByTestId('bookmark-validation-summary')).toHaveTextContent('1 issue to fix')
 
-    // Clicking Save Bookmarks expands collapsed ancestors, focuses the invalid input, and blocks submission
+    // The badge is visual rather than a repeated live region; Save stays disabled while invalid
+    expect(badge).not.toHaveAttribute('role')
     const saveBtn = screen.getByRole('button', { name: 'Save Bookmarks' })
-    expect(saveBtn).not.toBeDisabled()
-    fireEvent.click(saveBtn)
+    expect(saveBtn).toBeDisabled()
 
-    await waitFor(() => {
-      expect(screen.getByLabelText('Bookmark title 3')).toBeInTheDocument()
-    })
-    expect(document.activeElement).toBe(screen.getByLabelText('Bookmark title 3'))
-    expect(
-      screen
-        .getAllByRole('alert')
-        .some((el) => /Bookmark #3 needs a title/i.test(el.textContent ?? '')),
-    ).toBe(true)
-    expect(mocks.submitJob).toHaveBeenCalledTimes(1)
-
-    // Re-collapse and verify footer "Jump to issue" button also expands and focuses the invalid input
-    fireEvent.click(within(financialRow).getByRole('button', { name: 'Collapse section' }))
-    expect(screen.queryByLabelText('Bookmark title 3')).not.toBeInTheDocument()
-
+    // Footer "Jump to issue" expands the collapsed ancestor, focuses the invalid input
     fireEvent.click(screen.getByRole('button', { name: /Jump to issue/i }))
     await waitFor(() => {
       expect(screen.getByLabelText('Bookmark title 3')).toBeInTheDocument()
     })
     expect(document.activeElement).toBe(screen.getByLabelText('Bookmark title 3'))
+    expect(screen.getByText(/Bookmark #3 needs a title/i)).toBeInTheDocument()
+    expect(mocks.submitJob).toHaveBeenCalledTimes(1)
   })
 
-  it('holds an empty page input draft while focused without showing an inline error until blur or save', async () => {
+  it('cycles through every issue on a multi-issue bookmark from the footer action', async () => {
+    mocks.submitJob.mockResolvedValueOnce(jsonResponse(MOCK_INSPECT_RESPONSE))
+
+    render(<BookmarksPage />)
+    uploadSamplePdf()
+
+    await waitFor(() => {
+      expect(screen.getByDisplayValue('Executive Summary')).toBeInTheDocument()
+    })
+
+    const titleInput = screen.getByLabelText('Bookmark title 1') as HTMLInputElement
+    const pageInput = screen.getByLabelText(
+      'Target page for Executive Summary',
+    ) as HTMLInputElement
+    fireEvent.change(titleInput, { target: { value: '   ' } })
+    fireEvent.change(pageInput, { target: { value: '99' } })
+
+    expect(screen.getByTestId('bookmark-validation-summary')).toHaveTextContent('2 issues to fix')
+    const nextIssue = screen.getByRole('button', { name: 'Next issue' })
+
+    fireEvent.click(nextIssue)
+    await waitFor(() => expect(document.activeElement).toBe(titleInput))
+    fireEvent.click(nextIssue)
+    await waitFor(() => expect(document.activeElement).toBe(pageInput))
+    fireEvent.click(nextIssue)
+    await waitFor(() => expect(document.activeElement).toBe(titleInput))
+  })
+
+  it('holds an empty page input draft while focused without showing an inline error until blur', async () => {
     mocks.submitJob.mockResolvedValueOnce(jsonResponse(MOCK_INSPECT_RESPONSE))
 
     render(<BookmarksPage />)
@@ -296,33 +305,42 @@ describe('BookmarksPage (/bookmarks)', () => {
     })
 
     const pageInput = screen.getByLabelText('Target page for Executive Summary') as HTMLInputElement
+    const saveBtn = screen.getByRole('button', { name: 'Save Bookmarks' })
     fireEvent.focus(pageInput)
     fireEvent.change(pageInput, { target: { value: '' } })
 
-    // While focused with an empty draft, no inline error should render or shift row height
+    // While focused with an empty draft, no inline error should render or shift row height,
+    // and Save stays disabled because the pending draft is invalid
     expect(pageInput.value).toBe('')
     expect(screen.queryByText(/between 1 and 24/i)).not.toBeInTheDocument()
+    expect(saveBtn).toBeDisabled()
 
     // Retyping a valid page number commits cleanly without ever showing an error
     fireEvent.change(pageInput, { target: { value: '7' } })
     expect(pageInput.value).toBe('7')
     expect(screen.getByTestId('preview-page-indicator')).toHaveTextContent('Page 7 of 24')
     expect(screen.queryByText(/between 1 and 24/i)).not.toBeInTheDocument()
+    expect(saveBtn).not.toBeDisabled()
 
     // Clearing again and blurring commits the invalid empty value and shows the inline error
     fireEvent.change(pageInput, { target: { value: '' } })
     expect(screen.queryByText(/between 1 and 24/i)).not.toBeInTheDocument()
+    expect(saveBtn).toBeDisabled()
     fireEvent.blur(pageInput)
     expect(screen.getByText(/between 1 and 24/i)).toBeInTheDocument()
 
-    // Clearing a page input and clicking Save Bookmarks directly commits the draft and blocks save
+    // Clearing a page input disables Save without committing an error until the field blurs
     fireEvent.change(pageInput, { target: { value: '3' } })
     expect(screen.queryByText(/between 1 and 24/i)).not.toBeInTheDocument()
+    expect(saveBtn).not.toBeDisabled()
     fireEvent.change(pageInput, { target: { value: '' } })
     expect(screen.queryByText(/between 1 and 24/i)).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Save Bookmarks' }))
-    expect(screen.getAllByText(/between 1 and 24/i).length).toBeGreaterThanOrEqual(1)
+    expect(saveBtn).toBeDisabled()
+    fireEvent.click(saveBtn)
+    expect(screen.queryByText(/between 1 and 24/i)).not.toBeInTheDocument()
     expect(mocks.submitJob).toHaveBeenCalledTimes(1)
+    fireEvent.blur(pageInput)
+    expect(screen.getAllByText(/between 1 and 24/i).length).toBeGreaterThanOrEqual(1)
   })
 
   it('scopes drag initiation to the grip handle, ignores descendant dragOver, and avoids undo history pollution on no-op drops', async () => {

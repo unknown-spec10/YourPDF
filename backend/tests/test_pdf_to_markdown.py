@@ -16,6 +16,7 @@ from reportlab.pdfgen import canvas
 from reportlab.platypus import Table, TableStyle
 
 from app.errors import InvalidRequest
+from app.tasks.pdf.encrypted import CORRUPT_PDF_MESSAGE
 from app.tasks.pdf.markdown import pdf_to_markdown_task, warnings
 
 
@@ -267,6 +268,36 @@ def test_encrypted_pdf_is_422(tmp_path):
 
     assert excinfo.value.http_status == 422
     assert excinfo.value.code == "ENCRYPTED_PDF"
+
+
+def test_corrupt_pdf_is_422(tmp_path):
+    corrupt = tmp_path / "broken.pdf"
+    corrupt.write_bytes(b"%PDF-1.4\ntruncated-stream")
+
+    with pytest.raises(InvalidRequest) as excinfo:
+        pdf_to_markdown_task(
+            str(corrupt),
+            pages="all",
+            include_images=False,
+            page_separators=True,
+            original_filename="broken.pdf",
+        )
+
+    assert excinfo.value.http_status == 422
+    assert excinfo.value.code == "CORRUPT_PDF"
+    assert excinfo.value.detail == CORRUPT_PDF_MESSAGE
+
+
+def test_endpoint_corrupt_pdf_is_422(client):
+    response = client.post(
+        "/api/v1/pdf-to-markdown",
+        files={"file": ("broken.pdf", b"%PDF-1.4\ntruncated-stream", "application/pdf")},
+        data={"pages": "all"},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["code"] == "CORRUPT_PDF"
+    assert response.json()["detail"] == CORRUPT_PDF_MESSAGE
 
 
 def test_source_page_cap(tmp_path, monkeypatch):

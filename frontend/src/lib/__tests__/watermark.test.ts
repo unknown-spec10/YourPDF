@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   appendBaseWatermarkFormData,
+  getWatermarkSubmitHint,
   IMAGE_WATERMARK_EXTENSIONS,
   imageFormatLabel,
   MAX_WATERMARK_IMAGE_BYTES,
@@ -10,6 +11,7 @@ import {
   POSITION_LABEL,
   POSITION_OPTIONS,
   previewFontSize,
+  selectMobileWatermarkMode,
   validateWatermarkImage,
   WATERMARK_FONT_OPTIONS,
   WATERMARK_FONT_SIZE_MAX,
@@ -166,6 +168,64 @@ describe('watermark helpers', () => {
       expect(form.get('text')).toBeNull()
       expect(form.get('color')).toBeNull()
       expect(form.get('font_size')).toBeNull()
+    })
+  })
+
+  describe('getWatermarkSubmitHint', () => {
+    it('returns undefined when watermark content is present', () => {
+      expect(getWatermarkSubmitHint('text', true)).toBeUndefined()
+      expect(getWatermarkSubmitHint('image', true)).toBeUndefined()
+    })
+
+    it('returns image upload hint when image mode has no logo', () => {
+      expect(getWatermarkSubmitHint('image', false)).toBe(
+        'Upload a watermark image.',
+      )
+    })
+
+    it('returns text entry hint when text mode has empty text', () => {
+      expect(getWatermarkSubmitHint('text', false)).toBe(
+        'Enter watermark text.',
+      )
+    })
+  })
+
+  describe('selectMobileWatermarkMode', () => {
+    it('switches to image mode and opens mobile settings when no logo is uploaded', () => {
+      const setMode = vi.fn()
+      const setMobileSettingsOpen = vi.fn()
+      selectMobileWatermarkMode('image', {
+        imageFile: null,
+        setMode,
+        setMobileSettingsOpen,
+      })
+      expect(setMode).toHaveBeenCalledWith('image')
+      expect(setMobileSettingsOpen).toHaveBeenCalledWith(true)
+    })
+
+    it('switches to image mode without reopening mobile settings when a logo exists', () => {
+      const setMode = vi.fn()
+      const setMobileSettingsOpen = vi.fn()
+      const logo = new File(['png'], 'logo.png', { type: 'image/png' })
+      selectMobileWatermarkMode('image', {
+        imageFile: logo,
+        setMode,
+        setMobileSettingsOpen,
+      })
+      expect(setMode).toHaveBeenCalledWith('image')
+      expect(setMobileSettingsOpen).not.toHaveBeenCalled()
+    })
+
+    it('switches to text mode without opening mobile settings', () => {
+      const setMode = vi.fn()
+      const setMobileSettingsOpen = vi.fn()
+      selectMobileWatermarkMode('text', {
+        imageFile: null,
+        setMode,
+        setMobileSettingsOpen,
+      })
+      expect(setMode).toHaveBeenCalledWith('text')
+      expect(setMobileSettingsOpen).not.toHaveBeenCalled()
     })
   })
 })

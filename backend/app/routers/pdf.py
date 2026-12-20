@@ -20,11 +20,11 @@ from app.limits import (
 from app.pdf_security import (
     PdfAlreadyEncryptedError,
     permissions_flag_restricts,
-    protect_pdf_bytes,
+    protect_pdf_bytes_with_signature_status,
     unlock_pdf_bytes,
     validate_permissions_flag,
 )
-from app.pdf_signatures import signature_headers_bytes, signature_headers_for
+from app.pdf_signatures import signature_headers_for
 from app.tasks import (
     MAX_SIGN_ASSETS,
     add_page_numbers_task,
@@ -1106,7 +1106,7 @@ def pdf_to_markdown(
 def _parse_doc_ocr_params(
     preprocess: str | None, ocr_mode: str | None, language: str
 ) -> tuple[bool, str, str]:
-    preprocess_scans = parse_bool(preprocess, "preprocess", True)
+    preprocess_scans = parse_bool(preprocess, "Scan cleanup", True)
     mode, lang = validate_doc_ocr_options(preprocess_scans, ocr_mode, language)
     return preprocess_scans, mode, lang
 
@@ -1284,7 +1284,7 @@ def protect_pdf(
         try:
             parsed_flag = int(permissions_flag.strip())
         except ValueError as e:
-            raise InvalidRequest("Permissions flag must be a valid integer bitmask.") from e
+            raise InvalidRequest("Permissions settings must be a valid whole number.") from e
         try:
             validate_permissions_flag(parsed_flag)
         except ValueError as e:
@@ -1300,16 +1300,18 @@ def protect_pdf(
 
     try:
         if owner_pw is not None or parsed_flag is not None:
-            result = protect_pdf_bytes(
+            result, signatures_invalidated = protect_pdf_bytes_with_signature_status(
                 data,
                 user_pw,
                 owner_password=owner_pw,
                 permissions_flag=parsed_flag,
             )
         else:
-            result = protect_pdf_bytes(data, user_pw)
+            result, signatures_invalidated = protect_pdf_bytes_with_signature_status(data, user_pw)
     except PdfAlreadyEncryptedError as e:
         raise InvalidRequest(str(e), status_code=422, code="ENCRYPTED_PDF") from e
+    except DomainError:
+        raise
     except ValueError as e:
         raise InvalidRequest(str(e)) from e
     except Exception:
@@ -1317,9 +1319,15 @@ def protect_pdf(
         # with something actionable. `main.py` reports the request id.
         logger.exception("protect failed")
         raise InvalidRequest("Failed to protect PDF: the file could not be encrypted.")
+    finally:
+        data = b""
 
     download_name = output_filename("protected", file.filename, extension=".pdf")
-    return file_response(result, download_name, headers=signature_headers_bytes(data))
+    return file_response(
+        result,
+        download_name,
+        headers=signature_headers_for(signatures_invalidated),
+    )
 
 
 @router.post("/unlock")
@@ -1346,6 +1354,8 @@ def unlock_pdf(
 
     try:
         result = unlock_pdf_bytes(data, password)
+    except DomainError:
+        raise
     except ValueError as e:
         # A wrong password or an unencrypted file: the message is written for the user.
         rate_limit.record_failure(key)
@@ -1771,9 +1781,9 @@ def ocr_pdf(
 ):
     language = validate_ocr_language(language)
     resolved_ocr_mode = validate_ocr_mode(ocr_mode)
-    resolved_auto_rotate = parse_bool(auto_rotate, "auto_rotate", False)
+    resolved_auto_rotate = parse_bool(auto_rotate, "Auto-rotate", False)
     resolved_output_format = validate_ocr_output_format(output_format)
-    preprocess_scans = parse_bool(preprocess, "preprocess", False)
+    preprocess_scans = parse_bool(preprocess, "Scan cleanup", False)
     validate_ocr_preprocess_mode(preprocess_scans, resolved_ocr_mode)
     validate_pdf_upload(file)
 

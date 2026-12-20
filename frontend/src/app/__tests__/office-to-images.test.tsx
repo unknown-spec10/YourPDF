@@ -239,4 +239,72 @@ describe('OfficeToImagesPage routes', () => {
     expect(screen.queryByText(/Could not parse/i)).toBeNull()
     expect(submitBtn).not.toBeDisabled()
   })
+
+  it('rejects explicit selections over MAX_RENDER_PAGES on /docx-to-images while allowing all and open-ended ranges', async () => {
+    const file = new File(['docx-bytes'], 'long-report.docx', { type: DOCX_MIME })
+
+    render(<DocxToImagesPage />)
+    dropFile(file)
+
+    const pagesInput = await screen.findByLabelText('Pages to render')
+    const submitBtn = screen.getByRole('button', { name: 'Convert to Images' })
+
+    // Over-limit single range
+    fireEvent.change(pagesInput, { target: { value: '1-101' } })
+    expect(pagesInput).toHaveAttribute('aria-invalid', 'true')
+    expect(
+      screen.getByText(`Selected 101 pages. Pick a range of ${MAX_RENDER_PAGES} or fewer.`),
+    ).toHaveAttribute('role', 'alert')
+    expect(submitBtn).toBeDisabled()
+
+    // Over-limit multi-range sum (60 + 51 = 111)
+    fireEvent.change(pagesInput, { target: { value: '1-60, 70-120' } })
+    expect(
+      screen.getByText(`Selected 111 pages. Pick a range of ${MAX_RENDER_PAGES} or fewer.`),
+    ).toHaveAttribute('role', 'alert')
+    expect(submitBtn).toBeDisabled()
+
+    // Exact 100-page boundary is allowed
+    fireEvent.change(pagesInput, { target: { value: '1-100' } })
+    expect(pagesInput).not.toHaveAttribute('aria-invalid')
+    expect(submitBtn).not.toBeDisabled()
+
+    // Open-ended range remains permissive because DOCX page count is unknown client-side
+    fireEvent.change(pagesInput, { target: { value: '10-' } })
+    expect(pagesInput).not.toHaveAttribute('aria-invalid')
+    expect(submitBtn).not.toBeDisabled()
+
+    // "all" remains permissive
+    fireEvent.change(pagesInput, { target: { value: 'all' } })
+    expect(pagesInput).not.toHaveAttribute('aria-invalid')
+    expect(submitBtn).not.toBeDisabled()
+  })
+
+  it('rejects explicit selections over MAX_RENDER_PAGES on /pptx-to-images with slide copy', async () => {
+    mocks.pathname = '/pptx-to-images'
+    const file = new File(['pptx-bytes'], 'huge-deck.pptx', { type: PPTX_MIME })
+
+    render(<PptxToImagesPage />)
+    dropFile(file)
+
+    const slidesInput = await screen.findByLabelText('Slides to render')
+    const submitBtn = screen.getByRole('button', { name: 'Convert to Images' })
+
+    fireEvent.change(slidesInput, { target: { value: '1-101' } })
+    expect(slidesInput).toHaveAttribute('aria-invalid', 'true')
+    expect(
+      screen.getByText(`Selected 101 slides. Pick a range of ${MAX_RENDER_PAGES} or fewer.`),
+    ).toHaveAttribute('role', 'alert')
+    expect(submitBtn).toBeDisabled()
+
+    fireEvent.change(slidesInput, { target: { value: '1-60, 70-120' } })
+    expect(
+      screen.getByText(`Selected 111 slides. Pick a range of ${MAX_RENDER_PAGES} or fewer.`),
+    ).toHaveAttribute('role', 'alert')
+    expect(submitBtn).toBeDisabled()
+
+    fireEvent.change(slidesInput, { target: { value: '10-' } })
+    expect(slidesInput).not.toHaveAttribute('aria-invalid')
+    expect(submitBtn).not.toBeDisabled()
+  })
 })

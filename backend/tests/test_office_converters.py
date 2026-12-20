@@ -692,7 +692,7 @@ def test_pdf_to_xlsx_always_ocr_forces_mode_and_language_without_preprocess(clie
         seen["ocr_mode"] = ocr_mode
         Path(output_path).write_bytes(_make_pdf_with_tables(1))
 
-    monkeypatch.setattr(text_tasks, "_pdf_text_layout", _fail_layout)
+    monkeypatch.setattr(text_tasks, "_pdf_text_layout_with_status", _fail_layout)
     monkeypatch.setattr(spreadsheet_tasks, "_pdf_text_layout_with_scanned_pages", _fail_layout)
     monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fake_ocr)
 
@@ -706,6 +706,48 @@ def test_pdf_to_xlsx_always_ocr_forces_mode_and_language_without_preprocess(clie
     assert response.headers["x-ocr-applied"] == "1"
     assert "x-enhance-mode" not in response.headers
     assert response.headers[notices.CODE_HEADER.lower()] == notices.OCR_APPLIED
+
+
+def test_pdf_to_xlsx_auto_layout_uses_scan_only_classification(client, monkeypatch):
+    from app.tasks.pdf import spreadsheet as spreadsheet_tasks
+
+    seen_kwargs: list[dict[str, object]] = []
+    real_layout = spreadsheet_tasks._pdf_text_layout_with_scanned_pages
+
+    def _spy_layout(file_path: str, **kwargs):
+        seen_kwargs.append(kwargs)
+        return real_layout(file_path, **kwargs)
+
+    monkeypatch.setattr(spreadsheet_tasks, "_pdf_text_layout_with_scanned_pages", _spy_layout)
+
+    response = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("tables.pdf", _make_pdf_with_tables(1), PDF_CT)},
+        data={"ocr_mode": "auto", "preprocess": "false"},
+    )
+    assert response.status_code == 200, response.text
+    assert seen_kwargs == [{"validate_images": True, "distinguish_ocr": False}]
+
+
+def test_pdf_to_pptx_auto_layout_uses_scan_only_classification(client, monkeypatch):
+    from app.tasks.pdf.presentation import task as pptx_tasks
+
+    seen_kwargs: list[dict[str, object]] = []
+    real_layout = pptx_tasks._pdf_text_layout_with_scanned_pages
+
+    def _spy_layout(file_path: str, **kwargs):
+        seen_kwargs.append(kwargs)
+        return real_layout(file_path, **kwargs)
+
+    monkeypatch.setattr(pptx_tasks, "_pdf_text_layout_with_scanned_pages", _spy_layout)
+
+    response = client.post(
+        "/api/v1/pdf-to-pptx",
+        files={"file": ("deck.pdf", _make_text_pdf_bytes(1), PDF_CT)},
+        data={"mode": "editable", "ocr_mode": "auto", "preprocess": "false"},
+    )
+    assert response.status_code == 200, response.text
+    assert seen_kwargs == [{"validate_images": True, "distinguish_ocr": False}]
 
 
 def test_pdf_to_xlsx_ocr_mode_off_validates_images_and_skips_layout_classification(

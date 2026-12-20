@@ -1079,6 +1079,29 @@ def test_classify_layout_scan_only_early_exit_and_exact_scanned_pages(tmp_path, 
     assert inspected == [0, 1, 2, 3, 4]
 
 
+def test_classify_layout_scan_only_treats_hidden_ocr_plus_scan_as_mixed(tmp_path):
+    import pymupdf
+
+    from app.workers import pdf_docx_worker
+
+    path = tmp_path / "hidden_plus_scan.pdf"
+    doc = pymupdf.open()
+    try:
+        p0 = doc.new_page(width=200, height=200)
+        p0.insert_text((20, 40), "Hidden OCR text", fontsize=12, render_mode=3)
+        doc.new_page(width=200, height=200)
+        doc.save(str(path))
+    finally:
+        doc.close()
+
+    assert pdf_docx_worker._classify_pdf_text_layout_with_status(
+        str(path), include_scanned_pages=True
+    ) == ("ocr", False, [1])
+    assert pdf_docx_worker._classify_pdf_text_layout_with_status(
+        str(path), include_scanned_pages=True, distinguish_ocr=False
+    ) == ("mixed", False, [1])
+
+
 def test_pdf_to_docx_keeps_distinguish_ocr_true_for_already_ocred_pdf(tmp_path, monkeypatch):
     import pymupdf
 

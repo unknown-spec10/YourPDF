@@ -15,6 +15,7 @@ from app.limits import validate_source_pages
 from app.pdf_signatures import has_digital_signature_pymupdf
 from app.tasks.pdf.encrypted import EncryptedPdf, open_unlocked
 from app.tasks.pdf.pymupdf_io import save_document, scrub_document
+from app.tasks.pdf.pymupdf_text import extract_text_dict, extract_text_rawdict
 from app.tasks.pdf.redact import pii
 from app.tasks.pdf.textlayer import page_is_scanned
 
@@ -115,11 +116,9 @@ def detect_pii(
             # Dense pages are disproportionately expensive in rawdict. Span boxes still
             # give correct line-level redaction rectangles after normalization.
             if len(plain) > 4000:
-                dict_flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
-                flat = pii.flatten_dict(page.get_text("dict", flags=dict_flags))
+                flat = pii.flatten_dict(extract_text_dict(page))
             else:
-                rawdict_flags = pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_PRESERVE_IMAGES
-                flat = pii.flatten_rawdict(page.get_text("rawdict", flags=rawdict_flags))
+                flat = pii.flatten_rawdict(extract_text_rawdict(page))
             if budget_exhausted():
                 truncated = True
                 timed_out = True
@@ -298,7 +297,7 @@ def apply_redactions(
             doc,
             output_path=output_path,
             signatures_invalidated=signatures_invalidated,
-            deflate_images=True,
+            profile="redact",
         )
     finally:
         doc.close()

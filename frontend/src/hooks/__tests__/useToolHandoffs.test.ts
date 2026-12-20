@@ -21,7 +21,11 @@ vi.mock('@/lib/chainHandoff', () => ({
   handoffResultFile: handoffResultFileMock,
 }))
 
-import { useReturnToolHandoff, useToolHandoffs } from '../useToolHandoffs'
+import {
+  useReturnHandoffLifecycle,
+  useReturnToolHandoff,
+  useToolHandoffs,
+} from '../useToolHandoffs'
 
 describe('useToolHandoffs', () => {
   beforeEach(() => {
@@ -626,5 +630,214 @@ describe('useReturnToolHandoff', () => {
     })
 
     expect(result.current.returnTool?.href).toBe('/compress')
+  })
+})
+
+describe('useReturnHandoffLifecycle', () => {
+  beforeEach(() => {
+    pushMock.mockReset()
+    stashFileMock.mockReset()
+    clearHandoffMock.mockReset()
+    clearHandoffMock.mockResolvedValue(undefined)
+    handoffResultFileMock.mockReset()
+    handoffResultFileMock.mockImplementation(async (target, _blob, _name, navigate) => {
+      navigate(target)
+      return true
+    })
+    window.history.replaceState({}, '', '/repair?returnTo=%2Fcompress')
+  })
+
+  it('clears stale returnError before calling resetJob on onRetry', async () => {
+    handoffResultFileMock.mockRejectedValue(new Error('IndexedDB quota exceeded'))
+    const blob = new Blob(['%PDF-1.4'], { type: 'application/pdf' })
+    const initialFile = new File(['%PDF-1.4'], 'broken.pdf', { type: 'application/pdf' })
+    const setFile = vi.fn()
+    const events: string[] = []
+    const resetJob = vi.fn(() => {
+      events.push('resetJob')
+    })
+
+    const { result } = renderHook(() =>
+      useReturnHandoffLifecycle({
+        excludeRoute: '/repair',
+        resultBlob: blob,
+        fileName: 'repaired_broken.pdf',
+        fallbackFileName: 'repaired_document.pdf',
+        resultLabel: 'repaired PDF',
+        file: initialFile,
+        setFile,
+        resetJob,
+      }),
+    )
+
+    await act(async () => {
+      await result.current.handleReturnToTool()
+    })
+    expect(result.current.returnError).toBe(
+      'Could not prepare this file for Compress PDF — download it and open it there manually.',
+    )
+
+    act(() => {
+      result.current.onRetry()
+    })
+
+    expect(result.current.returnError).toBeNull()
+    expect(result.current.returnTool?.href).toBe('/compress')
+    expect(resetJob).toHaveBeenCalledTimes(1)
+    expect(events).toEqual(['resetJob'])
+    expect(setFile).not.toHaveBeenCalled()
+  })
+
+  it('keeps returnTool on initial file accept, clears it on file replacement, and runs onAfterFileAccepted', () => {
+    const firstFile = new File(['%PDF-1.4'], 'first.pdf', { type: 'application/pdf' })
+    const secondFile = new File(['%PDF-1.4'], 'second.pdf', { type: 'application/pdf' })
+    const setFile = vi.fn()
+    const resetJob = vi.fn()
+    const onAfterFileAccepted = vi.fn()
+
+    const { result, rerender } = renderHook(
+      ({ file }: { file: File | null }) =>
+        useReturnHandoffLifecycle({
+          excludeRoute: '/unlock',
+          resultBlob: null,
+          fileName: null,
+          fallbackFileName: 'unlocked_document.pdf',
+          resultLabel: 'unlocked PDF',
+          file,
+          setFile,
+          resetJob,
+          onAfterFileAccepted,
+        }),
+      { initialProps: { file: null as File | null } },
+    )
+
+    expect(result.current.returnTool?.href).toBe('/compress')
+
+    // Initial file acceptance preserves returnTo context
+    act(() => {
+      result.current.onFileAccepted(firstFile)
+    })
+
+    expect(setFile).toHaveBeenCalledWith(firstFile)
+    expect(onAfterFileAccepted).toHaveBeenCalledWith(firstFile)
+    expect(result.current.returnTool?.href).toBe('/compress')
+    expect(window.location.search).toBe('?returnTo=%2Fcompress')
+
+    // Replacing an active file clears returnTo context
+    rerender({ file: firstFile })
+    act(() => {
+      result.current.onFileAccepted(secondFile)
+    })
+
+    expect(setFile).toHaveBeenCalledWith(secondFile)
+    expect(onAfterFileAccepted).toHaveBeenCalledWith(secondFile)
+    expect(result.current.returnTool).toBeNull()
+    expect(window.location.search).toBe('')
+    expect(clearHandoffMock).toHaveBeenCalledWith('/unlock')
+  })
+
+  it('keeps returnTool context when onFileUnlocked updates the same document', () => {
+    const lockedFile = new File(['%PDF-1.4'], 'locked.pdf', { type: 'application/pdf' })
+    const unlockedFile = new File(['%PDF-1.4'], 'unlocked.pdf', { type: 'application/pdf' })
+    const setFile = vi.fn()
+    const resetJob = vi.fn()
+
+    const { result } = renderHook(() =>
+      useReturnHandoffLifecycle({
+        excludeRoute: '/repair',
+        resultBlob: null,
+        fileName: null,
+        fallbackFileName: 'repaired_document.pdf',
+        resultLabel: 'repaired PDF',
+        file: lockedFile,
+        setFile,
+        resetJob,
+      }),
+    )
+
+    act(() => {
+      result.current.onFileUnlocked(unlockedFile)
+    })
+
+    expect(setFile).toHaveBeenCalledWith(unlockedFile)
+    expect(result.current.returnTool?.href).toBe('/compress')
+    expect(window.location.search).toBe('?returnTo=%2Fcompress')
+    expect(clearHandoffMock).not.toHaveBeenCalled()
+  })
+
+  it('runs setFile(null), onAfterReset, clearReturnTool, and resetJob in order on onReset', () => {
+    const file = new File(['%PDF-1.4'], 'scan.pdf', { type: 'application/pdf' })
+    const callOrder: string[] = []
+    const setFile = vi.fn(() => callOrder.push('setFile'))
+    const onAfterReset = vi.fn(() => callOrder.push('onAfterReset'))
+    const resetJob = vi.fn(() => callOrder.push('resetJob'))
+    clearHandoffMock.mockImplementation(() => {
+      callOrder.push('clearHandoff')
+      return Promise.resolve()
+    })
+
+    const { result } = renderHook(() =>
+      useReturnHandoffLifecycle({
+        excludeRoute: '/ocr',
+        resultBlob: null,
+        fileName: null,
+        fallbackFileName: 'ocr_scan.pdf',
+        resultLabel: 'searchable PDF',
+        file,
+        setFile,
+        resetJob,
+        onAfterReset,
+      }),
+    )
+
+    act(() => {
+      result.current.onReset()
+    })
+
+    expect(setFile).toHaveBeenCalledWith(null)
+    expect(callOrder).toEqual(['setFile', 'onAfterReset', 'clearHandoff', 'resetJob'])
+    expect(result.current.returnTool).toBeNull()
+    expect(window.location.search).toBe('')
+  })
+
+  it('clears returnTool on onBatchModeChange(true), forwards batch state, and clears file/job on onBatchEscalate', () => {
+    const file = new File(['%PDF-1.4'], 'scan.pdf', { type: 'application/pdf' })
+    const setFile = vi.fn()
+    const resetJob = vi.fn()
+    const onBatchModeChange = vi.fn()
+
+    const { result } = renderHook(() =>
+      useReturnHandoffLifecycle({
+        excludeRoute: '/ocr',
+        resultBlob: null,
+        fileName: null,
+        fallbackFileName: 'ocr_scan.pdf',
+        resultLabel: 'searchable PDF',
+        file,
+        setFile,
+        resetJob,
+        onBatchModeChange,
+      }),
+    )
+
+    act(() => {
+      result.current.onBatchModeChange(false)
+    })
+    expect(onBatchModeChange).toHaveBeenCalledWith(false)
+    expect(result.current.returnTool?.href).toBe('/compress')
+
+    act(() => {
+      result.current.onBatchModeChange(true)
+    })
+    expect(onBatchModeChange).toHaveBeenCalledWith(true)
+    expect(result.current.returnTool).toBeNull()
+    expect(window.location.search).toBe('')
+    expect(clearHandoffMock).toHaveBeenCalledWith('/ocr')
+
+    act(() => {
+      result.current.onBatchEscalate()
+    })
+    expect(setFile).toHaveBeenCalledWith(null)
+    expect(resetJob).toHaveBeenCalledTimes(1)
   })
 })

@@ -20,9 +20,9 @@ const INTERACTIVE_ROLES = new Set([
 ]);
 const OUTLINE_NONE_RE = /(?:^|\s)(?:(?:focus|focus-visible):)?outline-none!?(?=\s|$)/;
 const VISIBLE_RING_RE =
-  /(?:^|\s)(?:focus-ring(?:-inset)?|(?:focus|focus-visible):ring-(?:[1-9]\d*|ring|accent|danger)|focus-visible:outline-[1-9]\d*)(?=\s|$)/;
+  /(?:^|\s)(?:focus-ring(?:-inset)?|(?:focus|focus-visible):ring(?:-(?:[1-9]\d*|\[[^\]]+\]))?|focus-visible:outline-[1-9]\d*)(?=\s|$)/;
 const FOCUS_WITHIN_RING_RE =
-  /(?:^|\s)focus-within:ring-(?:[1-9]\d*|ring|accent)(?=\s|$)/;
+  /(?:^|\s)focus-within:ring(?:-(?:[1-9]\d*|\[[^\]]+\]))?(?=\s|$)/;
 
 function collectStrings(node) {
   if (!node) return [];

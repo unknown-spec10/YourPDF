@@ -725,3 +725,55 @@ def test_update_optimized_candidate_tie_breaking(
     )
     assert new_best == expected_best
     assert new_smallest == expected_smallest
+
+
+def test_compress_image_artifact_cleanup_paths_and_download_name(tmp_path):
+    # 1. Target already met (use_original fallback)
+    img = Image.new("RGB", (64, 64), (40, 120, 200))
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=75)
+    small_bytes = buf.getvalue()
+
+    src_target = tmp_path / "tiny.jpg"
+    src_target.write_bytes(small_bytes)
+    res_target = compress_image_task(
+        str(src_target), quality=75, original_filename="photo.jpg", target_kb=50
+    )
+    assert res_target.artifact is not None
+    assert res_target.artifact.cleanup_paths == (res_target.artifact.path,)
+    assert res_target.download_name == "compressed_photo.jpg"
+    assert res_target.artifact.download_name == "compressed_photo.jpg"
+    assert res_target.notice_code == TARGET_ALREADY_MET
+    assert not src_target.exists()
+    res_target.artifact.cleanup()
+    assert not os.path.exists(res_target.artifact.path)
+
+    # 2. Preset mode compression
+    src_preset = tmp_path / "noisy.jpg"
+    src_preset.write_bytes(_noisy_jpeg_bytes(240, 180, quality=95))
+    res_preset = compress_image_task(str(src_preset), quality=40, original_filename="photo.jpg")
+    assert res_preset.artifact is not None
+    assert res_preset.artifact.cleanup_paths == (res_preset.artifact.path,)
+    assert res_preset.download_name == "compressed_photo.jpg"
+    assert res_preset.notice_code is None
+    assert not src_preset.exists()
+    res_preset.artifact.cleanup()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_compress_image_failed_os_replace_cleans_up_temp_files(tmp_path, monkeypatch):
+    import app.tasks.image_tasks as image_tasks
+
+    # Noisy low-quality JPEG re-encoded at quality=95 grows, triggering the preset fallback.
+    src = tmp_path / "already_opt.jpg"
+    src.write_bytes(_noisy_jpeg_bytes(200, 150, quality=20))
+
+    def failing_replace(src_path, dst_path):
+        raise OSError("simulated replace failure")
+
+    monkeypatch.setattr(image_tasks.os, "replace", failing_replace)
+
+    with pytest.raises(InvalidRequest):
+        compress_image_task(str(src), quality=95, original_filename="photo.jpg")
+
+    assert list(tmp_path.iterdir()) == []

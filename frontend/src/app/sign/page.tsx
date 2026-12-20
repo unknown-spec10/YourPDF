@@ -22,17 +22,30 @@ import {
 } from 'lucide-react'
 import FilePickerButton from '@/components/FilePickerButton'
 import ToolShell from '@/components/tool/ToolShell'
+import MobileQuickBar, {
+  MobileHistoryControls,
+  MobileQuickPill,
+  MobileSelectionActionBar,
+} from '@/components/tool/MobileQuickBar'
 import FormField from '@/components/tool/FormField'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
+import { useMobileDrawerFocus } from '@/hooks/useMobileDrawerFocus'
+import { useUndoRedoShortcuts } from '@/hooks/useUndoRedoShortcuts'
 import { outputFileName } from '@/lib/filenames'
 import { formatPages, pluralize } from '@/lib/format'
+import {
+  createHistoryState,
+  pushHistoryState,
+  redoHistoryState,
+  undoHistoryState,
+  type HistoryState,
+} from '@/lib/history'
 import { pdfPageCount, submitJob, API_URL, apiKeyHeaders } from '@/lib/api'
 import InlinePdfUnlockCard from '@/components/pdf/InlinePdfUnlockCard'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import {
   CanvasPositionControls,
-  isEditableElement,
   useCanvasKeyboardMovement,
   useCanvasLiveAnnouncement,
 } from '@/components/pdf/CanvasPositionControls'
@@ -92,14 +105,7 @@ type StudioTab = 'draw' | 'type' | 'upload'
 
 const MAX_FIELD_HISTORY = 50
 
-interface FieldHistoryState {
-  past: SignField[][]
-  present: SignField[]
-  future: SignField[][]
-  /** Gesture key of the last update (e.g. `move:<id>:<seq>`); consecutive updates
-   * with the same key coalesce into one undo step instead of flooding history. */
-  coalesceKey: string | null
-}
+type FieldHistoryState = HistoryState<SignField[]>
 
 type FieldHistoryAction =
   | { type: 'add'; field: SignField }
@@ -110,30 +116,17 @@ type FieldHistoryAction =
   | { type: 'redo' }
   | { type: 'reset' }
 
-const INITIAL_FIELD_HISTORY: FieldHistoryState = {
-  past: [],
-  present: [],
-  future: [],
-  coalesceKey: null,
-}
+const INITIAL_FIELD_HISTORY: FieldHistoryState = createHistoryState<SignField[]>([])
 
 function fieldHistoryReducer(
   state: FieldHistoryState,
   action: FieldHistoryAction,
 ): FieldHistoryState {
-  const pushPast = (present: SignField[]): SignField[][] => {
-    const next = [...state.past, present]
-    return next.length > MAX_FIELD_HISTORY ? next.slice(next.length - MAX_FIELD_HISTORY) : next
-  }
-
   switch (action.type) {
     case 'add':
-      return {
-        past: pushPast(state.present),
-        present: [...state.present, action.field],
-        future: [],
-        coalesceKey: null,
-      }
+      return pushHistoryState(state, [...state.present, action.field], {
+        maxSteps: MAX_FIELD_HISTORY,
+      })
     case 'update': {
       let changed = false
       const next = state.present.map((field) => {
@@ -145,60 +138,22 @@ function fieldHistoryReducer(
         return { ...field, ...action.patch }
       })
       if (!changed) return state
-      const coalesceKey = action.coalesceKey ?? null
-      if (coalesceKey !== null && coalesceKey === state.coalesceKey) {
-        return {
-          past: state.past,
-          present: next,
-          future: [],
-          coalesceKey,
-        }
-      }
-      return {
-        past: pushPast(state.present),
-        present: next,
-        future: [],
-        coalesceKey,
-      }
+      return pushHistoryState(state, next, {
+        maxSteps: MAX_FIELD_HISTORY,
+        coalesceKey: action.coalesceKey ?? null,
+      })
     }
     case 'replace':
-      return {
-        past: pushPast(state.present),
-        present: action.fields,
-        future: [],
-        coalesceKey: null,
-      }
+      return pushHistoryState(state, action.fields, { maxSteps: MAX_FIELD_HISTORY })
     case 'remove': {
       const next = state.present.filter((field) => field.id !== action.id)
       if (next.length === state.present.length) return state
-      return {
-        past: pushPast(state.present),
-        present: next,
-        future: [],
-        coalesceKey: null,
-      }
+      return pushHistoryState(state, next, { maxSteps: MAX_FIELD_HISTORY })
     }
-    case 'undo': {
-      if (state.past.length === 0) return state
-      const previous = state.past[state.past.length - 1]
-      const nextFuture = [state.present, ...state.future].slice(0, MAX_FIELD_HISTORY)
-      return {
-        past: state.past.slice(0, -1),
-        present: previous,
-        future: nextFuture,
-        coalesceKey: null,
-      }
-    }
-    case 'redo': {
-      if (state.future.length === 0) return state
-      const next = state.future[0]
-      return {
-        past: pushPast(state.present),
-        present: next,
-        future: state.future.slice(1),
-        coalesceKey: null,
-      }
-    }
+    case 'undo':
+      return undoHistoryState(state, { maxSteps: MAX_FIELD_HISTORY })
+    case 'redo':
+      return redoHistoryState(state, { maxSteps: MAX_FIELD_HISTORY })
     case 'reset':
       return INITIAL_FIELD_HISTORY
   }
@@ -816,7 +771,6 @@ export default function SignPage() {
   const placeRef = useRef<HTMLDivElement>(null)
   const selectedFieldSectionRef = useRef<HTMLDivElement>(null)
   const fieldTextInputRef = useRef<HTMLInputElement>(null)
-  const focusSelectedFieldOnOpenRef = useRef(false)
   const pendingTextFocusRef = useRef(false)
   const gestureSeqRef = useRef(0)
   const sliderGestureSeqRef = useRef(0)
@@ -1106,29 +1060,12 @@ export default function SignPage() {
     announce('Redid change')
   }, [announce, canRedo])
 
-  useEffect(() => {
-    if (!file || job.isDone) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      // While the signature studio is open, Ctrl+Z belongs to the drawing surface.
-      if (studioOpen) return
-      if (isEditableElement(event.target)) return
-      if (!(event.ctrlKey || event.metaKey)) return
-      const key = event.key.toLowerCase()
-      if (key === 'z') {
-        event.preventDefault()
-        if (event.shiftKey) {
-          handleRedo()
-        } else {
-          handleUndo()
-        }
-      } else if (key === 'y') {
-        event.preventDefault()
-        handleRedo()
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [file, job.isDone, studioOpen, handleUndo, handleRedo])
+  // While the signature studio is open, Ctrl+Z belongs to the drawing surface.
+  useUndoRedoShortcuts({
+    onUndo: handleUndo,
+    onRedo: handleRedo,
+    enabled: Boolean(file) && !job.isDone && !job.isSubmitting && !studioOpen,
+  })
 
   const handleSaveAsset = async (dataUrl: string, label: string, color: InkColorHex) => {
     try {
@@ -1705,31 +1642,13 @@ export default function SignPage() {
 
   const studioToggleRef = useRef<HTMLButtonElement>(null)
 
-  const focusSelectedFieldSection = useCallback(() => {
-    const section = selectedFieldSectionRef.current
-    if (!section) return
-    if (typeof section.scrollIntoView === 'function') {
-      section.scrollIntoView({ block: 'start' })
-    }
-    section.focus()
-  }, [])
-
-  const handleEditSelectedFieldMobile = useCallback(() => {
-    setStudioOpen(false)
-    if (mobileSettingsOpen) {
-      // Sheet already open: the open-effect will not re-fire, so focus directly.
-      focusSelectedFieldSection()
-      return
-    }
-    focusSelectedFieldOnOpenRef.current = true
-    setMobileSettingsOpen(true)
-  }, [mobileSettingsOpen, focusSelectedFieldSection])
-
-  useEffect(() => {
-    if (!mobileSettingsOpen || !focusSelectedFieldOnOpenRef.current) return
-    focusSelectedFieldOnOpenRef.current = false
-    focusSelectedFieldSection()
-  }, [mobileSettingsOpen, focusSelectedFieldSection])
+  const closeStudio = useCallback(() => setStudioOpen(false), [])
+  const { openAndFocus: handleEditSelectedFieldMobile } = useMobileDrawerFocus({
+    open: mobileSettingsOpen,
+    setOpen: setMobileSettingsOpen,
+    targetRef: selectedFieldSectionRef,
+    onBeforeOpen: closeStudio,
+  })
 
   useEffect(() => {
     if (!pendingTextFocusRef.current) return
@@ -1784,6 +1703,10 @@ export default function SignPage() {
     { id: 'text', label: 'Text', icon: <Type className="h-4 w-4" /> },
     { id: 'checkmark', label: 'Checkmark', icon: <Check className="h-4 w-4" /> },
   ]
+  const toolChoices: { id: FieldType | null; label: string; icon: React.ReactNode }[] = [
+    { id: null, label: 'Select', icon: <MousePointer2 className="h-4 w-4" aria-hidden="true" /> },
+    ...fieldTools,
+  ]
 
   return (
     <ToolShell
@@ -1821,100 +1744,43 @@ export default function SignPage() {
         mobileSettingsOpen={mobileSettingsOpen}
         onMobileSettingsOpenChange={setMobileSettingsOpen}
         mobileQuickBar={
-          <div className="flex flex-col gap-2">
-            <div className="flex items-center gap-2">
-              <nav
-                aria-label="Field tools"
-                data-testid="sign-mobile-quick-bar"
-                className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto no-scrollbar py-0.5"
+          <MobileQuickBar
+            testId="sign-mobile-quick-bar"
+            groupLabel="Field tools"
+            groupAs="nav"
+            scrollable
+            trailing={
+              <MobileHistoryControls
+                testId="sign-mobile-history-controls"
+                canUndo={canUndo}
+                canRedo={canRedo}
+                onUndo={handleUndo}
+                onRedo={handleRedo}
+              />
+            }
+            footer={
+              selectedField && (
+                <MobileSelectionActionBar
+                  testId="sign-mobile-field-actions"
+                  ariaLabel={`${FIELD_LABELS[selectedField.type]} field actions`}
+                  label={`${FIELD_LABELS[selectedField.type]} selected`}
+                  onEdit={handleEditSelectedFieldMobile}
+                  onDelete={() => handleDeleteField(selectedField.id)}
+                />
+              )
+            }
+          >
+            {toolChoices.map((tool) => (
+              <MobileQuickPill
+                key={tool.id ?? 'select'}
+                icon={tool.icon}
+                pressed={armedTool === tool.id}
+                onClick={() => (tool.id === null ? handleDisarmTool() : handleSelectTool(tool.id))}
               >
-                <button
-                  type="button"
-                  aria-pressed={armedTool === null}
-                  onClick={handleDisarmTool}
-                  className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
-                    armedTool === null
-                      ? 'border-accent bg-accent/15 text-accent-text'
-                      : 'border-card-border bg-surface text-muted hover:text-foreground'
-                  }`}
-                >
-                  <MousePointer2 className="h-4 w-4" aria-hidden="true" />
-                  <span>Select</span>
-                </button>
-                {fieldTools.map((tool) => {
-                  const active = armedTool === tool.id
-                  return (
-                    <button
-                      key={tool.id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => handleSelectTool(tool.id)}
-                      className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
-                        active
-                          ? 'border-accent bg-accent/15 text-accent-text'
-                          : 'border-card-border bg-surface text-muted hover:text-foreground'
-                      }`}
-                    >
-                      {tool.icon}
-                      <span>{tool.label}</span>
-                    </button>
-                  )
-                })}
-              </nav>
-              <div
-                data-testid="sign-mobile-history-controls"
-                className="flex shrink-0 items-center gap-1"
-              >
-                <button
-                  type="button"
-                  onClick={handleUndo}
-                  disabled={!canUndo}
-                  aria-label="Undo"
-                  className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-card-border bg-surface text-foreground transition-colors hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  <Undo2 className="h-4 w-4" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  onClick={handleRedo}
-                  disabled={!canRedo}
-                  aria-label="Redo"
-                  className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-card-border bg-surface text-foreground transition-colors hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  <Redo2 className="h-4 w-4" aria-hidden="true" />
-                </button>
-              </div>
-            </div>
-            {selectedField && (
-              <div
-                role="group"
-                aria-label={`${FIELD_LABELS[selectedField.type]} field actions`}
-                data-testid="sign-mobile-field-actions"
-                className="flex items-center justify-between gap-2 rounded-xl border border-card-border bg-surface px-3 py-2 shadow-sm"
-              >
-                <span className="truncate text-xs font-medium text-muted">
-                  {FIELD_LABELS[selectedField.type]} selected
-                </span>
-                <div className="flex shrink-0 items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleEditSelectedFieldMobile}
-                    className="inline-flex h-9 min-w-9 cursor-pointer items-center justify-center rounded-full border border-border bg-surface-2 px-3 text-xs font-medium text-foreground transition-colors hover:bg-border/50"
-                  >
-                    Edit
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteField(selectedField.id)}
-                    className="inline-flex h-9 min-w-9 cursor-pointer items-center justify-center gap-1 rounded-full border border-danger/30 bg-danger-subtle px-3 text-xs font-medium text-danger transition-colors hover:bg-danger/15"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Delete</span>
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
+                <span>{tool.label}</span>
+              </MobileQuickPill>
+            ))}
+          </MobileQuickBar>
         }
         settings={
           <>
@@ -1924,27 +1790,14 @@ export default function SignPage() {
                 01 — Add fields
               </h2>
               <div className="grid grid-cols-3 gap-2" role="group" aria-label="Field tools">
-                <button
-                  type="button"
-                  aria-pressed={armedTool === null}
-                  onClick={handleDisarmTool}
-                  className={`flex flex-col items-center justify-center gap-1.5 rounded-lg border px-2 py-2.5 text-xs font-medium transition-colors cursor-pointer ${
-                    armedTool === null
-                      ? 'border-accent bg-accent/15 text-accent-text'
-                      : 'border-border bg-surface-2/60 text-muted hover:bg-surface-2 hover:text-foreground'
-                  }`}
-                >
-                  <MousePointer2 className="h-4 w-4" aria-hidden="true" />
-                  <span>Select</span>
-                </button>
-                {fieldTools.map((tool) => {
+                {toolChoices.map((tool) => {
                   const active = armedTool === tool.id
                   return (
                     <button
-                      key={tool.id}
+                      key={tool.id ?? 'select'}
                       type="button"
                       aria-pressed={active}
-                      onClick={() => handleSelectTool(tool.id)}
+                      onClick={() => (tool.id === null ? handleDisarmTool() : handleSelectTool(tool.id))}
                       className={`flex flex-col items-center justify-center gap-1.5 rounded-lg border px-2 py-2.5 text-xs font-medium transition-colors cursor-pointer ${
                         active
                           ? 'border-accent bg-accent/15 text-accent-text'

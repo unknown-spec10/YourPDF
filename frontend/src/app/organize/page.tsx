@@ -38,9 +38,18 @@ import {
 } from '@/components/organize/types'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
+import { useUndoRedoShortcuts } from '@/hooks/useUndoRedoShortcuts'
 import { buildMultiFileFormData, submitJob } from '@/lib/api'
 import { outputFileName } from '@/lib/filenames'
 import { formatBytes, formatPages } from '@/lib/format'
+import {
+  createHistoryState,
+  pushHistoryState,
+  redoHistoryState,
+  undoHistoryState,
+  type HistoryState,
+} from '@/lib/history'
+import { isEditableTarget } from '@/lib/keyboard'
 import {
   MAX_TOTAL_UPLOAD_MB,
   exceedsUploadBudget,
@@ -56,30 +65,7 @@ const MAX_HISTORY = 30
  * of DOM articles/buttons/tab stops; canvases lazy-load but DOM cost does not. */
 const TILE_BATCH_STEP = 24
 
-interface HistoryState {
-  past: OrganizerItem[][]
-  present: OrganizerItem[]
-  future: OrganizerItem[][]
-}
-
-const INITIAL_HISTORY: HistoryState = {
-  past: [],
-  present: [],
-  future: [],
-}
-
-function isEditableKeyboardTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false
-  if (target.closest('dialog[open]')) return true
-  if (target.isContentEditable || target.closest('[contenteditable="true"]')) return true
-  const tag = target.tagName
-  if (tag === 'TEXTAREA' || tag === 'SELECT') return true
-  if (tag === 'INPUT') {
-    const input = target as HTMLInputElement
-    return input.type !== 'checkbox' && input.type !== 'radio'
-  }
-  return false
-}
+const INITIAL_HISTORY: HistoryState<OrganizerItem[]> = createHistoryState<OrganizerItem[]>([])
 
 type OrganizePlanEntry =
   | { file: number; page: number; rotation: QuarterTurn }
@@ -99,7 +85,7 @@ interface ZoomTarget {
 
 export default function OrganizePage() {
   const [sources, setSources] = useState<SourcePdf[]>([])
-  const [history, setHistory] = useState<HistoryState>(INITIAL_HISTORY)
+  const [history, setHistory] = useState<HistoryState<OrganizerItem[]>>(INITIAL_HISTORY)
   const [selectedUids, setSelectedUids] = useState<Set<string>>(() => new Set())
   const [dragIndex, setDragIndex] = useState<number | null>(null)
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null)
@@ -210,6 +196,7 @@ export default function OrganizePage() {
         ...previous,
         present: [...previous.present, ...additions],
         future: [],
+        coalesceKey: null,
       }))
     }
   }, [sources, docCache, nextUid])
@@ -227,11 +214,7 @@ export default function OrganizePage() {
     setHistory((previous) => {
       const next = updater(previous.present)
       if (next === previous.present) return previous
-      return {
-        past: [...previous.past.slice(-(MAX_HISTORY - 1)), previous.present],
-        present: next,
-        future: [],
-      }
+      return pushHistoryState(previous, next, { maxSteps: MAX_HISTORY })
     })
   }, [])
 
@@ -300,7 +283,7 @@ export default function OrganizePage() {
         !presentChanged &&
         future.some((snapshot, index) => snapshot.length !== previous.future[index].length)
       if (!presentChanged && !pastChanged && !futureChanged) return previous
-      return { past, present, future }
+      return { past, present, future, coalesceKey: null }
     })
     setZoomTarget((current) => (current?.fileId === sourceId ? null : current))
   }, [])
@@ -342,27 +325,11 @@ export default function OrganizePage() {
   }, [sources, docCache, nextUid, commitItems])
 
   const handleUndo = useCallback(() => {
-    setHistory((previous) => {
-      if (previous.past.length === 0) return previous
-      const restored = previous.past[previous.past.length - 1]
-      return {
-        past: previous.past.slice(0, -1),
-        present: restored,
-        future: [...previous.future.slice(-(MAX_HISTORY - 1)), previous.present],
-      }
-    })
+    setHistory((previous) => undoHistoryState(previous, { maxSteps: MAX_HISTORY }))
   }, [])
 
   const handleRedo = useCallback(() => {
-    setHistory((previous) => {
-      if (previous.future.length === 0) return previous
-      const restored = previous.future[previous.future.length - 1]
-      return {
-        past: [...previous.past.slice(-(MAX_HISTORY - 1)), previous.present],
-        present: restored,
-        future: previous.future.slice(0, -1),
-      }
-    })
+    setHistory((previous) => redoHistoryState(previous, { maxSteps: MAX_HISTORY }))
   }, [])
 
   const handleToggleSelect = useCallback((uid: string, shiftKey: boolean) => {
@@ -520,33 +487,27 @@ export default function OrganizePage() {
     lastSelectedUidRef.current = null
   }, [activeSelectedUids, commitItems])
 
-  // Keyboard shortcuts: Undo, Redo, Select all, Delete selected, Clear selection.
+  useUndoRedoShortcuts({
+    onUndo: handleUndo,
+    onRedo: handleRedo,
+    enabled: zoomTarget === null && !job.isDone && !job.isSubmitting,
+    allowCheckableInputs: true,
+  })
+
+  // Keyboard shortcuts: Select all, Delete selected, Clear selection.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (zoomTarget !== null || job.isDone || job.isSubmitting) return
-      if (isEditableKeyboardTarget(event.target) || isEditableKeyboardTarget(document.activeElement)) {
+      if (
+        isEditableTarget(event.target, { allowCheckableInputs: true }) ||
+        isEditableTarget(document.activeElement, { allowCheckableInputs: true })
+      ) {
         return
       }
       if (event.altKey) return
 
       const mod = event.ctrlKey || event.metaKey
       const key = event.key.toLowerCase()
-
-      if (mod && key === 'z') {
-        event.preventDefault()
-        if (event.shiftKey) {
-          handleRedo()
-        } else {
-          handleUndo()
-        }
-        return
-      }
-
-      if (mod && !event.shiftKey && key === 'y') {
-        event.preventDefault()
-        handleRedo()
-        return
-      }
 
       if (mod && !event.shiftKey && key === 'a') {
         if (items.length > 0) {
@@ -581,8 +542,6 @@ export default function OrganizePage() {
     job.isSubmitting,
     items.length,
     selectedCount,
-    handleUndo,
-    handleRedo,
     handleSelectAll,
     handleDeleteSelected,
     handleClearSelection,

@@ -33,6 +33,12 @@ describe('focus-visible ring tokens and utilities', () => {
     )
   })
 
+  it('adds forced-colors outline fallbacks because box-shadow rings disappear in high-contrast mode', () => {
+    expect(css).toMatch(
+      /@media \(forced-colors: active\)\s*\{[\s\S]*?\.focus-ring:focus-visible\s*\{[^}]*outline:\s*2px solid Highlight;[\s\S]*?\.focus-ring-inset:focus-visible\s*\{[^}]*outline:\s*2px solid Highlight;/,
+    )
+  })
+
   it('does not suppress keyboard focus in WebToPdfWorkspace', () => {
     const source = readFileSync(WEB_TO_PDF, 'utf8')
     expect(source).not.toContain('focus-visible:outline-none!')
@@ -65,6 +71,28 @@ describe('yourpdf/no-ringless-outline-none ESLint guardrail', () => {
     const messages = await lintSnippet(`
       export function BadButton() {
         return <button type="button" className="px-2 focus-visible:outline-none!">Upload</button>
+      }
+    `)
+    expect(messages).toHaveLength(1)
+  })
+
+  it('fails when outline-none is paired with a color-only ring class but no ring width', async () => {
+    const messages = await lintSnippet(`
+      export function ColorOnlyRing() {
+        return <input type="text" className="focus:outline-none focus:ring-ring" />
+      }
+    `)
+    expect(messages).toHaveLength(1)
+  })
+
+  it('fails when a focus-within wrapper uses a color-only ring without a width', async () => {
+    const messages = await lintSnippet(`
+      export function ColorOnlyWrapper() {
+        return (
+          <div className="focus-within:ring-ring">
+            <input type="search" className="bg-transparent focus:outline-none" />
+          </div>
+        )
       }
     `)
     expect(messages).toHaveLength(1)

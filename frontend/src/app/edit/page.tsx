@@ -12,6 +12,7 @@ import {
   type ChangeEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
 } from 'react'
 import { createPortal } from 'react-dom'
 import dynamic from 'next/dynamic'
@@ -56,8 +57,10 @@ import type {
   PdfViewerMode,
 } from '@/components/pdf/PdfCanvasViewer'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
+import MobileQuickBar, { MobileSelectionActionBar } from '@/components/tool/MobileQuickBar'
 import ToolShell from '@/components/tool/ToolShell'
 import { detailToMessage, messageForStatus, useFileJob } from '@/hooks/useFileJob'
+import { useUndoRedoShortcuts } from '@/hooks/useUndoRedoShortcuts'
 import { API_URL, apiKeyHeaders, buildSingleFileFormData, submitJob } from '@/lib/api'
 import {
   COLOR_PRESETS,
@@ -227,6 +230,17 @@ function cornerHandlePositionClass(rect: NormalizedRect, corner: RectCorner): st
   return `${horizontal} ${vertical} ${cursor}`
 }
 
+function getPercentRectStyle(rect: NormalizedRect, minSize?: number): CSSProperties {
+  const width = minSize !== undefined ? Math.max(minSize, rect.x1 - rect.x0) : rect.x1 - rect.x0
+  const height = minSize !== undefined ? Math.max(minSize, rect.y1 - rect.y0) : rect.y1 - rect.y0
+  return {
+    left: `${rect.x0 * 100}%`,
+    top: `${rect.y0 * 100}%`,
+    width: `${width * 100}%`,
+    height: `${height * 100}%`,
+  }
+}
+
 function CornerResizeHandles({
   ann,
   pageWidth,
@@ -285,6 +299,146 @@ function CornerResizeHandles({
   )
 }
 
+type AnnotationPointerProps = Partial<{
+  onPointerDown: (event: ReactPointerEvent<HTMLElement>) => void
+  onPointerMove: (event: ReactPointerEvent<HTMLElement>) => void
+  onPointerUp: (event: ReactPointerEvent<HTMLElement>) => void
+  onPointerCancel: (event: ReactPointerEvent<HTMLElement>) => void
+  onLostPointerCapture: (event: ReactPointerEvent<HTMLElement>) => void
+}>
+
+function ResizableAnnotationOverlay({
+  ann,
+  pageWidth,
+  pageHeight,
+  canSelect,
+  isSelected,
+  isEditing = false,
+  ariaLabel,
+  onSelect,
+  onDoubleClick,
+  getAnnotationPointerProps,
+  onOverlayKeyDown,
+  onStartGesture,
+  onPointerMove,
+  onPointerUp,
+  onPointerCancel,
+  onRegisterOverlay,
+  className,
+  selectionClassName,
+  style,
+  children,
+}: {
+  ann: ResizableAnnotation
+  pageWidth: number
+  pageHeight: number
+  canSelect: boolean
+  isSelected: boolean
+  isEditing?: boolean
+  ariaLabel: string
+  onSelect: () => void
+  onDoubleClick?: () => void
+  getAnnotationPointerProps: (
+    ann: AnnotationItem,
+    pageWidth: number,
+    pageHeight: number,
+    canSelect: boolean,
+    options?: { isEditing?: boolean },
+  ) => AnnotationPointerProps
+  onOverlayKeyDown: (
+    event: ReactKeyboardEvent<HTMLElement>,
+    ann: AnnotationItem,
+    isSelected: boolean,
+  ) => void
+  onStartGesture: (
+    event: ReactPointerEvent<HTMLElement>,
+    ann: AnnotationItem,
+    pageWidth: number,
+    pageHeight: number,
+    kind: 'move' | RectCorner,
+  ) => void
+  onPointerMove: (event: ReactPointerEvent<HTMLElement>) => void
+  onPointerUp: (event: ReactPointerEvent<HTMLElement>) => void
+  onPointerCancel: (event: ReactPointerEvent<HTMLElement>) => void
+  onRegisterOverlay?: (id: string, el: HTMLElement | null) => void
+  className?: string
+  selectionClassName?: string
+  style?: CSSProperties
+  children?: ReactNode
+}) {
+  const interactionClassName = canSelect
+    ? isEditing
+      ? 'pointer-events-auto cursor-text'
+      : 'pointer-events-auto touch-none cursor-move'
+    : 'pointer-events-none'
+  const resolvedSelectionClassName =
+    selectionClassName ?? (isSelected ? 'ring-2 ring-accent ring-offset-1' : '')
+
+  return (
+    <div
+      ref={
+        onRegisterOverlay
+          ? (el) => {
+              onRegisterOverlay(ann.id, el)
+            }
+          : undefined
+      }
+      role={canSelect ? 'group' : undefined}
+      tabIndex={canSelect ? 0 : undefined}
+      data-selected={isSelected ? 'true' : 'false'}
+      aria-label={ariaLabel}
+      onClick={(e) => {
+        e.stopPropagation()
+        onSelect()
+      }}
+      onDoubleClick={
+        canSelect && onDoubleClick
+          ? (e) => {
+              e.stopPropagation()
+              onDoubleClick()
+            }
+          : undefined
+      }
+      {...getAnnotationPointerProps(
+        ann,
+        pageWidth,
+        pageHeight,
+        canSelect,
+        isEditing ? { isEditing: true } : undefined,
+      )}
+      onKeyDown={
+        canSelect && !isEditing ? (e) => onOverlayKeyDown(e, ann, isSelected) : undefined
+      }
+      className={[
+        'absolute focus:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+        className,
+        interactionClassName,
+        resolvedSelectionClassName,
+      ]
+        .filter(Boolean)
+        .join(' ')}
+      style={{
+        ...getPercentRectStyle(ann),
+        opacity: ann.opacity,
+        ...style,
+      }}
+    >
+      {children}
+      {isSelected && (
+        <CornerResizeHandles
+          ann={ann}
+          pageWidth={pageWidth}
+          pageHeight={pageHeight}
+          onStartGesture={onStartGesture}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerCancel}
+        />
+      )}
+    </div>
+  )
+}
+
 function InlineTextboxEditor({
   value,
   color,
@@ -298,7 +452,7 @@ function InlineTextboxEditor({
   fontSizeCqw: string
   ariaLabel: string
   onChange: (nextValue: string) => void
-  onExit: () => void
+  onExit: (restoreFocus?: boolean) => void
 }) {
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
@@ -323,10 +477,10 @@ function InlineTextboxEditor({
         e.stopPropagation()
         if (e.key === 'Escape') {
           e.preventDefault()
-          onExit()
+          onExit(true)
         }
       }}
-      onBlur={onExit}
+      onBlur={() => onExit(false)}
       className="h-full w-full resize-none bg-transparent text-left leading-tight placeholder:text-neutral-400 focus-ring-inset"
       style={{ color, fontSize: fontSizeCqw }}
     />
@@ -536,15 +690,22 @@ export default function EditPdfPage() {
   const [openNoteId, setOpenNoteId] = useState<string | null>(null)
   const [editingTextId, setEditingTextId] = useState<string | null>(null)
   const [validationError, setValidationError] = useState<string | null>(null)
+  const [mobileSettingsOpen, setMobileSettingsOpen] = useState<boolean>(false)
 
   const [history, dispatch] = useReducer(editHistoryReducer, undefined, createInitialEditHistory)
   const { announcement, announce } = useCanvasLiveAnnouncement(150)
 
   const inspectAbortRef = useRef<AbortController | null>(null)
   const scrollToPageRef = useRef<((pageIndex: number) => boolean) | null>(null)
+  const commitTextSelectionRef = useRef<(() => boolean) | null>(null)
+  const selectionPropertiesRef = useRef<HTMLDivElement>(null)
+  const focusSelectionPropertiesOnOpenRef = useRef(false)
   const formInputRefs = useRef<Map<string, HTMLElement>>(new Map())
   const notePinRefs = useRef<Map<string, HTMLButtonElement>>(new Map())
   const viewerContainerRef = useRef<HTMLDivElement>(null)
+  const annotationOverlayRefs = useRef<Map<string, HTMLElement>>(new Map())
+  const previousEditingTextIdRef = useRef<string | null>(null)
+  const restoreTextboxFocusRef = useRef<string | null>(null)
   const dragRef = useRef<ActivePointerDrag | null>(null)
   const gestureCounterRef = useRef(0)
   const suppressPinClickIdRef = useRef<string | null>(null)
@@ -646,6 +807,27 @@ export default function EditPdfPage() {
     }
   }, [selectedAnnotation, openNoteId, effectiveEditingTextId, workspaceMode])
 
+  const registerAnnotationOverlay = useCallback((id: string, el: HTMLElement | null) => {
+    if (el) annotationOverlayRefs.current.set(id, el)
+    else annotationOverlayRefs.current.delete(id)
+  }, [])
+
+  useEffect(() => {
+    const previous = previousEditingTextIdRef.current
+    previousEditingTextIdRef.current = effectiveEditingTextId
+    if (previous === null || effectiveEditingTextId !== null) return
+    const restoreId = restoreTextboxFocusRef.current
+    restoreTextboxFocusRef.current = null
+    if (
+      restoreId !== previous ||
+      workspaceMode !== 'annotate' ||
+      selectedAnnotation?.id !== previous
+    ) {
+      return
+    }
+    annotationOverlayRefs.current.get(previous)?.focus({ preventScroll: true })
+  }, [effectiveEditingTextId, selectedAnnotation, workspaceMode])
+
   const exportableAnnotations = useMemo(
     () => getExportableAnnotations(annotations),
     [annotations],
@@ -661,6 +843,41 @@ export default function EditPdfPage() {
   const handleRegisterScrollToPage = useCallback((fn: ((pageIndex: number) => boolean) | null) => {
     scrollToPageRef.current = fn
   }, [])
+
+  const handleRegisterCommitTextSelection = useCallback((commit: (() => boolean) | null) => {
+    commitTextSelectionRef.current = commit
+  }, [])
+
+  const handleCommitSelectedText = useCallback(() => {
+    const committed = commitTextSelectionRef.current?.() ?? false
+    if (!committed) {
+      announce('No text selected. Select text on a page first.')
+    }
+  }, [announce])
+
+  const focusSelectionPropertiesPanel = useCallback(() => {
+    const panel = selectionPropertiesRef.current
+    if (!panel) return
+    if (typeof panel.scrollIntoView === 'function') {
+      panel.scrollIntoView({ block: 'start' })
+    }
+    panel.focus()
+  }, [])
+
+  const handleOpenSelectedPropertiesMobile = useCallback(() => {
+    if (mobileSettingsOpen) {
+      focusSelectionPropertiesPanel()
+      return
+    }
+    focusSelectionPropertiesOnOpenRef.current = true
+    setMobileSettingsOpen(true)
+  }, [focusSelectionPropertiesPanel, mobileSettingsOpen])
+
+  useEffect(() => {
+    if (!mobileSettingsOpen || !focusSelectionPropertiesOnOpenRef.current) return
+    focusSelectionPropertiesOnOpenRef.current = false
+    focusSelectionPropertiesPanel()
+  }, [focusSelectionPropertiesPanel, mobileSettingsOpen])
 
   const inspectUploadedForms = useCallback(
     async (nextFile: File) => {
@@ -901,6 +1118,8 @@ export default function EditPdfPage() {
       setOpenNoteId(null)
       setEditingTextId(null)
       setValidationError(null)
+      focusSelectionPropertiesOnOpenRef.current = false
+      setMobileSettingsOpen(false)
       dispatch({ type: 'reset-all' })
     },
     [cancelActiveDrag, job, revokeAllAssetUrls],
@@ -925,58 +1144,62 @@ export default function EditPdfPage() {
     setEditingTextId(null)
     setValidationError(null)
     setFlattenOutput(false)
+    focusSelectionPropertiesOnOpenRef.current = false
+    setMobileSettingsOpen(false)
     dispatch({ type: 'reset-all' })
   }, [cancelActiveDrag, job, revokeAllAssetUrls])
 
-  // Global Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z undo/redo shortcuts outside text inputs,
-  // plus Escape to exit inline editing, close sticky note popovers, or clear selection.
+  const handleUndoShortcut = useCallback(() => {
+    dispatch({ type: 'undo' })
+    announce('Undid last edit.')
+  }, [announce])
+
+  const handleRedoShortcut = useCallback(() => {
+    dispatch({ type: 'redo' })
+    announce('Redid edit.')
+  }, [announce])
+
+  useUndoRedoShortcuts({
+    onUndo: handleUndoShortcut,
+    onRedo: handleRedoShortcut,
+    enabled: Boolean(file) && !job.isDone && !job.isSubmitting,
+  })
+
+  // Escape exits inline editing, closes sticky note popovers, or clears selection.
   useEffect(() => {
     if (!file) return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        if (event.defaultPrevented) return
-        const targetEl = event.target instanceof Element ? event.target : null
-        const insideUnrelatedDialog = Boolean(
-          document.querySelector('dialog[open]') ||
-            (targetEl?.closest('[role="dialog"], [role="alertdialog"]') &&
-              !targetEl.closest('[data-testid="sticky-note-popover"]')),
-        )
-        if (insideUnrelatedDialog) return
+      if (event.key !== 'Escape') return
+      if (event.defaultPrevented) return
+      const targetEl = event.target instanceof Element ? event.target : null
+      const insideUnrelatedDialog = Boolean(
+        document.querySelector('dialog[open]') ||
+          (targetEl?.closest('[role="dialog"], [role="alertdialog"]') &&
+            !targetEl.closest('[data-testid="sticky-note-popover"]')),
+      )
+      if (insideUnrelatedDialog) return
 
-        const state = selectionStateRef.current
-        if (state.workspaceMode !== 'annotate') return
-        if (state.effectiveEditingTextId !== null) {
-          event.preventDefault()
-          setEditingTextId(null)
-          return
-        }
-        if (state.openNoteId !== null) {
-          event.preventDefault()
-          setOpenNoteId(null)
-          return
-        }
-        if (state.selectedAnnotation !== null && !isEditableElement(event.target)) {
-          event.preventDefault()
-          dispatch({ type: 'select', id: null })
-        }
+      const state = selectionStateRef.current
+      if (state.workspaceMode !== 'annotate') return
+      if (state.effectiveEditingTextId !== null) {
+        event.preventDefault()
+        restoreTextboxFocusRef.current = state.effectiveEditingTextId
+        setEditingTextId(null)
         return
       }
-      if (isEditableElement(event.target)) return
-      if (!(event.ctrlKey || event.metaKey)) return
-      const key = event.key.toLowerCase()
-      if (key === 'z' && !event.shiftKey) {
+      if (state.openNoteId !== null) {
         event.preventDefault()
-        dispatch({ type: 'undo' })
-        announce('Undid last edit.')
-      } else if ((key === 'z' && event.shiftKey) || key === 'y') {
+        setOpenNoteId(null)
+        return
+      }
+      if (state.selectedAnnotation !== null && !isEditableElement(event.target)) {
         event.preventDefault()
-        dispatch({ type: 'redo' })
-        announce('Redid edit.')
+        dispatch({ type: 'select', id: null })
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [announce, file])
+  }, [file])
 
   const switchWorkspaceMode = useCallback(
     (mode: EditWorkspaceMode) => {
@@ -1492,6 +1715,9 @@ export default function EditPdfPage() {
       if (event.button !== 0) return
       event.preventDefault()
       event.stopPropagation()
+      const focusTarget =
+        event.currentTarget.closest<HTMLElement>('[role="group"]') ?? event.currentTarget
+      focusTarget.focus({ preventScroll: true })
       cancelActiveDrag()
       if (ann.type === 'sticky_note') {
         suppressPinClickIdRef.current = null
@@ -2088,10 +2314,7 @@ export default function EditPdfPage() {
                           : 'pointer-events-none'
                       } ${isSelected ? 'ring-2 ring-accent' : ''}`}
                       style={{
-                        left: `${rect.x0 * 100}%`,
-                        top: `${rect.y0 * 100}%`,
-                        width: `${(rect.x1 - rect.x0) * 100}%`,
-                        height: `${(rect.y1 - rect.y0) * 100}%`,
+                        ...getPercentRectStyle(rect),
                         backgroundColor: ann.color,
                         opacity: ann.opacity,
                       }}
@@ -2106,84 +2329,57 @@ export default function EditPdfPage() {
                 Boolean(ann.isWhiteout) ||
                 (isWhiteHex(ann.color) && isWhiteHex(ann.fillColor))
               return (
-                <div
+                <ResizableAnnotationOverlay
                   key={ann.id}
-                  data-selected={isSelected ? 'true' : 'false'}
-                  role={canSelect ? 'group' : undefined}
-                  tabIndex={canSelect ? 0 : undefined}
-                  aria-label={`${getAnnotationLabel(ann)} on page ${pageIndex + 1}`}
-                  onClick={(e) => {
-                    e.stopPropagation()
+                  ann={ann}
+                  pageWidth={pageWidth}
+                  pageHeight={pageHeight}
+                  canSelect={canSelect}
+                  isSelected={isSelected}
+                  ariaLabel={`${getAnnotationLabel(ann)} on page ${pageIndex + 1}`}
+                  onSelect={() => {
                     dispatch({ type: 'select', id: ann.id })
                     setActivePage(pageIndex)
                     setEditingTextId(null)
                   }}
-                  {...getAnnotationPointerProps(ann, pageWidth, pageHeight, canSelect)}
-                  onKeyDown={
-                    canSelect ? (e) => handleOverlayKeyDown(e, ann, isSelected) : undefined
-                  }
-                  className={`absolute focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                    canSelect
-                      ? 'pointer-events-auto touch-none cursor-move'
-                      : 'pointer-events-none'
-                  } ${isSelected ? 'ring-2 ring-accent ring-offset-1' : ''}`}
+                  getAnnotationPointerProps={getAnnotationPointerProps}
+                  onOverlayKeyDown={handleOverlayKeyDown}
+                  onStartGesture={startAnnotationPointerGesture}
+                  onPointerMove={moveAnnotationPointerGesture}
+                  onPointerUp={endAnnotationPointerGesture}
+                  onPointerCancel={cancelAnnotationPointerGesture}
                   style={{
-                    left: `${ann.x0 * 100}%`,
-                    top: `${ann.y0 * 100}%`,
-                    width: `${(ann.x1 - ann.x0) * 100}%`,
-                    height: `${(ann.y1 - ann.y0) * 100}%`,
                     backgroundColor: ann.fillColor ?? undefined,
                     borderColor: isWhiteoutRect ? 'rgba(161, 140, 132, 0.35)' : ann.color,
                     borderWidth: isWhiteoutRect ? '1px' : `${ann.strokeWidth}px`,
                     borderStyle: 'solid',
-                    opacity: ann.opacity,
                   }}
-                >
-                  {isSelected && (
-                    <CornerResizeHandles
-                      ann={ann}
-                      pageWidth={pageWidth}
-                      pageHeight={pageHeight}
-                      onStartGesture={startAnnotationPointerGesture}
-                      onPointerMove={moveAnnotationPointerGesture}
-                      onPointerUp={endAnnotationPointerGesture}
-                      onPointerCancel={cancelAnnotationPointerGesture}
-                    />
-                  )}
-                </div>
+                />
               )
             }
 
             if (ann.type === 'image') {
               return (
-                <div
+                <ResizableAnnotationOverlay
                   key={ann.id}
-                  role={canSelect ? 'group' : undefined}
-                  tabIndex={canSelect ? 0 : undefined}
-                  data-selected={isSelected ? 'true' : 'false'}
-                  aria-label={`Image ${ann.fileName} on page ${pageIndex + 1}`}
-                  onClick={(e) => {
-                    e.stopPropagation()
+                  ann={ann}
+                  pageWidth={pageWidth}
+                  pageHeight={pageHeight}
+                  canSelect={canSelect}
+                  isSelected={isSelected}
+                  ariaLabel={`Image ${ann.fileName} on page ${pageIndex + 1}`}
+                  onSelect={() => {
                     dispatch({ type: 'select', id: ann.id })
                     setActivePage(pageIndex)
                     setEditingTextId(null)
                   }}
-                  {...getAnnotationPointerProps(ann, pageWidth, pageHeight, canSelect)}
-                  onKeyDown={
-                    canSelect ? (e) => handleOverlayKeyDown(e, ann, isSelected) : undefined
-                  }
-                  className={`absolute select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                    canSelect
-                      ? 'pointer-events-auto touch-none cursor-move'
-                      : 'pointer-events-none'
-                  } ${isSelected ? 'ring-2 ring-accent ring-offset-1' : ''}`}
-                  style={{
-                    left: `${ann.x0 * 100}%`,
-                    top: `${ann.y0 * 100}%`,
-                    width: `${(ann.x1 - ann.x0) * 100}%`,
-                    height: `${(ann.y1 - ann.y0) * 100}%`,
-                    opacity: ann.opacity,
-                  }}
+                  getAnnotationPointerProps={getAnnotationPointerProps}
+                  onOverlayKeyDown={handleOverlayKeyDown}
+                  onStartGesture={startAnnotationPointerGesture}
+                  onPointerMove={moveAnnotationPointerGesture}
+                  onPointerUp={endAnnotationPointerGesture}
+                  onPointerCancel={cancelAnnotationPointerGesture}
+                  className="select-none"
                 >
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
@@ -2192,71 +2388,44 @@ export default function EditPdfPage() {
                     draggable={false}
                     className="h-full w-full object-fill"
                   />
-                  {isSelected && (
-                    <CornerResizeHandles
-                      ann={ann}
-                      pageWidth={pageWidth}
-                      pageHeight={pageHeight}
-                      onStartGesture={startAnnotationPointerGesture}
-                      onPointerMove={moveAnnotationPointerGesture}
-                      onPointerUp={endAnnotationPointerGesture}
-                      onPointerCancel={cancelAnnotationPointerGesture}
-                    />
-                  )}
-                </div>
+                </ResizableAnnotationOverlay>
               )
             }
 
             if (ann.type === 'textbox') {
               const isEditing = isSelected && data.editingTextId === ann.id
               return (
-                <div
+                <ResizableAnnotationOverlay
                   key={ann.id}
-                  role={canSelect ? 'group' : undefined}
-                  data-selected={isSelected ? 'true' : 'false'}
-                  onClick={(e) => {
-                    e.stopPropagation()
+                  ann={ann}
+                  pageWidth={pageWidth}
+                  pageHeight={pageHeight}
+                  canSelect={canSelect}
+                  isSelected={isSelected}
+                  isEditing={isEditing}
+                  ariaLabel={`Text box on page ${pageIndex + 1}: ${ann.text || 'Empty text box'}`}
+                  onSelect={() => {
                     dispatch({ type: 'select', id: ann.id })
                     setActivePage(pageIndex)
                   }}
-                  onDoubleClick={
-                    canSelect
-                      ? (e) => {
-                          e.stopPropagation()
-                          dispatch({ type: 'select', id: ann.id })
-                          setActivePage(pageIndex)
-                          setEditingTextId(ann.id)
-                        }
-                      : undefined
-                  }
-                  {...getAnnotationPointerProps(ann, pageWidth, pageHeight, canSelect, {
-                    isEditing,
-                  })}
-                  onKeyDown={
-                    canSelect && !isEditing
-                      ? (e) => handleOverlayKeyDown(e, ann, isSelected)
-                      : undefined
-                  }
-                  tabIndex={canSelect ? 0 : undefined}
-                  aria-label={`Text box on page ${pageIndex + 1}: ${ann.text || 'Empty text box'}`}
-                  className={`absolute rounded-sm px-1.5 py-1 text-left leading-tight focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                    canSelect
-                      ? isEditing
-                        ? 'pointer-events-auto cursor-text'
-                        : 'pointer-events-auto touch-none cursor-move'
-                      : 'pointer-events-none'
-                  } ${
+                  onDoubleClick={() => {
+                    dispatch({ type: 'select', id: ann.id })
+                    setActivePage(pageIndex)
+                    setEditingTextId(ann.id)
+                  }}
+                  getAnnotationPointerProps={getAnnotationPointerProps}
+                  onOverlayKeyDown={handleOverlayKeyDown}
+                  onStartGesture={startAnnotationPointerGesture}
+                  onPointerMove={moveAnnotationPointerGesture}
+                  onPointerUp={endAnnotationPointerGesture}
+                  onPointerCancel={cancelAnnotationPointerGesture}
+                  onRegisterOverlay={registerAnnotationOverlay}
+                  className="rounded-sm px-1.5 py-1 text-left leading-tight"
+                  selectionClassName={
                     isSelected
                       ? 'border-2 border-accent bg-white/85 shadow-sm'
                       : 'border border-transparent'
-                  }`}
-                  style={{
-                    left: `${ann.x0 * 100}%`,
-                    top: `${ann.y0 * 100}%`,
-                    width: `${(ann.x1 - ann.x0) * 100}%`,
-                    height: `${(ann.y1 - ann.y0) * 100}%`,
-                    opacity: ann.opacity,
-                  }}
+                  }
                 >
                   <div className="h-full w-full overflow-hidden">
                     {isEditing ? (
@@ -2274,9 +2443,10 @@ export default function EditPdfPage() {
                               item.type === 'textbox' ? { ...item, text: nextText } : item,
                           })
                         }
-                        onExit={() =>
+                        onExit={(restoreFocus) => {
+                          if (restoreFocus) restoreTextboxFocusRef.current = ann.id
                           setEditingTextId((curr) => (curr === ann.id ? null : curr))
-                        }
+                        }}
                       />
                     ) : (
                       <div
@@ -2289,18 +2459,7 @@ export default function EditPdfPage() {
                       </div>
                     )}
                   </div>
-                  {isSelected && (
-                    <CornerResizeHandles
-                      ann={ann}
-                      pageWidth={pageWidth}
-                      pageHeight={pageHeight}
-                      onStartGesture={startAnnotationPointerGesture}
-                      onPointerMove={moveAnnotationPointerGesture}
-                      onPointerUp={endAnnotationPointerGesture}
-                      onPointerCancel={cancelAnnotationPointerGesture}
-                    />
-                  )}
-                </div>
+                </ResizableAnnotationOverlay>
               )
             }
 
@@ -2371,12 +2530,7 @@ export default function EditPdfPage() {
                   className={`pointer-events-auto touch-none cursor-move absolute rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                     isSelected ? 'border border-dashed border-accent bg-accent-subtle/40' : ''
                   }`}
-                  style={{
-                    left: `${bounds.x0 * 100}%`,
-                    top: `${bounds.y0 * 100}%`,
-                    width: `${Math.max(0.02, bounds.x1 - bounds.x0) * 100}%`,
-                    height: `${Math.max(0.02, bounds.y1 - bounds.y0) * 100}%`,
-                  }}
+                  style={getPercentRectStyle(bounds, 0.02)}
                 />
               )
             }
@@ -2395,6 +2549,7 @@ export default function EditPdfPage() {
       handleAnnotationKeyDown,
       handleOverlayKeyDown,
       moveAnnotationPointerGesture,
+      registerAnnotationOverlay,
       renderTextFormWidget,
       startAnnotationPointerGesture,
     ],
@@ -2536,7 +2691,12 @@ export default function EditPdfPage() {
 
       {/* Mode-specific controls */}
       {workspaceMode === 'annotate' ? (
-        <div className="space-y-4 rounded-xl border border-border bg-surface p-3.5">
+        <div
+          ref={selectionPropertiesRef}
+          tabIndex={-1}
+          data-testid="selection-properties-panel"
+          className="space-y-4 rounded-xl border border-border bg-surface p-3.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
@@ -3157,11 +3317,6 @@ export default function EditPdfPage() {
         />
         <span>Flatten annotations and form fields into static page</span>
       </label>
-
-      {/* Polite screen-reader live region for canvas announcements */}
-      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
-        {announcement}
-      </div>
     </div>
   )
 
@@ -3230,6 +3385,50 @@ export default function EditPdfPage() {
       isActive: workspaceMode === 'annotate' && activeTool === 'textbox',
     },
   ]
+
+  const showMobileTextCommit = workspaceMode === 'annotate' && viewerMode === 'select-text'
+  const showMobileSelectionActions = workspaceMode === 'annotate' && selectedAnnotation !== null
+  const selectedAnnotationLabel = selectedAnnotation
+    ? getAnnotationLabel(selectedAnnotation)
+    : null
+  const mobileQuickBar =
+    showMobileTextCommit || showMobileSelectionActions ? (
+      <MobileQuickBar
+        testId="edit-mobile-quick-bar"
+        groupLabel="Edit quick actions"
+        footer={
+          <div className="overflow-hidden rounded-xl border border-card-border bg-surface shadow-sm">
+            {showMobileTextCommit && (
+              <div data-testid="edit-mobile-text-commit" className="p-2.5">
+                <button
+                  type="button"
+                  onClick={handleCommitSelectedText}
+                  className="inline-flex min-h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-accent bg-accent/15 px-3 py-2 text-xs font-semibold text-accent-text transition-colors hover:bg-accent/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  <Highlighter className="h-4 w-4" aria-hidden="true" />
+                  <span>Highlight selected text</span>
+                </button>
+              </div>
+            )}
+            {showMobileSelectionActions && selectedAnnotation && selectedAnnotationLabel && (
+              <MobileSelectionActionBar
+                testId="edit-mobile-selection-actions"
+                ariaLabel={`${selectedAnnotationLabel} on page ${selectedAnnotation.page + 1} actions`}
+                label={`${selectedAnnotationLabel} · Page ${selectedAnnotation.page + 1}`}
+                onEdit={handleOpenSelectedPropertiesMobile}
+                editLabel="Properties"
+                onDelete={handleDeleteSelected}
+                deleteLabel="Delete"
+                embedded
+                className={
+                  showMobileTextCommit ? 'border-t border-border bg-surface-2/40' : undefined
+                }
+              />
+            )}
+          </div>
+        }
+      />
+    ) : undefined
 
   return (
     <ToolShell
@@ -3353,6 +3552,16 @@ export default function EditPdfPage() {
                       >
                         <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
+                      {Math.abs(zoom - 1) > 0.001 && (
+                        <button
+                          type="button"
+                          aria-label="Reset zoom to fit"
+                          onClick={() => setZoom(1)}
+                          className="inline-flex min-h-11 min-w-11 items-center justify-center rounded px-1.5 text-xs font-medium text-muted hover:bg-surface-2 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-accent sm:min-h-6 sm:min-w-0"
+                        >
+                          Fit
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -3377,6 +3586,7 @@ export default function EditPdfPage() {
                         onDocumentLoaded={setPageCount}
                         textLayerAriaLabel={editTextLayerAriaLabel}
                         registerScrollToPage={handleRegisterScrollToPage}
+                        registerCommitTextSelection={handleRegisterCommitTextSelection}
                         onFileUnlocked={handleFileAccepted}
                         onChooseAnotherFile={handleReset}
                         unlockRoute="/edit"
@@ -3401,6 +3611,16 @@ export default function EditPdfPage() {
                           onClose={() => setOpenNoteId(null)}
                         />
                       )}
+                      {/* Polite screen-reader live region for canvas announcements */}
+                      <div
+                        data-testid="edit-canvas-live-region"
+                        className="sr-only"
+                        role="status"
+                        aria-live="polite"
+                        aria-atomic="true"
+                      >
+                        {announcement}
+                      </div>
                     </div>
                 </div>
               ),
@@ -3424,6 +3644,10 @@ export default function EditPdfPage() {
       }
       downloadLabel="Download Edited PDF"
       mobileLayout="canvas-first"
+      mobileSettingsLabel="Edit tools"
+      mobileSettingsOpen={mobileSettingsOpen}
+      onMobileSettingsOpenChange={setMobileSettingsOpen}
+      mobileQuickBar={mobileQuickBar}
       enablePdfPreview
       enableResultCompare
     />

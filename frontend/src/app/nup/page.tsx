@@ -25,7 +25,7 @@ import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { outputFileName } from '@/lib/filenames'
 import { formatPages, pluralize } from '@/lib/format'
-import { BATCH_CONCURRENCY } from '@/lib/limits'
+import { BATCH_CONCURRENCY, MAX_SOURCE_PAGES } from '@/lib/limits'
 import {
   NUP_BORDER_COLOR_OPTIONS,
   NUP_MAX_MARGIN_PT,
@@ -216,6 +216,11 @@ export default function NupPage() {
     [activeSheetCells],
   )
 
+  const sourcePagesError =
+    pageCount !== null && pageCount > MAX_SOURCE_PAGES
+      ? `This PDF has ${pageCount} pages, which exceeds the ${MAX_SOURCE_PAGES}-page limit for N-up layout.`
+      : null
+
   const geometryError =
     !parsedMargin.error && !parsedSpacing.error && !geometry.valid
       ? 'Margins and spacing leave no space for pages on the sheet.'
@@ -239,9 +244,17 @@ export default function NupPage() {
 
   const handleReset = () => {
     setFile(null)
+    setPagesPerSheet(4)
+    setPaperSize('a4')
+    setOrientation('auto')
+    setOrder('ltr')
+    setMarginInput('18')
+    setSpacingInput('12')
+    setBorder(false)
+    setBorderColor('gray')
+    setPagesInput('all')
     setCurrentSheet(1)
     setFormError(null)
-    setPagesInput('all')
     setSampleSize({ ...DEFAULT_PAGE_SIZE_PT })
     job.reset()
   }
@@ -256,6 +269,10 @@ export default function NupPage() {
 
   const handleSubmit = () => {
     if (!file) return
+    if (sourcePagesError) {
+      setFormError(sourcePagesError)
+      return
+    }
     if (parsedMargin.error) {
       setFormError(parsedMargin.error)
       return
@@ -288,17 +305,15 @@ export default function NupPage() {
   }
 
   const hasUnsavedChanges =
-    Boolean(file) &&
-    !job.isDone &&
-    (pagesPerSheet !== 4 ||
-      paperSize !== 'a4' ||
-      orientation !== 'auto' ||
-      order !== 'ltr' ||
-      marginInput !== '18' ||
-      spacingInput !== '12' ||
-      border ||
-      borderColor !== 'gray' ||
-      pagesTrimmed.toLowerCase() !== 'all')
+    pagesPerSheet !== 4 ||
+    paperSize !== 'a4' ||
+    orientation !== 'auto' ||
+    order !== 'ltr' ||
+    marginInput !== '18' ||
+    spacingInput !== '12' ||
+    border ||
+    borderColor !== 'gray' ||
+    pagesTrimmed.toLowerCase() !== 'all'
 
   const strokeHex = borderColorHex(borderColor)
 
@@ -311,6 +326,7 @@ export default function NupPage() {
       file={file}
       onFileAccepted={(next) => {
         setFile(next)
+        setPagesInput('all')
         setCurrentSheet(1)
         setFormError(null)
       }}
@@ -338,12 +354,13 @@ export default function NupPage() {
       hasUnsavedChanges={hasUnsavedChanges}
       fileMeta={fileMetaParts.join(' · ')}
       job={job}
-      validationError={formError || geometryError}
+      validationError={formError || sourcePagesError || geometryError}
       onSubmit={handleSubmit}
       submitLabel="Create N-up PDF"
       submitDisabled={
         pageCountLoading ||
         pageCountPending ||
+        Boolean(sourcePagesError) ||
         Boolean(parsedMargin.error) ||
         Boolean(parsedSpacing.error) ||
         Boolean(geometryError) ||

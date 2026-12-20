@@ -29,10 +29,10 @@ import type { BatchItem, BatchItemStatus, BatchSummary } from '@/hooks/useBatchJ
 import { isRecoveryCode, type RecoveryCode } from '@/hooks/useToolHandoffs'
 import { formatBytes } from '@/lib/format'
 import { MAX_FILE_SIZE_BYTES } from '@/lib/limits'
+import { normalizeToolRoute } from '@/lib/toolRoutes'
 import {
   getChainableTools,
   groupToolsByTone,
-  normalizeToolRoute,
   searchTools,
   type Tool,
 } from '@/lib/tools'

@@ -543,7 +543,7 @@ export default function WatermarkPage() {
                         .slice(0, 8)
                         .join(', ')}${selectedPages.size > 8 ? ', …' : ''}).`
                   : watermark.mode === 'image'
-                    ? 'Open Watermark settings to upload a PNG, JPG, WEBP, HEIC, HEIF, or AVIF image to preview the watermark here.'
+                    ? 'Upload a PNG, JPG, WEBP, HEIC, HEIF, or AVIF watermark image to preview it here.'
                     : 'Type watermark text to preview the overlay here.'}
               </p>
             </ScrollableRegion>

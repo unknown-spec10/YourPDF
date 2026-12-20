@@ -148,8 +148,8 @@ export function getWatermarkSubmitHint(
 ): string | undefined {
   if (hasWatermarkContent) return undefined
   return mode === 'image'
-    ? 'Upload a watermark image in Watermark settings.'
-    : 'Enter watermark text in Watermark settings.'
+    ? 'Upload a watermark image.'
+    : 'Enter watermark text.'
 }
 
 export function selectMobileWatermarkMode(

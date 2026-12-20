@@ -427,7 +427,7 @@ describe('WatermarkPage', () => {
       expect(screen.queryByRole('dialog', { name: 'Watermark settings' })).not.toBeInTheDocument()
       expect(within(bottomBar).getByRole('button', { name: 'Add Watermark' })).toBeDisabled()
       expect(
-        within(bottomBar).getByText('Enter watermark text in Watermark settings.'),
+        within(bottomBar).getByText('Enter watermark text.'),
       ).toBeInTheDocument()
 
       // Toggle Mosaic from quick bar
@@ -457,10 +457,10 @@ describe('WatermarkPage', () => {
       expect(screen.queryByRole('dialog', { name: 'Watermark settings' })).not.toBeInTheDocument()
       expect(within(bottomBar).getByRole('button', { name: 'Add Watermark' })).toBeDisabled()
       expect(
-        within(bottomBar).getByText('Upload a watermark image in Watermark settings.'),
+        within(bottomBar).getByText('Upload a watermark image.'),
       ).toBeInTheDocument()
       expect(
-        screen.getByText(/Open Watermark settings to upload a PNG, JPG, WEBP, HEIC, HEIF, or AVIF image/i),
+        screen.getByText(/Upload a PNG, JPG, WEBP, HEIC, HEIF, or AVIF watermark image to preview it here/i),
       ).toBeInTheDocument()
 
       // Re-open settings, upload a valid logo -> hint clears and submit enables
@@ -472,7 +472,7 @@ describe('WatermarkPage', () => {
       fireEvent.keyDown(reopenedDialog, { key: 'Escape' })
       expect(screen.queryByRole('dialog', { name: 'Watermark settings' })).not.toBeInTheDocument()
       expect(
-        within(bottomBar).queryByText('Upload a watermark image in Watermark settings.'),
+        within(bottomBar).queryByText('Upload a watermark image.'),
       ).not.toBeInTheDocument()
       expect(within(bottomBar).getByRole('button', { name: 'Add Watermark' })).not.toBeDisabled()
 
@@ -504,7 +504,7 @@ describe('WatermarkPage', () => {
       await screen.findByText('Unlock this PDF first before adding a watermark.'),
     ).toBeInTheDocument()
     expect(
-      screen.queryByText('Enter watermark text in Watermark settings.'),
+      screen.queryByText('Enter watermark text.'),
     ).not.toBeInTheDocument()
 
     // Switching to Image mode with no logo still prioritizes the unlock hint
@@ -513,7 +513,7 @@ describe('WatermarkPage', () => {
       screen.getByText('Unlock this PDF first before adding a watermark.'),
     ).toBeInTheDocument()
     expect(
-      screen.queryByText('Upload a watermark image in Watermark settings.'),
+      screen.queryByText('Upload a watermark image.'),
     ).not.toBeInTheDocument()
   })
 })

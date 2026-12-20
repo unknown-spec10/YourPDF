@@ -179,13 +179,13 @@ describe('watermark helpers', () => {
 
     it('returns image upload hint when image mode has no logo', () => {
       expect(getWatermarkSubmitHint('image', false)).toBe(
-        'Upload a watermark image in Watermark settings.',
+        'Upload a watermark image.',
       )
     })
 
     it('returns text entry hint when text mode has empty text', () => {
       expect(getWatermarkSubmitHint('text', false)).toBe(
-        'Enter watermark text in Watermark settings.',
+        'Enter watermark text.',
       )
     })
   })

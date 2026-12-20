@@ -336,7 +336,7 @@ describe('WatermarkImagePage', () => {
       expect(screen.queryByRole('dialog', { name: 'Watermark settings' })).not.toBeInTheDocument()
       expect(within(bottomBar).getByRole('button', { name: 'Apply watermark' })).toBeDisabled()
       expect(
-        within(bottomBar).getByText('Upload a watermark image in Watermark settings.'),
+        within(bottomBar).getByText('Upload a watermark image.'),
       ).toBeInTheDocument()
 
       // Re-open settings, upload a valid logo -> hint clears and submit enables
@@ -348,7 +348,7 @@ describe('WatermarkImagePage', () => {
       fireEvent.keyDown(reopenedDialog, { key: 'Escape' })
       expect(screen.queryByRole('dialog', { name: 'Watermark settings' })).not.toBeInTheDocument()
       expect(
-        within(bottomBar).queryByText('Upload a watermark image in Watermark settings.'),
+        within(bottomBar).queryByText('Upload a watermark image.'),
       ).not.toBeInTheDocument()
       expect(within(bottomBar).getByRole('button', { name: 'Apply watermark' })).not.toBeDisabled()
 
@@ -372,7 +372,7 @@ describe('WatermarkImagePage', () => {
       fireEvent.keyDown(textDialog, { key: 'Escape' })
       expect(within(bottomBar).getByRole('button', { name: 'Apply watermark' })).toBeDisabled()
       expect(
-        within(bottomBar).getByText('Enter watermark text in Watermark settings.'),
+        within(bottomBar).getByText('Enter watermark text.'),
       ).toBeInTheDocument()
     } finally {
       Object.defineProperty(window, 'matchMedia', {

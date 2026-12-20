@@ -202,15 +202,16 @@ def organize_pdf_task(
     keep_output = False
 
     try:
-        for fp in resolved_paths:
+        readers: list[PdfReader] = [
             require_pypdf_unlocked(fp, "Unlock this PDF before organizing its pages.")
+            for fp in resolved_paths
+        ]
 
         writer = PdfWriter()
         signatures_invalidated = False
 
         if plan is not None:
             parsed_plan = parse_organize_plan(plan, len(resolved_paths))
-            readers = [PdfReader(fp) for fp in resolved_paths]
             signatures_invalidated = any(
                 has_digital_signature_reader(reader, fp)
                 for reader, fp in zip(readers, resolved_paths)
@@ -256,7 +257,7 @@ def organize_pdf_task(
         else:
             if not page_order:
                 raise InvalidRequest("Page order specification is required.")
-            reader = PdfReader(resolved_paths[0])
+            reader = readers[0]
             signatures_invalidated = has_digital_signature_reader(reader, resolved_paths[0])
             total_pages = len(reader.pages)
             # Validate before opening any output; malformed tokens raise

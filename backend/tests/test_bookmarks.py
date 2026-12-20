@@ -394,6 +394,65 @@ def test_bookmarks_reject_oversized_existing_outline(client):
     assert "more than 2,000" in apply_resp.json()["detail"].lower()
 
 
+def test_bookmarks_heading_detection_clears_text_preserve_images(tmp_path, monkeypatch):
+    from PIL import Image as PILImage
+
+    from app.tasks.pdf.bookmarks import engine as bookmarks_engine
+
+    img = PILImage.new("RGB", (64, 64), (30, 120, 200))
+    img_buf = io.BytesIO()
+    img.save(img_buf, format="PNG")
+    img_bytes = img_buf.getvalue()
+
+    def _build_pdf(path, *, include_images: bool) -> None:
+        doc = pymupdf.open()
+        try:
+            for i in range(1, 4):
+                page = doc.new_page(width=595, height=842)
+                if include_images:
+                    page.insert_image(pymupdf.Rect(50, 250, 250, 450), stream=img_bytes)
+                page.insert_text((72, 72), f"Chapter {i}: Overview", fontsize=22, fontname="hebo")
+                page.insert_text((72, 110), f"Section {i}.1 Details", fontsize=15, fontname="hebo")
+                page.insert_text(
+                    (72, 145),
+                    "This is regular body text repeated across the page so body size is clear. "
+                    "More body text ensures the median font size is 11pt.",
+                    fontsize=11,
+                    fontname="helv",
+                )
+            doc.save(path)
+        finally:
+            doc.close()
+
+    text_only_pdf = tmp_path / "text_only.pdf"
+    with_images_pdf = tmp_path / "with_images.pdf"
+    _build_pdf(text_only_pdf, include_images=False)
+    _build_pdf(with_images_pdf, include_images=True)
+
+    baseline = bookmarks_engine.inspect_bookmarks(str(text_only_pdf))
+    assert baseline["detected_headings"]
+
+    orig_get_text = pymupdf.Page.get_text
+    calls: list[tuple[int, str, int | None]] = []
+
+    def spy_get_text(self, option="text", *args, **kwargs):
+        calls.append((self.number, option, kwargs.get("flags")))
+        return orig_get_text(self, option, *args, **kwargs)
+
+    expected_flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+    assert expected_flags & pymupdf.TEXT_PRESERVE_IMAGES == 0
+    monkeypatch.setattr(pymupdf.Page, "get_text", spy_get_text)
+
+    result = bookmarks_engine.inspect_bookmarks(str(with_images_pdf))
+
+    assert calls == [
+        (0, "dict", expected_flags),
+        (1, "dict", expected_flags),
+        (2, "dict", expected_flags),
+    ]
+    assert result["detected_headings"] == baseline["detected_headings"]
+
+
 def test_bookmarks_engine_saves_with_light_profile_for_file_and_bytes(tmp_path, monkeypatch):
     from app.tasks.pdf.bookmarks import engine as bookmarks_engine
 

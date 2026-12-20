@@ -490,6 +490,125 @@ def test_pymupdf_io_stays_a_leaf_module():
     assert not re.search(r"^\s*(from|import)\s+(pymupdf|fitz)\b", source, re.MULTILINE)
 
 
+def _find_direct_text_dict_calls(source: str) -> list[tuple[int, str]]:
+    """Return ``(lineno, mode)`` for every ``*.get_text('dict'|'rawdict', ...)`` AST call."""
+    tree = ast.parse(source)
+    hits: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if not (isinstance(node.func, ast.Attribute) and node.func.attr == "get_text"):
+            continue
+        mode_arg: ast.expr | None = node.args[0] if node.args else None
+        if mode_arg is None:
+            for kw in node.keywords:
+                if kw.arg == "option":
+                    mode_arg = kw.value
+                    break
+        if isinstance(mode_arg, ast.Constant) and isinstance(mode_arg.value, str):
+            mode = mode_arg.value.lower()
+            if mode in {"dict", "rawdict"}:
+                hits.append((node.lineno, mode))
+    return hits
+
+
+def _imports_module(source: str, module_name: str) -> bool:
+    """True when ``source`` imports ``module_name`` directly or via a parent/relative import."""
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if module_name in alias.name.split("."):
+                    return True
+        elif isinstance(node, ast.ImportFrom):
+            if node.module and module_name in node.module.split("."):
+                return True
+            for alias in node.names:
+                if alias.name == module_name:
+                    return True
+    return False
+
+
+def test_text_dict_extraction_uses_shared_image_free_helper():
+    """Every `get_text('dict'|'rawdict')` call in `backend/app/` must go through `pymupdf_text.py`.
+
+    Default `TEXTFLAGS_DICT` / `TEXTFLAGS_RAWDICT` include `TEXT_PRESERVE_IMAGES`, which
+    decodes and copies every embedded raster image even when callers discard non-text blocks.
+    """
+    helper_path = (APP / "tasks" / "pdf" / "pymupdf_text.py").resolve()
+    assert helper_path.is_file(), "shared helper backend/app/tasks/pdf/pymupdf_text.py is missing"
+
+    offenders: list[str] = []
+    for path in sorted(APP.rglob("*.py")):
+        if path.resolve() == helper_path:
+            continue
+        hits = _find_direct_text_dict_calls(path.read_text(encoding="utf-8"))
+        for lineno, mode in hits:
+            offenders.append(f"{path.relative_to(APP)}:{lineno} ({mode})")
+
+    assert not offenders, (
+        "Direct get_text('dict'|'rawdict') calls outside pymupdf_text.py bypass "
+        f"TEXT_PRESERVE_IMAGES stripping: {offenders}"
+    )
+
+    helper_source = helper_path.read_text(encoding="utf-8")
+    helper_hits = _find_direct_text_dict_calls(helper_source)
+    assert {mode for _, mode in helper_hits} == {"dict", "rawdict"}
+
+    helper_tree = ast.parse(helper_source)
+    stripped_bases: set[str] = set()
+    for node in ast.walk(helper_tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "get_text"
+        ):
+            assert any(kw.arg == "flags" for kw in node.keywords), (
+                f"pymupdf_text.py:{node.lineno} get_text() call must pass explicit flags="
+            )
+        if (
+            isinstance(node, ast.BinOp)
+            and isinstance(node.op, ast.BitAnd)
+            and isinstance(node.left, ast.Attribute)
+            and isinstance(node.right, ast.UnaryOp)
+            and isinstance(node.right.op, ast.Invert)
+            and isinstance(node.right.operand, ast.Attribute)
+            and node.right.operand.attr == "TEXT_PRESERVE_IMAGES"
+        ):
+            stripped_bases.add(node.left.attr)
+
+    assert {"TEXTFLAGS_DICT", "TEXTFLAGS_RAWDICT"} <= stripped_bases, (
+        f"pymupdf_text.py must strip TEXT_PRESERVE_IMAGES from both flag sets: {stripped_bases}"
+    )
+
+    # Verify the AST detector catches direct dict/rawdict calls and ignores text/words calls.
+    assert _find_direct_text_dict_calls('page.get_text("dict")') == [(1, "dict")]
+    assert _find_direct_text_dict_calls('page.get_text("rawdict", flags=f)') == [(1, "rawdict")]
+    assert _find_direct_text_dict_calls('page.get_text(option="dict")') == [(1, "dict")]
+    assert _find_direct_text_dict_calls('page.get_text(option="rawdict")') == [(1, "rawdict")]
+    assert _find_direct_text_dict_calls('page.get_text("text")\npage.get_text("words")') == []
+    assert _find_direct_text_dict_calls("page.get_text()") == []
+
+
+def test_pymupdf_text_stays_inside_worker_boundary():
+    """`pymupdf_text` imports `pymupdf`, so routers and parent `task.py` modules must never import it."""
+    helper_source = (APP / "tasks" / "pdf" / "pymupdf_text.py").read_text(encoding="utf-8")
+    assert not re.search(r"^\s*(from|import)\s+app\.tasks", helper_source, re.MULTILINE)
+
+    checked_paths: set[Path] = set(ROUTERS)
+    checked_paths.update((APP / "tasks").rglob("task.py"))
+    for parent, child, _ in WORKER_BOUNDARIES:
+        checked_paths.add(BACKEND.parent / parent)
+        checked_paths.add(BACKEND.parent / child)
+
+    offenders = [
+        str(path.relative_to(APP))
+        for path in sorted(checked_paths)
+        if _imports_module(path.read_text(encoding="utf-8"), "pymupdf_text")
+    ]
+    assert not offenders, f"non-worker modules importing pymupdf_text: {offenders}"
+
+
 def test_routers_do_not_return_exception_text_or_500s():
     """25 copies of `except Exception -> 500 str(e)` used to live in the routers.
 

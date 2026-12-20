@@ -1310,6 +1310,8 @@ def protect_pdf(
             result = protect_pdf_bytes(data, user_pw)
     except PdfAlreadyEncryptedError as e:
         raise InvalidRequest(str(e), status_code=422, code="ENCRYPTED_PDF") from e
+    except DomainError:
+        raise
     except ValueError as e:
         raise InvalidRequest(str(e)) from e
     except Exception:
@@ -1346,6 +1348,8 @@ def unlock_pdf(
 
     try:
         result = unlock_pdf_bytes(data, password)
+    except DomainError:
+        raise
     except ValueError as e:
         # A wrong password or an unencrypted file: the message is written for the user.
         rate_limit.record_failure(key)

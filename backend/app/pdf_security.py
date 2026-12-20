@@ -6,6 +6,8 @@ from pypdf import PdfReader, PdfWriter
 from pypdf.constants import UserAccessPermissions
 from pypdf.errors import WrongPasswordError
 
+from app.limits import validate_source_pages
+
 
 class PdfAlreadyEncryptedError(ValueError):
     """Raised when protect receives a PDF that is already encrypted."""
@@ -72,6 +74,7 @@ def protect_pdf_bytes(
         raise PdfAlreadyEncryptedError(
             "This PDF is already password-protected. Unlock it first before applying new protection."
         )
+    validate_source_pages(len(reader.pages))
     writer = PdfWriter()
     writer.append(reader)
     writer.encrypt(
@@ -106,6 +109,7 @@ def unlock_pdf_bytes(data: bytes, password: str | None) -> bytes:
             raise ValueError(_wrong_password_detail(candidate)) from e
         if result == 0:
             raise ValueError(_wrong_password_detail(candidate))
+    validate_source_pages(len(reader.pages))
     writer = PdfWriter()
     writer.append(reader)
     out = io.BytesIO()

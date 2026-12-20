@@ -277,7 +277,7 @@ describe('Custom Workflows page', () => {
     fireEvent.click(screen.getByRole('button', { name: /Compress & Protect/ }))
 
     expect(screen.queryByText(/extra files paused/i)).toBeNull()
-    expect(screen.getByTestId('batch-queue')).toBeTruthy()
+    expect(await screen.findByTestId('batch-queue')).toBeTruthy()
     expect(screen.getByText('doc-1.pdf')).toBeTruthy()
     expect(screen.getByText('doc-2.pdf')).toBeTruthy()
     expect(screen.getByText('doc-3.pdf')).toBeTruthy()

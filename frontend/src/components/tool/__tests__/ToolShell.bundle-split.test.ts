@@ -82,4 +82,24 @@ describe('ToolShell bundle-split guardrails', () => {
     expect(imports).not.toContain('@/components/pdf/InlinePdfUnlockCard')
     expect(imports).not.toContain('@/lib/tools')
   })
+
+  it('workflows/page.tsx does not statically import deferred post-action modules or lib/tools', () => {
+    const imports = extractStaticValueImports(readSource('src/app/workflows/page.tsx'))
+    const forbidden = [
+      '@/lib/tools',
+      '@/components/tool/BatchQueuePanel',
+      '@/components/tool/WorkflowBatchPanel',
+      '@/components/tool/ResultCompletionCard',
+      '@/components/PdfPreviewModal',
+      '@/components/pdf/InlinePdfUnlockCard',
+      '@/components/ocr/OcrLanguagePicker',
+    ]
+
+    for (const specifier of forbidden) {
+      expect(
+        imports,
+        `workflows/page.tsx must not statically import ${specifier}`,
+      ).not.toContain(specifier)
+    }
+  })
 })

@@ -3497,3 +3497,376 @@ describe('ToolShell error-state replacement recovery', () => {
     expect(callOrder).toEqual(['job.reset', 'onFileAccepted'])
   })
 })
+
+describe('ToolShell window-level file drop overlay', () => {
+  function dispatchWindowDrag(
+    type: 'dragenter' | 'dragover' | 'dragleave' | 'drop' | 'dragend',
+    options: {
+      files?: File[]
+      types?: string[]
+      items?: Array<{ kind: string; type?: string }>
+      relatedTarget?: EventTarget | null
+      clientX?: number
+      clientY?: number
+      prePreventDefault?: boolean
+    } = {},
+  ) {
+    const event = new Event(type, { bubbles: true, cancelable: true })
+    const files = options.files ?? []
+    const types = options.types ?? (files.length > 0 ? ['Files'] : [])
+    const items =
+      options.items ??
+      files.map((file) => ({
+        kind: 'file',
+        type: file.type,
+      }))
+    Object.defineProperty(event, 'dataTransfer', {
+      value: {
+        files,
+        types,
+        items,
+        dropEffect: 'none',
+      },
+      configurable: true,
+    })
+    if ('relatedTarget' in options) {
+      Object.defineProperty(event, 'relatedTarget', { value: options.relatedTarget })
+    }
+    if ('clientX' in options) {
+      Object.defineProperty(event, 'clientX', { value: options.clientX })
+    }
+    if ('clientY' in options) {
+      Object.defineProperty(event, 'clientY', { value: options.clientY })
+    }
+    if (options.prePreventDefault) {
+      event.preventDefault()
+    }
+    fireEvent(window, event)
+    return event
+  }
+
+  function renderWindowDropShell(
+    overrides: Partial<React.ComponentProps<typeof ToolShell>> = {},
+  ) {
+    const batch = {
+      endpoint: '/api/v1/pdf/compress',
+      buildFormData: (candidate: File) => {
+        const fd = new FormData()
+        fd.append('file', candidate)
+        return fd
+      },
+      operation: 'compressed',
+    }
+    const props = {
+      icon: <span aria-hidden="true">PDF</span>,
+      title: 'Compress PDF',
+      subtitle: 'Reduce file size',
+      file: null,
+      onFileAccepted: vi.fn(),
+      onReset: vi.fn(),
+      job: baseJob,
+      onSubmit: vi.fn(),
+      submitLabel: 'Compress PDF',
+      busyMessage: 'Compressing…',
+      doneTitle: 'Done',
+      doneBody: 'Ready',
+      downloadLabel: 'Download',
+      errorTitle: 'Failed',
+      supportsBatch: true,
+      batch,
+      onBatchEscalate: vi.fn(),
+      ...overrides,
+    } as React.ComponentProps<typeof ToolShell>
+    return render(<ToolShell {...props} />)
+  }
+
+  it('prevents navigation, shows replace overlay, and gates dirty single-file replacement via ConfirmDialog', () => {
+    const current = new File(['%PDF-1.4'], 'current.pdf', { type: 'application/pdf', lastModified: 100 })
+    const incoming = new File(['%PDF-1.4'], 'next.pdf', { type: 'application/pdf', lastModified: 200 })
+    const onFileAccepted = vi.fn()
+
+    renderWindowDropShell({
+      file: current,
+      onFileAccepted,
+      hasUnsavedChanges: true,
+    })
+
+    const dragOverEvent = dispatchWindowDrag('dragover', { files: [incoming] })
+    expect(dragOverEvent.defaultPrevented).toBe(true)
+    const overlay = screen.getByTestId('workspace-drop-overlay')
+    expect(overlay).toHaveAttribute('data-drop-variant', 'replace')
+    expect(overlay).toHaveTextContent('Drop to replace current file')
+    expect(screen.getByRole('status')).toHaveTextContent(/Drop to replace current file/i)
+
+    const dropEvent = dispatchWindowDrag('drop', { files: [incoming] })
+    expect(dropEvent.defaultPrevented).toBe(true)
+    expect(screen.queryByTestId('workspace-drop-overlay')).toBeNull()
+    expect(onFileAccepted).not.toHaveBeenCalled()
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+    expect(
+      screen.getByText(/Replacing current\.pdf with next\.pdf will discard your unsaved changes in Compress PDF\./),
+    ).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and replace' }))
+    expect(onFileAccepted).toHaveBeenCalledWith(incoming)
+  })
+
+  it('keeps single-file replace behavior when dropping 1 file onto a batch-capable workspace and escalates on multi-file drop', async () => {
+    const current = new File(['%PDF-1.4'], 'current.pdf', { type: 'application/pdf', lastModified: 100 })
+    const single = new File(['%PDF-1.4'], 'single.pdf', { type: 'application/pdf', lastModified: 200 })
+    const [multiA, multiB] = makeFiles(2)
+    const onFileAccepted = vi.fn()
+    const onBatchEscalate = vi.fn()
+
+    renderWindowDropShell({
+      file: current,
+      onFileAccepted,
+      onBatchEscalate,
+    })
+
+    // 1 file -> replace (no auto-escalation)
+    dispatchWindowDrag('dragover', { files: [single] })
+    expect(screen.getByTestId('workspace-drop-overlay')).toHaveAttribute('data-drop-variant', 'replace')
+    dispatchWindowDrag('drop', { files: [single] })
+    expect(onFileAccepted).toHaveBeenCalledWith(single)
+    expect(onBatchEscalate).not.toHaveBeenCalled()
+
+    // 2 files -> start batch
+    dispatchWindowDrag('dragover', { files: [multiA, multiB] })
+    const batchOverlay = screen.getByTestId('workspace-drop-overlay')
+    expect(batchOverlay).toHaveAttribute('data-drop-variant', 'batch-start')
+    expect(batchOverlay).toHaveTextContent('Drop 2 files to start a batch')
+
+    dispatchWindowDrag('drop', { files: [multiA, multiB] })
+    expect(onBatchEscalate).toHaveBeenCalledTimes(1)
+    expect(await screen.findByText('doc-1.pdf')).toBeInTheDocument()
+    expect(screen.getByText('doc-2.pdf')).toBeInTheDocument()
+
+    // Active batch queue -> add more files
+    const extra = new File(['%PDF-1.4'], 'doc-3.pdf', { type: 'application/pdf', lastModified: 300 })
+    dispatchWindowDrag('dragover', { files: [extra] })
+    const addOverlay = screen.getByTestId('workspace-drop-overlay')
+    expect(addOverlay).toHaveAttribute('data-drop-variant', 'add')
+    expect(addOverlay).toHaveTextContent('Drop to add to batch queue')
+
+    dispatchWindowDrag('drop', { files: [extra] })
+    expect(await screen.findByText('doc-3.pdf')).toBeInTheDocument()
+  })
+
+  it('shows add overlay and appends files in a multi-file workspace without prompting', () => {
+    const existing = new File(['%PDF-1.4'], 'one.pdf', { type: 'application/pdf' })
+    const added = new File(['%PDF-1.4'], 'two.pdf', { type: 'application/pdf' })
+    const onFilesAccepted = vi.fn()
+
+    renderWindowDropShell({
+      file: undefined,
+      files: [existing],
+      onFilesAccepted,
+      supportsBatch: false,
+      batch: undefined,
+      onBatchEscalate: undefined,
+      hasUnsavedChanges: true,
+    })
+
+    dispatchWindowDrag('dragover', { files: [added] })
+    const overlay = screen.getByTestId('workspace-drop-overlay')
+    expect(overlay).toHaveAttribute('data-drop-variant', 'add')
+    expect(overlay).toHaveTextContent('Drop to add file')
+
+    dispatchWindowDrag('drop', { files: [added] })
+    expect(onFilesAccepted).toHaveBeenCalledWith([added])
+    expect(screen.queryByText('Discard unsaved edits?')).toBeNull()
+  })
+
+  it('guards dirty editorMode drops with ConfirmDialog before loading the dropped file', () => {
+    const mdFile = new File(['# Hello'], 'notes.md', { type: 'text/markdown' })
+    const onFileAccepted = vi.fn()
+
+    renderWindowDropShell({
+      title: 'Markdown to PDF',
+      editorMode: true,
+      accept: { 'text/markdown': ['.md', '.markdown'], 'text/plain': ['.txt'] },
+      onFileAccepted,
+      hasUnsavedChanges: true,
+      supportsBatch: false,
+      batch: undefined,
+      onBatchEscalate: undefined,
+    })
+
+    dispatchWindowDrag('dragover', { files: [mdFile] })
+    expect(screen.getByTestId('workspace-drop-overlay')).toHaveTextContent('Drop to load file')
+
+    dispatchWindowDrag('drop', { files: [mdFile] })
+    expect(onFileAccepted).not.toHaveBeenCalled()
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and replace' }))
+    expect(onFileAccepted).toHaveBeenCalledWith(mdFile)
+  })
+
+  it('reports invalid and oversized dropped files inline via fileNotice without opening ConfirmDialog', () => {
+    const current = new File(['%PDF-1.4'], 'current.pdf', { type: 'application/pdf' })
+    const invalid = new File(['hello'], 'notes.txt', { type: 'text/plain' })
+    const oversized = new File(['%PDF-1.4'], 'huge.pdf', { type: 'application/pdf' })
+    Object.defineProperty(oversized, 'size', { value: 31 * 1024 * 1024 })
+    const onFileAccepted = vi.fn()
+
+    renderWindowDropShell({
+      file: current,
+      onFileAccepted,
+      hasUnsavedChanges: true,
+    })
+
+    dispatchWindowDrag('drop', { files: [invalid] })
+    expect(onFileAccepted).not.toHaveBeenCalled()
+    expect(screen.queryByText('Discard unsaved edits?')).toBeNull()
+    expect(screen.getByText(/notes\.txt/i)).toBeInTheDocument()
+
+    dispatchWindowDrag('drop', { files: [oversized] })
+    expect(onFileAccepted).not.toHaveBeenCalled()
+    expect(screen.getByText(/huge\.pdf/i)).toBeInTheDocument()
+  })
+
+  it('prevents navigation and blocks file mutations when submitting, done, locked, or viewing an open dialog', () => {
+    const current = new File(['%PDF-1.4'], 'current.pdf', { type: 'application/pdf' })
+    const incoming = new File(['%PDF-1.4'], 'incoming.pdf', { type: 'application/pdf' })
+    const onFileAccepted = vi.fn()
+
+    // 1. Submitting state
+    const { rerender } = renderWindowDropShell({
+      file: current,
+      onFileAccepted,
+      job: { ...baseJob, isSubmitting: true },
+    })
+    const overSubmitting = dispatchWindowDrag('dragover', { files: [incoming] })
+    expect(overSubmitting.defaultPrevented).toBe(true)
+    expect(screen.getByTestId('workspace-drop-overlay')).toHaveAttribute('data-drop-blocked', 'true')
+    expect(screen.getByTestId('workspace-drop-overlay')).toHaveTextContent('File drop unavailable right now')
+    const dropSubmitting = dispatchWindowDrag('drop', { files: [incoming] })
+    expect(dropSubmitting.defaultPrevented).toBe(true)
+    expect(onFileAccepted).not.toHaveBeenCalled()
+
+    // 2. Done state
+    rerender(
+      <ToolShell
+        icon={<span aria-hidden="true">PDF</span>}
+        title="Compress PDF"
+        subtitle="Reduce file size"
+        file={current}
+        onFileAccepted={onFileAccepted}
+        onReset={vi.fn()}
+        job={{ ...baseJob, isDone: true, downloadUrl: 'blob:done', fileName: 'out.pdf' }}
+        onSubmit={vi.fn()}
+        submitLabel="Compress PDF"
+        busyMessage="Compressing…"
+        doneTitle="Done"
+        doneBody="Ready"
+        downloadLabel="Download"
+        errorTitle="Failed"
+      />,
+    )
+    const dropDone = dispatchWindowDrag('drop', { files: [incoming] })
+    expect(dropDone.defaultPrevented).toBe(true)
+    expect(onFileAccepted).not.toHaveBeenCalled()
+
+    // 3. Open native <dialog>
+    rerender(
+      <ToolShell
+        icon={<span aria-hidden="true">PDF</span>}
+        title="Compress PDF"
+        subtitle="Reduce file size"
+        file={current}
+        onFileAccepted={onFileAccepted}
+        onReset={vi.fn()}
+        job={baseJob}
+        onSubmit={vi.fn()}
+        submitLabel="Compress PDF"
+        busyMessage="Compressing…"
+        doneTitle="Done"
+        doneBody="Ready"
+        downloadLabel="Download"
+        errorTitle="Failed"
+      />,
+    )
+    const dialog = document.createElement('dialog')
+    dialog.setAttribute('open', '')
+    document.body.appendChild(dialog)
+    try {
+      const overDialog = dispatchWindowDrag('dragover', { files: [incoming] })
+      expect(overDialog.defaultPrevented).toBe(true)
+      expect(screen.getByTestId('workspace-drop-overlay')).toHaveAttribute('data-drop-blocked', 'true')
+      const dropDialog = dispatchWindowDrag('drop', { files: [incoming] })
+      expect(dropDialog.defaultPrevented).toBe(true)
+      expect(onFileAccepted).not.toHaveBeenCalled()
+    } finally {
+      dialog.remove()
+    }
+  })
+
+  it('ignores non-file internal DOM drags and yields to child drop zones that already called preventDefault', () => {
+    const current = new File(['%PDF-1.4'], 'current.pdf', { type: 'application/pdf' })
+    const incoming = new File(['%PDF-1.4'], 'incoming.pdf', { type: 'application/pdf' })
+    const onFileAccepted = vi.fn()
+
+    renderWindowDropShell({
+      file: current,
+      onFileAccepted,
+    })
+
+    // Internal reorder drag (text/plain only, no Files)
+    const internalOver = dispatchWindowDrag('dragover', { types: ['text/plain'] })
+    expect(internalOver.defaultPrevented).toBe(false)
+    expect(screen.queryByTestId('workspace-drop-overlay')).toBeNull()
+
+    const internalDrop = dispatchWindowDrag('drop', { types: ['text/plain'] })
+    expect(internalDrop.defaultPrevented).toBe(false)
+    expect(onFileAccepted).not.toHaveBeenCalled()
+
+    // Child drop zone already handled dragover + drop (prePreventDefault)
+    dispatchWindowDrag('dragover', { files: [incoming] })
+    expect(screen.getByTestId('workspace-drop-overlay')).toBeInTheDocument()
+
+    dispatchWindowDrag('dragover', { files: [incoming], prePreventDefault: true })
+    expect(screen.queryByTestId('workspace-drop-overlay')).toBeNull()
+
+    dispatchWindowDrag('drop', { files: [incoming], prePreventDefault: true })
+    expect(onFileAccepted).not.toHaveBeenCalled()
+  })
+
+  it('resets drag overlay cleanly on window dragleave, dragend, and Escape without triggering escapeClears', () => {
+    const current = new File(['%PDF-1.4'], 'current.pdf', { type: 'application/pdf' })
+    const incoming = new File(['%PDF-1.4'], 'incoming.pdf', { type: 'application/pdf' })
+    const onReset = vi.fn()
+
+    renderWindowDropShell({
+      file: current,
+      onReset,
+      escapeClears: true,
+    })
+
+    // Leaving window clears overlay; moving between internal nodes keeps it open
+    dispatchWindowDrag('dragenter', { files: [incoming] })
+    expect(screen.getByTestId('workspace-drop-overlay')).toBeInTheDocument()
+    dispatchWindowDrag('dragleave', {
+      relatedTarget: document.body,
+      clientX: 120,
+      clientY: 120,
+    })
+    expect(screen.getByTestId('workspace-drop-overlay')).toBeInTheDocument()
+    dispatchWindowDrag('dragleave', { relatedTarget: null, clientX: 0, clientY: 0 })
+    expect(screen.queryByTestId('workspace-drop-overlay')).toBeNull()
+
+    // dragend clears overlay
+    dispatchWindowDrag('dragover', { files: [incoming] })
+    expect(screen.getByTestId('workspace-drop-overlay')).toBeInTheDocument()
+    dispatchWindowDrag('dragend')
+    expect(screen.queryByTestId('workspace-drop-overlay')).toBeNull()
+
+    // Escape clears overlay without resetting the active workspace
+    dispatchWindowDrag('dragover', { files: [incoming] })
+    expect(screen.getByTestId('workspace-drop-overlay')).toBeInTheDocument()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByTestId('workspace-drop-overlay')).toBeNull()
+    expect(onReset).not.toHaveBeenCalled()
+  })
+})

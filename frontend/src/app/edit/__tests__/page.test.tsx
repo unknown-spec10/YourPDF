@@ -1,25 +1,35 @@
 import { memo } from 'react'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 
-const { submitJobMock, getDocumentMock, pageRenderCounts, observedPropRefs, scrollToPageMock } =
-  vi.hoisted(() => ({
-    submitJobMock: vi.fn(),
-    getDocumentMock: vi.fn(),
-    pageRenderCounts: new Map<number, number>(),
-    scrollToPageMock: vi.fn(() => true),
-    observedPropRefs: {
-      renderPageOverlay: new Set<unknown>(),
-      onDrawBox: new Set<unknown>(),
-      onDrawLine: new Set<unknown>(),
-      onDrawInk: new Set<unknown>(),
-      onPointClick: new Set<unknown>(),
-      onTextSelection: new Set<unknown>(),
-      onCanvasBackgroundClick: new Set<unknown>(),
-      textLayerAriaLabel: new Set<unknown>(),
-    },
-  }))
+const {
+  submitJobMock,
+  getDocumentMock,
+  pageRenderCounts,
+  observedPropRefs,
+  scrollToPageMock,
+  commitTextSelectionMock,
+  commitRegistrationControl,
+} = vi.hoisted(() => ({
+  submitJobMock: vi.fn(),
+  getDocumentMock: vi.fn(),
+  pageRenderCounts: new Map<number, number>(),
+  scrollToPageMock: vi.fn(() => true),
+  commitTextSelectionMock: vi.fn<() => boolean>(() => false),
+  commitRegistrationControl: { skip: false },
+  observedPropRefs: {
+    renderPageOverlay: new Set<unknown>(),
+    onDrawBox: new Set<unknown>(),
+    onDrawLine: new Set<unknown>(),
+    onDrawInk: new Set<unknown>(),
+    onPointClick: new Set<unknown>(),
+    onTextSelection: new Set<unknown>(),
+    onCanvasBackgroundClick: new Set<unknown>(),
+    textLayerAriaLabel: new Set<unknown>(),
+    registerCommitTextSelection: new Set<unknown>(),
+  },
+}))
 
 vi.mock('pdfjs-dist', () => ({
   GlobalWorkerOptions: { workerSrc: '' },
@@ -130,6 +140,7 @@ vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
     onCanvasBackgroundClick,
     onDocumentLoaded,
     registerScrollToPage,
+    registerCommitTextSelection,
     textLayerAriaLabel,
   }: {
     mode: string
@@ -139,10 +150,14 @@ vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
     onDrawLine?: unknown
     onDrawInk?: unknown
     onPointClick?: (pageIndex: number, point: { x: number; y: number }) => void
-    onTextSelection?: unknown
+    onTextSelection?: (
+      pageIndex: number,
+      rects: Array<{ x0: number; y0: number; x1: number; y1: number }>,
+    ) => void
     onCanvasBackgroundClick?: () => void
     onDocumentLoaded?: (pageCount: number) => void
     registerScrollToPage?: (fn: ((pageIndex: number) => boolean) | null) => void
+    registerCommitTextSelection?: (fn: (() => boolean) | null) => void
     textLayerAriaLabel?: (pageNumber: number) => string
   }) => {
     if (renderPageOverlay) observedPropRefs.renderPageOverlay.add(renderPageOverlay)
@@ -155,7 +170,19 @@ vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
       observedPropRefs.onCanvasBackgroundClick.add(onCanvasBackgroundClick)
     }
     if (textLayerAriaLabel) observedPropRefs.textLayerAriaLabel.add(textLayerAriaLabel)
+    if (registerCommitTextSelection) {
+      observedPropRefs.registerCommitTextSelection.add(registerCommitTextSelection)
+    }
     registerScrollToPage?.(scrollToPageMock)
+    if (!commitRegistrationControl.skip) {
+      registerCommitTextSelection?.(() => {
+        const committed = commitTextSelectionMock()
+        if (committed) {
+          onTextSelection?.(0, [{ x0: 0.12, y0: 0.2, x1: 0.48, y1: 0.24 }])
+        }
+        return committed
+      })
+    }
 
     const pageCount = Math.max(pageOverlayData?.size ?? 2, 2)
     return (
@@ -305,6 +332,9 @@ describe('EditPdfPage', () => {
     submitJobMock.mockReset()
     getDocumentMock.mockReset()
     scrollToPageMock.mockClear()
+    commitTextSelectionMock.mockReset()
+    commitTextSelectionMock.mockReturnValue(false)
+    commitRegistrationControl.skip = false
     pageRenderCounts.clear()
     for (const set of Object.values(observedPropRefs)) {
       set.clear()
@@ -794,6 +824,7 @@ describe('EditPdfPage', () => {
     expect(observedPropRefs.onTextSelection.size).toBe(1)
     expect(observedPropRefs.onCanvasBackgroundClick.size).toBe(1)
     expect(observedPropRefs.textLayerAriaLabel.size).toBe(1)
+    expect(observedPropRefs.registerCommitTextSelection.size).toBe(1)
   })
 
   it('keeps Rectangle/Arrow switcher visible after drawing a rectangle and shows Whiteout banner on tool switch', async () => {
@@ -936,5 +967,234 @@ describe('EditPdfPage', () => {
     const popover = screen.getByTestId('sticky-note-popover')
     expect(popover).toHaveTextContent('Note · Page 1')
     expect(popover.textContent).not.toContain('\uFFFD')
+  })
+
+  it('commits text highlights and announces empty selection guidance from mobileQuickBar', async () => {
+    const originalMatchMedia = window.matchMedia
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      configurable: true,
+      value: vi.fn((query: string) => ({
+        matches: query.includes('1023px'),
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    })
+
+    try {
+      render(<EditPdfPage />)
+      await uploadPdf()
+
+      // Highlight is the default active tool -> select-text mode shows the quick bar text-commit button.
+      const quickBar = await screen.findByTestId('edit-mobile-quick-bar')
+      const commitBtn = within(quickBar).getByRole('button', { name: 'Highlight selected text' })
+      expect(commitBtn.className).toContain('min-h-11')
+      const sheet = screen.getByTestId('mobile-settings-sheet')
+      expect(sheet).not.toHaveAttribute('open')
+      const liveRegion = screen.getByTestId('edit-canvas-live-region')
+      expect(liveRegion).toHaveAttribute('role', 'status')
+      expect(liveRegion).toHaveAttribute('aria-live', 'polite')
+
+      // With no active text selection, tapping commits nothing and announces guidance while the sheet is closed.
+      commitTextSelectionMock.mockReturnValueOnce(false)
+      fireEvent.click(commitBtn)
+      expect(commitTextSelectionMock).toHaveBeenCalledTimes(1)
+      expect(screen.getByRole('button', { name: 'Apply Changes' })).toBeDisabled()
+      await waitFor(() => {
+        expect(liveRegion).toHaveTextContent('No text selected. Select text on a page first.')
+      })
+      expect(sheet).not.toHaveAttribute('open')
+
+      // With an active text selection, tapping commits a highlight annotation.
+      commitTextSelectionMock.mockReturnValueOnce(true)
+      fireEvent.click(commitBtn)
+      expect(commitTextSelectionMock).toHaveBeenCalledTimes(2)
+      expect(screen.getByRole('button', { name: 'Apply Changes' })).toBeEnabled()
+      expect(await screen.findByRole('button', { name: 'Highlight on page 1' })).toBeInTheDocument()
+      await waitFor(() => {
+        expect(screen.getByText('Added highlight on page 1.')).toBeInTheDocument()
+      })
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        writable: true,
+        configurable: true,
+        value: originalMatchMedia,
+      })
+    }
+  })
+
+  it('announces guidance when text commit is tapped before the viewer registers its handler', async () => {
+    const originalMatchMedia = window.matchMedia
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      configurable: true,
+      value: vi.fn((query: string) => ({
+        matches: query.includes('1023px'),
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    })
+    commitRegistrationControl.skip = true
+
+    try {
+      render(<EditPdfPage />)
+      await uploadPdf()
+
+      const quickBar = await screen.findByTestId('edit-mobile-quick-bar')
+      const commitBtn = within(quickBar).getByRole('button', { name: 'Highlight selected text' })
+      fireEvent.click(commitBtn)
+
+      expect(commitTextSelectionMock).not.toHaveBeenCalled()
+      await waitFor(() => {
+        expect(screen.getByTestId('edit-canvas-live-region')).toHaveTextContent(
+          'No text selected. Select text on a page first.',
+        )
+      })
+      expect(screen.getByRole('button', { name: 'Apply Changes' })).toBeDisabled()
+    } finally {
+      commitRegistrationControl.skip = false
+      Object.defineProperty(window, 'matchMedia', {
+        writable: true,
+        configurable: true,
+        value: originalMatchMedia,
+      })
+    }
+  })
+
+  it('shows contextual mobile selection actions for Properties and Delete, and hides quick bar when idle', async () => {
+    const originalMatchMedia = window.matchMedia
+    const originalScrollIntoView = Element.prototype.scrollIntoView
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      configurable: true,
+      value: vi.fn((query: string) => ({
+        matches: query.includes('1023px'),
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    })
+    if (!HTMLDialogElement.prototype.showModal) {
+      HTMLDialogElement.prototype.showModal = function showModal() {
+        this.setAttribute('open', '')
+      }
+    }
+    if (!HTMLDialogElement.prototype.close) {
+      HTMLDialogElement.prototype.close = function close() {
+        this.removeAttribute('open')
+        this.dispatchEvent(new Event('close'))
+      }
+    }
+    const scrollIntoViewSpy = vi.fn()
+    Element.prototype.scrollIntoView = scrollIntoViewSpy
+
+    try {
+      render(<EditPdfPage />)
+      await uploadPdf()
+
+      // Switch to Shape (not select-text) with no selection -> quick bar is completely absent.
+      fireEvent.click(screen.getByRole('button', { name: 'Shape' }))
+      expect(screen.queryByTestId('edit-mobile-quick-bar')).not.toBeInTheDocument()
+
+      // Draw a rectangle -> selected annotation strip appears in mobileQuickBar.
+      fireEvent.click(screen.getByRole('button', { name: 'Draw box on page 1' }))
+      const quickBar = await screen.findByTestId('edit-mobile-quick-bar')
+      const selectionActions = within(quickBar).getByTestId('edit-mobile-selection-actions')
+      expect(within(selectionActions).getByText('Rectangle · Page 1')).toBeInTheDocument()
+      expect(within(quickBar).queryByTestId('edit-mobile-text-commit')).not.toBeInTheDocument()
+      const propertiesBtn = within(selectionActions).getByRole('button', { name: 'Properties' })
+      const deleteBtn = within(selectionActions).getByRole('button', { name: 'Delete' })
+      expect(propertiesBtn.className).toContain('min-h-11')
+      expect(deleteBtn.className).toContain('min-h-11')
+
+      const sheet = screen.getByTestId('mobile-settings-sheet')
+      expect(sheet).not.toHaveAttribute('open')
+
+      // Tapping Properties opens the mobile Settings sheet and focuses Selection Properties after
+      // the sheet's default close-button focus has run.
+      fireEvent.click(propertiesBtn)
+      expect(sheet).toHaveAttribute('open')
+      const propertiesPanel = within(sheet).getByTestId('selection-properties-panel')
+      const closeButton = within(sheet).getByRole('button', { name: /Close Edit tools/i })
+      expect(scrollIntoViewSpy).toHaveBeenCalledWith({ block: 'start' })
+      expect(propertiesPanel).toHaveFocus()
+      expect(closeButton).not.toHaveFocus()
+
+      // Close sheet, reopen it from the bottom trigger, then tap Properties while the sheet is
+      // already open: focus moves directly to Selection Properties without toggling the sheet.
+      fireEvent.click(closeButton)
+      expect(sheet).not.toHaveAttribute('open')
+      const sheetTrigger = screen.getByRole('button', { name: 'Edit tools' })
+      fireEvent.click(sheetTrigger)
+      expect(sheet).toHaveAttribute('open')
+      const reopenedCloseButton = within(sheet).getByRole('button', {
+        name: /Close Edit tools/i,
+      })
+      expect(reopenedCloseButton).toHaveFocus()
+      scrollIntoViewSpy.mockClear()
+      fireEvent.click(propertiesBtn)
+      expect(sheet).toHaveAttribute('open')
+      expect(scrollIntoViewSpy).toHaveBeenCalledWith({ block: 'start' })
+      expect(within(sheet).getByTestId('selection-properties-panel')).toHaveFocus()
+      expect(reopenedCloseButton).not.toHaveFocus()
+
+      // Close sheet and tap Delete in mobileQuickBar -> removes annotation without reopening sheet.
+      fireEvent.click(reopenedCloseButton)
+      expect(sheet).not.toHaveAttribute('open')
+
+      fireEvent.click(deleteBtn)
+      expect(screen.queryByRole('group', { name: 'Rectangle on page 1' })).not.toBeInTheDocument()
+      expect(screen.queryByTestId('edit-mobile-quick-bar')).not.toBeInTheDocument()
+      expect(sheet).not.toHaveAttribute('open')
+      expect(screen.getByRole('button', { name: 'Apply Changes' })).toBeDisabled()
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        writable: true,
+        configurable: true,
+        value: originalMatchMedia,
+      })
+      Element.prototype.scrollIntoView = originalScrollIntoView
+    }
+  })
+
+  it('reveals Fit button when zoomed in or out and resets zoom to 100%', async () => {
+    render(<EditPdfPage />)
+    await uploadPdf()
+
+    // At 100% zoom, Fit button is hidden.
+    expect(screen.getByText('100%')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Reset zoom to fit' })).not.toBeInTheDocument()
+
+    // Zoom in -> Fit button appears, clicking resets to 100% and hides Fit.
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
+    expect(screen.getByText('110%')).toBeInTheDocument()
+    const fitAfterZoomIn = screen.getByRole('button', { name: 'Reset zoom to fit' })
+    expect(fitAfterZoomIn).toHaveTextContent('Fit')
+    expect(fitAfterZoomIn.className).toContain('min-h-11')
+    fireEvent.click(fitAfterZoomIn)
+    expect(screen.getByText('100%')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Reset zoom to fit' })).not.toBeInTheDocument()
+
+    // Zoom out -> Fit button appears again, clicking resets to 100% and hides Fit.
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom out' }))
+    expect(screen.getByText('90%')).toBeInTheDocument()
+    const fitAfterZoomOut = screen.getByRole('button', { name: 'Reset zoom to fit' })
+    fireEvent.click(fitAfterZoomOut)
+    expect(screen.getByText('100%')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Reset zoom to fit' })).not.toBeInTheDocument()
   })
 })

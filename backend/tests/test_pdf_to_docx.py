@@ -373,6 +373,9 @@ def test_invalid_preprocess_flag_is_400(client):
     response = _post(client, _make_digital_pdf(), data={"preprocess": "maybe"})
 
     assert response.status_code == 400
+    detail = response.json()["detail"].lower()
+    assert "scan cleanup" in detail
+    assert "preprocess" not in detail
 
 
 @requires_ocr
@@ -940,6 +943,190 @@ def test_layout_worker_handler_early_exit_vs_include_scanned_pages(tmp_path, mon
     assert inspected == [0, 1, 2, 3, 4, 5]
 
 
+def test_classify_layout_scan_only_skips_texttrace_on_digital_and_ocr_and_detects_scans(
+    tmp_path, monkeypatch
+):
+    import pymupdf
+    from PIL import Image
+
+    from app.workers import pdf_docx_worker
+
+    img_buf = io.BytesIO()
+    Image.new("RGB", (48, 48), (180, 40, 40)).save(img_buf, format="PNG")
+    png_bytes = img_buf.getvalue()
+
+    digital_path = tmp_path / "digital.pdf"
+    doc = pymupdf.open()
+    try:
+        p = doc.new_page(width=400, height=400)
+        p.insert_text((72, 72), "Digital selectable text", fontsize=14)
+        doc.save(digital_path)
+    finally:
+        doc.close()
+
+    ocr_path = tmp_path / "ocr.pdf"
+    doc = pymupdf.open()
+    try:
+        p = doc.new_page(width=400, height=400)
+        p.insert_image(p.rect, stream=png_bytes)
+        p.insert_text((72, 72), "Invisible OCR text layer", fontsize=14, render_mode=3)
+        doc.save(ocr_path)
+    finally:
+        doc.close()
+
+    scan_path = tmp_path / "scan_blank_and_image.pdf"
+    doc = pymupdf.open()
+    try:
+        doc.new_page(width=400, height=400)  # blank page
+        p_img = doc.new_page(width=400, height=400)
+        p_img.insert_image(p_img.rect, stream=png_bytes)  # image-only page
+        doc.save(scan_path)
+    finally:
+        doc.close()
+
+    def _forbid_page_text_flags(*args, **kwargs):
+        raise AssertionError("page_text_flags must not be called when distinguish_ocr=False")
+
+    def _forbid_texttrace(*args, **kwargs):
+        raise AssertionError("get_texttrace must not be called on digital or OCR-layered pages")
+
+    monkeypatch.setattr(pdf_docx_worker, "page_text_flags", _forbid_page_text_flags)
+
+    with monkeypatch.context() as m:
+        m.setattr(pymupdf.Page, "get_texttrace", _forbid_texttrace)
+        assert pdf_docx_worker._classify_pdf_text_layout_with_status(
+            str(digital_path),
+            distinguish_ocr=False,
+        ) == ("digital", False, [])
+        assert pdf_docx_worker._classify_pdf_text_layout_with_status(
+            str(ocr_path),
+            distinguish_ocr=False,
+        ) == ("digital", False, [])
+        assert pdf_docx_worker._handler(
+            {"action": "layout", "input_path": str(ocr_path), "distinguish_ocr": False},
+            tmp_path,
+        ) == {"layout": "digital", "images_validated": False}
+
+    # Blank and image-only pages are still detected as scanned without calling worker page_text_flags.
+    assert pdf_docx_worker._classify_pdf_text_layout_with_status(
+        str(scan_path),
+        include_scanned_pages=True,
+        distinguish_ocr=False,
+    ) == ("scan", False, [0, 1])
+
+
+def test_classify_layout_scan_only_early_exit_and_exact_scanned_pages(tmp_path, monkeypatch):
+    import pymupdf
+
+    from app.workers import pdf_docx_worker
+
+    pdf_path = tmp_path / "mixed_scan_only.pdf"
+    doc = pymupdf.open()
+    try:
+        p0 = doc.new_page(width=400, height=400)
+        p0.insert_text((72, 72), "Digital 0", fontsize=14)
+        doc.new_page(width=400, height=400)  # scanned index 1
+        p2 = doc.new_page(width=400, height=400)
+        p2.insert_text((72, 72), "Hidden OCR 2", fontsize=14, render_mode=3)
+        p3 = doc.new_page(width=400, height=400)
+        p3.insert_text((72, 72), "Digital 3", fontsize=14)
+        doc.new_page(width=400, height=400)  # scanned index 4
+        doc.save(pdf_path)
+    finally:
+        doc.close()
+
+    real_is_scanned = pdf_docx_worker.page_is_scanned
+    inspected: list[int] = []
+
+    def tracking_is_scanned(page):
+        inspected.append(page.number)
+        return real_is_scanned(page)
+
+    monkeypatch.setattr(pdf_docx_worker, "page_is_scanned", tracking_is_scanned)
+
+    # include_scanned_pages=False: early exits once both non-scanned and scanned pages are seen.
+    assert pdf_docx_worker._classify_pdf_text_layout_with_status(
+        str(pdf_path),
+        include_scanned_pages=False,
+        distinguish_ocr=False,
+    ) == ("mixed", False, [])
+    assert inspected == [0, 1]
+
+    # include_scanned_pages=True: inspects all pages and returns exact scanned indices.
+    inspected.clear()
+    assert pdf_docx_worker._classify_pdf_text_layout_with_status(
+        str(pdf_path),
+        include_scanned_pages=True,
+        distinguish_ocr=False,
+    ) == ("mixed", False, [1, 4])
+    assert inspected == [0, 1, 2, 3, 4]
+
+    # Worker handler forwards distinguish_ocr=False and returns scanned_pages when requested.
+    inspected.clear()
+    assert pdf_docx_worker._handler(
+        {
+            "action": "layout",
+            "input_path": str(pdf_path),
+            "include_scanned_pages": True,
+            "distinguish_ocr": False,
+        },
+        tmp_path,
+    ) == {
+        "layout": "mixed",
+        "images_validated": False,
+        "scanned_pages": [1, 4],
+    }
+    assert inspected == [0, 1, 2, 3, 4]
+
+
+def test_classify_layout_scan_only_treats_hidden_ocr_plus_scan_as_mixed(tmp_path):
+    import pymupdf
+
+    from app.workers import pdf_docx_worker
+
+    path = tmp_path / "hidden_plus_scan.pdf"
+    doc = pymupdf.open()
+    try:
+        p0 = doc.new_page(width=200, height=200)
+        p0.insert_text((20, 40), "Hidden OCR text", fontsize=12, render_mode=3)
+        doc.new_page(width=200, height=200)
+        doc.save(str(path))
+    finally:
+        doc.close()
+
+    assert pdf_docx_worker._classify_pdf_text_layout_with_status(
+        str(path), include_scanned_pages=True
+    ) == ("ocr", False, [1])
+    assert pdf_docx_worker._classify_pdf_text_layout_with_status(
+        str(path), include_scanned_pages=True, distinguish_ocr=False
+    ) == ("mixed", False, [1])
+
+
+def test_pdf_to_docx_keeps_distinguish_ocr_true_for_already_ocred_pdf(tmp_path, monkeypatch):
+    import pymupdf
+
+    from app.tasks.pdf import text as text_tasks
+
+    ocr_path = tmp_path / "already_ocr.pdf"
+    doc = pymupdf.open()
+    try:
+        page = doc.new_page(width=400, height=400)
+        page.insert_text((72, 72), "Invisible OCR text", fontsize=14, render_mode=3)
+        doc.save(ocr_path)
+    finally:
+        doc.close()
+
+    seen: dict = {}
+    _install_fake_convert_worker(monkeypatch, docx_text="Extracted OCR text", seen=seen)
+
+    result = text_tasks.pdf_to_docx_task(str(ocr_path), ocr_mode="auto", preprocess=False)
+    try:
+        assert result.ocr_applied is False
+        assert seen["converter_ocr"] == 2
+    finally:
+        result.artifact.cleanup()
+
+
 def _make_pdf_with_embedded_image(width: int, height: int) -> bytes:
     """Create a 1-page PDF with text and an embedded PNG XObject of the given dimensions."""
     import pymupdf
@@ -1365,3 +1552,101 @@ def test_pdf_to_docx_allows_subset_of_over_budget_pdf(client, monkeypatch):
     assert "Word Page 3 Unique Marker" in text
     assert "Word Page 1 Unique Marker" not in text
     assert "Word Page 4 Unique Marker" not in text
+
+
+def test_pdf_to_docx_auto_ocr_enforces_render_budget_before_ocr(client, monkeypatch):
+    from pypdf import PdfWriter
+
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    ocr_called = False
+
+    def _fail_if_ocr_called(*args, **kwargs):
+        nonlocal ocr_called
+        ocr_called = True
+        raise AssertionError("ocrmypdf must not be invoked when render budget is exceeded")
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fail_if_ocr_called)
+
+    writer = PdfWriter()
+    for _ in range(101):
+        writer.add_blank_page(width=612, height=792)
+    buf = io.BytesIO()
+    writer.write(buf)
+
+    response = _post(
+        client,
+        buf.getvalue(),
+        name="scan_101.pdf",
+        data={"pages": "all", "ocr_mode": "auto", "preprocess": "false"},
+    )
+    assert response.status_code == 400, response.text
+    assert "limit is 100" in response.json()["detail"].lower()
+    assert not ocr_called
+
+
+@pytest.mark.parametrize("ocr_mode", ["auto", "off"])
+def test_pdf_to_docx_allows_over_render_budget_digital_pdf_without_ocr(
+    client, monkeypatch, ocr_mode
+):
+    from app.config import settings
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    def _fail_if_ocr_called(*args, **kwargs):
+        raise AssertionError("ocrmypdf must not run for digital PDFs")
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fail_if_ocr_called)
+    monkeypatch.setattr(settings, "max_render_pages", 2)
+
+    pdf_bytes = _make_multipage_digital_pdf(pages=3)
+    response = _post(
+        client,
+        pdf_bytes,
+        name="digital_over_budget.pdf",
+        data={"pages": "all", "ocr_mode": ocr_mode, "preprocess": "false"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["x-ocr-applied"] == "0"
+
+
+def test_pdf_to_docx_allows_selected_subset_within_render_budget_for_auto_ocr(client, monkeypatch):
+    from pathlib import Path
+
+    import pymupdf
+    from pypdf import PdfReader, PdfWriter
+
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    writer = PdfWriter()
+    for _ in range(101):
+        writer.add_blank_page(width=612, height=792)
+    buf = io.BytesIO()
+    writer.write(buf)
+
+    ocred_doc = pymupdf.open()
+    for idx in range(1, 3):
+        page = ocred_doc.new_page(width=612, height=792)
+        page.insert_text((72, 72), f"OCR Subset Page {idx}", fontsize=14, render_mode=3)
+    ocred_subset = ocred_doc.tobytes()
+    ocred_doc.close()
+
+    called_with_pages: list[int] = []
+
+    def _fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
+        called_with_pages.append(len(PdfReader(input_path).pages))
+        Path(output_path).write_bytes(ocred_subset)
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fake_ocr)
+
+    response = _post(
+        client,
+        buf.getvalue(),
+        name="scan_101.pdf",
+        data={"pages": "1-2", "ocr_mode": "auto", "preprocess": "false"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["x-ocr-applied"] == "1"
+    assert called_with_pages == [2]
+    text = _docx_text(response.content)
+    assert "OCR Subset Page 1" in text
+    assert "OCR Subset Page 2" in text

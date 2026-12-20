@@ -318,15 +318,16 @@ def _map_point_to_rotated_visual(
 
 
 def _normalize_visual_source_page(
-    src_doc: Any,
-    src_index: int,
+    source_page: Any,
     pymupdf: Any,
-) -> tuple[Any, Any, int]:
-    """Build a temp detatched doc page with visual rotation/crop baked into page coordinates."""
-    source = src_doc[src_index]
-    rotation = source.rotation % 360
-    media = source.mediabox
-    crop = source.cropbox
+) -> None:
+    """Bake visual rotation and crop into ``source_page`` in place for ``show_pdf_page``."""
+    rotation = source_page.rotation % 360
+    if rotation == 0:
+        return
+
+    media = source_page.mediabox
+    crop = source_page.cropbox
     crop_rel = pymupdf.Rect(
         crop.x0 - media.x0,
         crop.y0 - media.y0,
@@ -341,22 +342,18 @@ def _normalize_visual_source_page(
         pymupdf=pymupdf,
     )
 
-    temp = pymupdf.open()
-    temp.insert_pdf(src_doc, from_page=src_index, to_page=src_index)
-    page = temp[0]
-    # Interactive objects are copied explicitly from the original page below; strip them
-    # from the content-only layout page so remove_rotation() does not rewrite them.
-    for annot in list(page.annots() or []):
-        page.delete_annot(annot)
-    for widget in list(page.widgets() or []):
-        page.delete_widget(widget)
-    for link in list(page.get_links() or []):
-        page.delete_link(link)
-    page.set_cropbox(media)
-    if rotation != 0:
-        page.remove_rotation()
-    page.set_cropbox(mapped_crop)
-    return temp, page, rotation
+    # Interactive objects were already copied onto the target page; strip them
+    # from the source page so remove_rotation() does not rewrite them.
+    for annot in list(source_page.annots() or []):
+        source_page.delete_annot(annot)
+    for widget in list(source_page.widgets() or []):
+        source_page.delete_widget(widget)
+    for link in list(source_page.get_links() or []):
+        source_page.delete_link(link)
+
+    source_page.set_cropbox(media)
+    source_page.remove_rotation()
+    source_page.set_cropbox(mapped_crop)
 
 
 def _make_target_mapper(
@@ -565,6 +562,9 @@ def resize_pdf_task(
         if not selected_indices:
             raise InvalidRequest("No pages selected to resize.")
 
+        metadata = src_doc.metadata
+        toc = src_doc.get_toc()
+
         out_doc = pymupdf.open()
         for src_idx in range(total_pages):
             if src_idx not in selected_indices:
@@ -572,71 +572,76 @@ def resize_pdf_task(
                 continue
 
             source_page = src_doc[src_idx]
-            temp_doc, visual_page, rotation = _normalize_visual_source_page(
-                src_doc, src_idx, pymupdf
+            rotation = source_page.rotation % 360
+            src_rect = source_page.rect
+            target_w, target_h = resolve_target_dimensions(
+                paper_size=opts.paper_size,
+                width=opts.width,
+                height=opts.height,
+                unit=opts.unit,
+                orientation=opts.orientation,
+                src_width=float(src_rect.width),
+                src_height=float(src_rect.height),
             )
-            try:
-                src_rect = visual_page.rect
-                target_w, target_h = resolve_target_dimensions(
-                    paper_size=opts.paper_size,
-                    width=opts.width,
-                    height=opts.height,
-                    unit=opts.unit,
-                    orientation=opts.orientation,
-                    src_width=float(src_rect.width),
-                    src_height=float(src_rect.height),
-                )
-                dest_tuple, clip_tuple = compute_placement(
-                    src_x0=0.0,
-                    src_y0=0.0,
-                    src_width=float(src_rect.width),
-                    src_height=float(src_rect.height),
-                    target_width=target_w,
-                    target_height=target_h,
-                    margin=opts.margin,
-                    scale_mode=opts.scale_mode,
-                )
+            dest_tuple, clip_tuple = compute_placement(
+                src_x0=0.0,
+                src_y0=0.0,
+                src_width=float(src_rect.width),
+                src_height=float(src_rect.height),
+                target_width=target_w,
+                target_height=target_h,
+                margin=opts.margin,
+                scale_mode=opts.scale_mode,
+            )
 
-                new_page = out_doc.new_page(width=target_w, height=target_h)
-                dest_rect = pymupdf.Rect(*dest_tuple)
-                clip_rect = pymupdf.Rect(*clip_tuple) if clip_tuple is not None else None
-                new_page.show_pdf_page(
-                    dest_rect,
-                    temp_doc,
-                    0,
-                    keep_proportion=True,
-                    clip=clip_rect,
-                )
+            new_page = out_doc.new_page(width=target_w, height=target_h)
+            dest_rect = pymupdf.Rect(*dest_tuple)
+            clip_rect = pymupdf.Rect(*clip_tuple) if clip_tuple is not None else None
 
-                visual_rect = pymupdf.Rect(0, 0, src_rect.width, src_rect.height)
-                map_rect, map_point = _make_target_mapper(
-                    rotation=rotation,
-                    crop_width=source_page.cropbox.width,
-                    crop_height=source_page.cropbox.height,
-                    visual_width=visual_rect.width,
-                    visual_height=visual_rect.height,
-                    dest_rect=dest_rect,
-                    clip_rect=clip_rect,
-                    pymupdf=pymupdf,
-                )
-                _copy_page_interactive_content(
-                    source_page,
-                    new_page,
-                    map_rect=map_rect,
-                    map_point=map_point,
-                    pymupdf=pymupdf,
-                )
-            finally:
-                temp_doc.close()
+            visual_rect = pymupdf.Rect(0, 0, src_rect.width, src_rect.height)
+            map_rect, map_point = _make_target_mapper(
+                rotation=rotation,
+                crop_width=source_page.cropbox.width,
+                crop_height=source_page.cropbox.height,
+                visual_width=visual_rect.width,
+                visual_height=visual_rect.height,
+                dest_rect=dest_rect,
+                clip_rect=clip_rect,
+                pymupdf=pymupdf,
+            )
+            _copy_page_interactive_content(
+                source_page,
+                new_page,
+                map_rect=map_rect,
+                map_point=map_point,
+                pymupdf=pymupdf,
+            )
 
-        metadata = src_doc.metadata
+            if rotation != 0:
+                _normalize_visual_source_page(source_page, pymupdf)
+
+            new_page.show_pdf_page(
+                dest_rect,
+                src_doc,
+                src_idx,
+                keep_proportion=True,
+                clip=clip_rect,
+            )
+
         if metadata:
             out_doc.set_metadata(metadata)
-        toc = src_doc.get_toc()
         if toc:
             out_doc.set_toc(toc)
 
-        out_doc.save(output_path, garbage=3, deflate=True)
+        # Light save flags match sibling nup/flatten/edit engines: avoid scanning
+        # xrefs with garbage=3 or re-deflating embedded images.
+        out_doc.save(
+            output_path,
+            garbage=1,
+            deflate=True,
+            deflate_images=False,
+            clean=False,
+        )
 
         download_name = output_name("resized", original_filename, extension=".pdf")
         keep_output = True

@@ -547,6 +547,63 @@ def test_resize_preserves_metadata_outlines_links_annotations_and_forms(client):
         out.close()
 
 
+def test_resize_preserves_annotations_on_unrotated_page(client):
+    doc = pymupdf.open()
+    page = doc.new_page(width=400.0, height=200.0)
+    page.insert_text((60.0, 55.0), "PLAIN PAGE", fontsize=16)
+    widget = pymupdf.Widget()
+    widget.field_name = "plain_field"
+    widget.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+    widget.rect = pymupdf.Rect(40.0, 80.0, 200.0, 110.0)
+    widget.field_value = "Keep"
+    page.add_widget(widget)
+    highlight = page.add_highlight_annot(pymupdf.Rect(50.0, 20.0, 180.0, 40.0))
+    highlight.set_info(content="plain-review")
+    highlight.update()
+    page.insert_link(
+        {
+            "kind": pymupdf.LINK_URI,
+            "from": pymupdf.Rect(60.0, 140.0, 160.0, 160.0),
+            "uri": "https://example.com/plain",
+        }
+    )
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    res = client.post(
+        "/api/v1/resize-pdf",
+        files={"file": ("plain-annotated.pdf", pdf_bytes, "application/pdf")},
+        data={
+            "paper_size": "custom",
+            "width": "300",
+            "height": "150",
+            "unit": "pt",
+            "orientation": "auto",
+            "scale_mode": "fit",
+            "margin": "0",
+            "pages": "all",
+        },
+    )
+    assert res.status_code == 200, res.text
+    out = pymupdf.open(stream=res.content, filetype="pdf")
+    try:
+        annot_entries = {
+            (typ, out.xref_get_key(xref, "Contents")[1])
+            for xref, typ, _ in out[0].annot_xrefs()
+            if typ != 16
+        }
+        assert (8, "plain-review") in annot_entries
+        links = out[0].get_links()
+        assert len(links) == 1
+        assert links[0].get("uri") == "https://example.com/plain"
+        widgets = list(out[0].widgets() or [])
+        assert len(widgets) == 1
+        assert widgets[0].field_name == "plain_field"
+        assert widgets[0].field_value == "Keep"
+    finally:
+        out.close()
+
+
 def test_resize_caps_selected_page_count_not_whole_source(tmp_path, monkeypatch):
     from app.config import settings
 
@@ -569,3 +626,151 @@ def test_resize_caps_selected_page_count_not_whole_source(tmp_path, monkeypatch)
             out.close()
     finally:
         artifact.cleanup()
+
+
+def _make_shared_jpeg_bytes(width: int = 240, height: int = 180) -> bytes:
+    """Create a deterministic pseudo-random JPEG payload that does not compress to tiny bytes."""
+    raw = bytearray(width * height * 3)
+    for i in range(0, len(raw), 3):
+        v = (i * 2654435761) & 0xFFFFFFFF
+        raw[i] = (v >> 16) & 0xFF
+        raw[i + 1] = (v >> 8) & 0xFF
+        raw[i + 2] = v & 0xFF
+    pix = pymupdf.Pixmap(pymupdf.csRGB, width, height, bytes(raw), False)
+    return pix.tobytes("jpeg", jpg_quality=85)
+
+
+def test_resize_reuses_shared_resources_across_pages(tmp_path: Path):
+    page_count = 25
+    img_bytes = _make_shared_jpeg_bytes()
+    assert len(img_bytes) > 15_000
+
+    src = tmp_path / "shared_resources.pdf"
+    doc = pymupdf.open()
+    img_xref = 0
+    for idx in range(page_count):
+        page = doc.new_page(width=612.0, height=792.0)
+        if idx == 0:
+            img_xref = page.insert_image(pymupdf.Rect(36, 36, 276, 216), stream=img_bytes)
+        else:
+            page.insert_image(pymupdf.Rect(36, 36, 276, 216), xref=img_xref)
+        page.insert_text((36, 260), f"SHARED_PAGE_{idx + 1:02d}", fontsize=14)
+    doc.save(str(src))
+    doc.close()
+    src_size = src.stat().st_size
+
+    artifact = resize_pdf_task(
+        str(src),
+        paper_size="a4",
+        orientation="portrait",
+        scale_mode="fit",
+        original_filename="shared_resources.pdf",
+    )
+    try:
+        out_size = Path(artifact.path).stat().st_size
+        out = pymupdf.open(artifact.path)
+        try:
+            assert out.page_count == page_count
+            image_xrefs = {info[0] for page in out for info in page.get_images(full=True)}
+            assert len(image_xrefs) == 1
+            # Output stays close to single-image source size (per-page cloning would be >25x img_bytes)
+            assert out_size < src_size + page_count * 4_000
+            assert out_size < len(img_bytes) * 3
+            # Bounded xref count (direct embedding avoids per-page duplicated font/image xrefs)
+            assert out.xref_length() < page_count * 7 + 30
+            for idx in (0, page_count // 2, page_count - 1):
+                assert abs(out[idx].rect.width - RESIZE_PAPER_SIZES["a4"][0]) < 0.5
+                assert abs(out[idx].rect.height - RESIZE_PAPER_SIZES["a4"][1]) < 0.5
+                assert f"SHARED_PAGE_{idx + 1:02d}" in out[idx].get_text()
+        finally:
+            out.close()
+    finally:
+        artifact.cleanup()
+
+
+def test_resize_rotated_cropped_pages_preserve_clipping_and_reuse_shared_resources(tmp_path: Path):
+    page_count = 10
+    img_bytes = _make_shared_jpeg_bytes()
+
+    def _build_rotated_shared_pdf(path: Path) -> int:
+        doc = pymupdf.open()
+        img_xref = 0
+        for idx in range(page_count):
+            page = doc.new_page(width=400.0, height=200.0)
+            if idx == 0:
+                img_xref = page.insert_image(pymupdf.Rect(140, 60, 260, 140), stream=img_bytes)
+            else:
+                page.insert_image(pymupdf.Rect(140, 60, 260, 140), xref=img_xref)
+            page.insert_text((28.0, 30.0), f"TLMARK_{idx}", fontsize=12)
+            page.insert_text((310.0, 30.0), f"TRMARK_{idx}", fontsize=12)
+            page.insert_text((28.0, 172.0), f"BLMARK_{idx}", fontsize=12)
+            page.insert_text((310.0, 172.0), f"BRMARK_{idx}", fontsize=12)
+            page.insert_text((160.0, 100.0), f"MIDMARK_{idx}", fontsize=12)
+            page.set_rotation(90)
+            page.set_cropbox(pymupdf.Rect(20.0, 10.0, 380.0, 190.0))
+        doc.set_metadata({"title": "Rotated Shared"})
+        doc.set_toc([[1, "First", 1], [1, "Last", page_count]])
+        doc.save(str(path))
+        doc.close()
+        return path.stat().st_size
+
+    # Fill to exact visual crop aspect ratio (180x360): keeps all markers and reuses shared image
+    src_fill = tmp_path / "rotated_shared_fill.pdf"
+    src_fill_size = _build_rotated_shared_pdf(src_fill)
+    art_fill = resize_pdf_task(
+        str(src_fill),
+        paper_size="custom",
+        width=180.0,
+        height=360.0,
+        unit="pt",
+        orientation="auto",
+        scale_mode="fill",
+    )
+    try:
+        out_fill_size = Path(art_fill.path).stat().st_size
+        out = pymupdf.open(art_fill.path)
+        try:
+            assert out.page_count == page_count
+            assert out.metadata.get("title") == "Rotated Shared"
+            assert out.get_toc() == [[1, "First", 1], [1, "Last", page_count]]
+            image_xrefs = {info[0] for page in out for info in page.get_images(full=True)}
+            assert len(image_xrefs) == 1
+            assert out_fill_size < src_fill_size + page_count * 4_000
+            for idx in range(page_count):
+                assert abs(out[idx].rect.width - 180.0) < 0.5
+                assert abs(out[idx].rect.height - 360.0) < 0.5
+                text = out[idx].get_text()
+                for prefix in ("TLMARK", "TRMARK", "BLMARK", "BRMARK", "MIDMARK"):
+                    assert f"{prefix}_{idx}" in text
+        finally:
+            out.close()
+    finally:
+        art_fill.cleanup()
+
+    # Center-crop to 180x180: keeps center band + shared image, clips corner markers
+    src_center = tmp_path / "rotated_shared_center.pdf"
+    _build_rotated_shared_pdf(src_center)
+    art_center = resize_pdf_task(
+        str(src_center),
+        paper_size="custom",
+        width=180.0,
+        height=180.0,
+        unit="pt",
+        orientation="auto",
+        scale_mode="center",
+    )
+    try:
+        out = pymupdf.open(art_center.path)
+        try:
+            assert out.page_count == page_count
+            image_xrefs = {info[0] for page in out for info in page.get_images(full=True)}
+            assert len(image_xrefs) == 1
+            for idx in range(page_count):
+                text = out[idx].get_text()
+                assert f"MIDMARK_{idx}" in text
+                for prefix in ("TLMARK", "TRMARK", "BLMARK", "BRMARK"):
+                    assert f"{prefix}_{idx}" not in text
+        finally:
+            out.close()
+    finally:
+        art_center.cleanup()

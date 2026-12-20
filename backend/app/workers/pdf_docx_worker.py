@@ -9,7 +9,7 @@ import pymupdf
 
 from app.errors import DomainError, InvalidRequest
 from app.tasks.pdf.image_limits import ensure_xref_within_dimension_limits
-from app.tasks.pdf.textlayer import page_text_flags
+from app.tasks.pdf.textlayer import page_is_scanned, page_text_flags
 from app.workers.protocol import serve
 
 logger = logging.getLogger(__name__)
@@ -36,6 +36,7 @@ def _classify_pdf_text_layout_with_status(
     *,
     validate_images: bool = False,
     include_scanned_pages: bool = False,
+    distinguish_ocr: bool = True,
 ) -> tuple[str, bool, list[int]]:
     """Classify the text layer, validation status, and optional scanned-page indices."""
     scanned_pages: list[int] = []
@@ -50,17 +51,27 @@ def _classify_pdf_text_layout_with_status(
             not_displayed = 0
             hidden = 0
             for page_idx, page in enumerate(doc):
-                page_displayed, page_hidden = page_text_flags(page)
-                if page_displayed:
-                    displayed += 1
+                if distinguish_ocr:
+                    page_displayed, page_hidden = page_text_flags(page)
+                    if page_displayed:
+                        displayed += 1
+                    else:
+                        not_displayed += 1
+                    hidden += page_hidden
+                    if include_scanned_pages:
+                        if not page_displayed and not page_hidden:
+                            scanned_pages.append(page_idx)
+                    elif displayed and not_displayed:
+                        return "mixed", images_validated, []
                 else:
-                    not_displayed += 1
-                hidden += page_hidden
-                if include_scanned_pages:
-                    if not page_displayed and not page_hidden:
-                        scanned_pages.append(page_idx)
-                elif displayed and not_displayed:
-                    return "mixed", images_validated, []
+                    if page_is_scanned(page):
+                        not_displayed += 1
+                        if include_scanned_pages:
+                            scanned_pages.append(page_idx)
+                    else:
+                        displayed += 1
+                    if not include_scanned_pages and displayed and not_displayed:
+                        return "mixed", images_validated, []
     except DomainError:
         raise
     except Exception as exc:
@@ -94,10 +105,13 @@ def _handler(request: dict, output_dir: Path) -> dict:
     if action == "layout":
         validate_images = bool(request.get("validate_images", False))
         include_scanned_pages = bool(request.get("include_scanned_pages"))
+        raw_distinguish_ocr = request.get("distinguish_ocr")
+        distinguish_ocr = True if raw_distinguish_ocr is None else bool(raw_distinguish_ocr)
         layout, images_validated, scanned_pages = _classify_pdf_text_layout_with_status(
             input_path,
             validate_images=validate_images,
             include_scanned_pages=include_scanned_pages,
+            distinguish_ocr=distinguish_ocr,
         )
         payload: dict[str, object] = {
             "layout": layout,

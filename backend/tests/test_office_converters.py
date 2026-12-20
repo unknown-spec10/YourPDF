@@ -675,7 +675,11 @@ def test_pdf_to_xlsx_auto_ocr_runs_cleanup_and_text_table_fallback(client, monke
 
 
 def test_pdf_to_xlsx_always_ocr_forces_mode_and_language_without_preprocess(client, monkeypatch):
-    from app.tasks.pdf import ocr as ocr_tasks, spreadsheet as spreadsheet_tasks
+    from app.tasks.pdf import (
+        ocr as ocr_tasks,
+        spreadsheet as spreadsheet_tasks,
+        text as text_tasks,
+    )
 
     seen: dict[str, object] = {}
 
@@ -688,7 +692,7 @@ def test_pdf_to_xlsx_always_ocr_forces_mode_and_language_without_preprocess(clie
         seen["ocr_mode"] = ocr_mode
         Path(output_path).write_bytes(_make_pdf_with_tables(1))
 
-    monkeypatch.setattr(spreadsheet_tasks, "_pdf_text_layout", _fail_layout)
+    monkeypatch.setattr(text_tasks, "_pdf_text_layout", _fail_layout)
     monkeypatch.setattr(spreadsheet_tasks, "_pdf_text_layout_with_scanned_pages", _fail_layout)
     monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fake_ocr)
 
@@ -702,6 +706,39 @@ def test_pdf_to_xlsx_always_ocr_forces_mode_and_language_without_preprocess(clie
     assert response.headers["x-ocr-applied"] == "1"
     assert "x-enhance-mode" not in response.headers
     assert response.headers[notices.CODE_HEADER.lower()] == notices.OCR_APPLIED
+
+
+def test_pdf_to_xlsx_ocr_mode_off_validates_images_and_skips_layout_classification(
+    tmp_path, monkeypatch
+):
+    from app.tasks.pdf import spreadsheet as spreadsheet_tasks, text as text_tasks
+
+    pdf_path = tmp_path / "tables.pdf"
+    pdf_path.write_bytes(_make_pdf_with_tables(1))
+
+    validated_paths: list[str] = []
+    real_validate = spreadsheet_tasks.validate_pdf_embedded_images
+
+    def _track_validate(path: str) -> None:
+        validated_paths.append(path)
+        real_validate(path)
+
+    def _forbid_layout(*args, **kwargs):
+        raise AssertionError("layout classification must not run when ocr_mode='off'")
+
+    monkeypatch.setattr(spreadsheet_tasks, "validate_pdf_embedded_images", _track_validate)
+    monkeypatch.setattr(text_tasks, "_pdf_text_layout", _forbid_layout)
+    monkeypatch.setattr(text_tasks, "_pdf_text_layout_with_status", _forbid_layout)
+    monkeypatch.setattr(spreadsheet_tasks, "_pdf_text_layout_with_scanned_pages", _forbid_layout)
+
+    result = spreadsheet_tasks.pdf_to_xlsx_task(str(pdf_path), ocr_mode="off", preprocess=False)
+    try:
+        assert len(validated_paths) == 1
+        assert result.tables_found >= 1
+        assert result.ocr_applied is False
+    finally:
+        assert result.artifact is not None
+        result.artifact.cleanup()
 
 
 def test_pdf_to_xlsx_cleanup_failure_is_best_effort(client, monkeypatch):

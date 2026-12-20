@@ -154,6 +154,7 @@ def pdf_to_pptx_task(
                     layout, scanned_local_indices = _pdf_text_layout_with_scanned_pages(
                         subset.source_path,
                         validate_images=True,
+                        distinguish_ocr=False,
                     )
                     should_run_ocr = layout in ("scan", "mixed")
                     if should_run_ocr:

@@ -1552,3 +1552,101 @@ def test_pdf_to_docx_allows_subset_of_over_budget_pdf(client, monkeypatch):
     assert "Word Page 3 Unique Marker" in text
     assert "Word Page 1 Unique Marker" not in text
     assert "Word Page 4 Unique Marker" not in text
+
+
+def test_pdf_to_docx_auto_ocr_enforces_render_budget_before_ocr(client, monkeypatch):
+    from pypdf import PdfWriter
+
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    ocr_called = False
+
+    def _fail_if_ocr_called(*args, **kwargs):
+        nonlocal ocr_called
+        ocr_called = True
+        raise AssertionError("ocrmypdf must not be invoked when render budget is exceeded")
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fail_if_ocr_called)
+
+    writer = PdfWriter()
+    for _ in range(101):
+        writer.add_blank_page(width=612, height=792)
+    buf = io.BytesIO()
+    writer.write(buf)
+
+    response = _post(
+        client,
+        buf.getvalue(),
+        name="scan_101.pdf",
+        data={"pages": "all", "ocr_mode": "auto", "preprocess": "false"},
+    )
+    assert response.status_code == 400, response.text
+    assert "limit is 100" in response.json()["detail"].lower()
+    assert not ocr_called
+
+
+@pytest.mark.parametrize("ocr_mode", ["auto", "off"])
+def test_pdf_to_docx_allows_over_render_budget_digital_pdf_without_ocr(
+    client, monkeypatch, ocr_mode
+):
+    from app.config import settings
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    def _fail_if_ocr_called(*args, **kwargs):
+        raise AssertionError("ocrmypdf must not run for digital PDFs")
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fail_if_ocr_called)
+    monkeypatch.setattr(settings, "max_render_pages", 2)
+
+    pdf_bytes = _make_multipage_digital_pdf(pages=3)
+    response = _post(
+        client,
+        pdf_bytes,
+        name="digital_over_budget.pdf",
+        data={"pages": "all", "ocr_mode": ocr_mode, "preprocess": "false"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["x-ocr-applied"] == "0"
+
+
+def test_pdf_to_docx_allows_selected_subset_within_render_budget_for_auto_ocr(client, monkeypatch):
+    from pathlib import Path
+
+    import pymupdf
+    from pypdf import PdfReader, PdfWriter
+
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    writer = PdfWriter()
+    for _ in range(101):
+        writer.add_blank_page(width=612, height=792)
+    buf = io.BytesIO()
+    writer.write(buf)
+
+    ocred_doc = pymupdf.open()
+    for idx in range(1, 3):
+        page = ocred_doc.new_page(width=612, height=792)
+        page.insert_text((72, 72), f"OCR Subset Page {idx}", fontsize=14, render_mode=3)
+    ocred_subset = ocred_doc.tobytes()
+    ocred_doc.close()
+
+    called_with_pages: list[int] = []
+
+    def _fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
+        called_with_pages.append(len(PdfReader(input_path).pages))
+        Path(output_path).write_bytes(ocred_subset)
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fake_ocr)
+
+    response = _post(
+        client,
+        buf.getvalue(),
+        name="scan_101.pdf",
+        data={"pages": "1-2", "ocr_mode": "auto", "preprocess": "false"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["x-ocr-applied"] == "1"
+    assert called_with_pages == [2]
+    text = _docx_text(response.content)
+    assert "OCR Subset Page 1" in text
+    assert "OCR Subset Page 2" in text

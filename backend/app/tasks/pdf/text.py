@@ -184,6 +184,7 @@ def extract_text_task(
             ocr_mode=resolved_ocr_mode,
             preprocess=preprocess,
             language=resolved_language,
+            page_count=len(selected_indices),
         ) as ocr:
             if ocr.source_path == file_path:
                 extract_pages = [
@@ -432,7 +433,6 @@ def pdf_to_docx_task(
             if resolved_ocr_mode == "always":
                 layout = None
                 validate_pdf_embedded_images(subset.source_path)
-                validate_render_budget(len(subset.selected_indices), unit="pages")
             else:
                 layout, images_validated = _pdf_text_layout_with_status(
                     subset.source_path, validate_images=True
@@ -441,6 +441,8 @@ def pdf_to_docx_task(
             should_run_ocr = resolved_ocr_mode == "always" or (
                 resolved_ocr_mode == "auto" and layout in ("scan", "mixed")
             )
+            if should_run_ocr:
+                validate_render_budget(len(subset.selected_indices), unit="pages")
 
             with run_inline_ocr(
                 subset.source_path,
@@ -449,6 +451,7 @@ def pdf_to_docx_task(
                 ocr_mode=resolved_ocr_mode,
                 preprocess=preprocess,
                 language=language,
+                page_count=len(subset.selected_indices),
             ) as ocr:
                 notice = None
                 converter_ocr = 0

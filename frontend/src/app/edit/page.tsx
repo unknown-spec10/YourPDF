@@ -322,6 +322,7 @@ function ResizableAnnotationOverlay({
   onPointerMove,
   onPointerUp,
   onPointerCancel,
+  onRegisterOverlay,
   className,
   selectionClassName,
   style,
@@ -358,6 +359,7 @@ function ResizableAnnotationOverlay({
   onPointerMove: (event: ReactPointerEvent<HTMLElement>) => void
   onPointerUp: (event: ReactPointerEvent<HTMLElement>) => void
   onPointerCancel: (event: ReactPointerEvent<HTMLElement>) => void
+  onRegisterOverlay?: (id: string, el: HTMLElement | null) => void
   className?: string
   selectionClassName?: string
   style?: CSSProperties
@@ -373,6 +375,13 @@ function ResizableAnnotationOverlay({
 
   return (
     <div
+      ref={
+        onRegisterOverlay
+          ? (el) => {
+              onRegisterOverlay(ann.id, el)
+            }
+          : undefined
+      }
       role={canSelect ? 'group' : undefined}
       tabIndex={canSelect ? 0 : undefined}
       data-selected={isSelected ? 'true' : 'false'}
@@ -442,7 +451,7 @@ function InlineTextboxEditor({
   fontSizeCqw: string
   ariaLabel: string
   onChange: (nextValue: string) => void
-  onExit: () => void
+  onExit: (restoreFocus?: boolean) => void
 }) {
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
@@ -467,10 +476,10 @@ function InlineTextboxEditor({
         e.stopPropagation()
         if (e.key === 'Escape') {
           e.preventDefault()
-          onExit()
+          onExit(true)
         }
       }}
-      onBlur={onExit}
+      onBlur={() => onExit(false)}
       className="h-full w-full resize-none bg-transparent text-left leading-tight placeholder:text-neutral-400 focus:outline-none"
       style={{ color, fontSize: fontSizeCqw }}
     />
@@ -689,6 +698,9 @@ export default function EditPdfPage() {
   const formInputRefs = useRef<Map<string, HTMLElement>>(new Map())
   const notePinRefs = useRef<Map<string, HTMLButtonElement>>(new Map())
   const viewerContainerRef = useRef<HTMLDivElement>(null)
+  const annotationOverlayRefs = useRef<Map<string, HTMLElement>>(new Map())
+  const previousEditingTextIdRef = useRef<string | null>(null)
+  const restoreTextboxFocusRef = useRef<string | null>(null)
   const dragRef = useRef<ActivePointerDrag | null>(null)
   const gestureCounterRef = useRef(0)
   const suppressPinClickIdRef = useRef<string | null>(null)
@@ -789,6 +801,27 @@ export default function EditPdfPage() {
       workspaceMode,
     }
   }, [selectedAnnotation, openNoteId, effectiveEditingTextId, workspaceMode])
+
+  const registerAnnotationOverlay = useCallback((id: string, el: HTMLElement | null) => {
+    if (el) annotationOverlayRefs.current.set(id, el)
+    else annotationOverlayRefs.current.delete(id)
+  }, [])
+
+  useEffect(() => {
+    const previous = previousEditingTextIdRef.current
+    previousEditingTextIdRef.current = effectiveEditingTextId
+    if (previous === null || effectiveEditingTextId !== null) return
+    const restoreId = restoreTextboxFocusRef.current
+    restoreTextboxFocusRef.current = null
+    if (
+      restoreId !== previous ||
+      workspaceMode !== 'annotate' ||
+      selectedAnnotation?.id !== previous
+    ) {
+      return
+    }
+    annotationOverlayRefs.current.get(previous)?.focus({ preventScroll: true })
+  }, [effectiveEditingTextId, selectedAnnotation, workspaceMode])
 
   const exportableAnnotations = useMemo(
     () => getExportableAnnotations(annotations),
@@ -1106,6 +1139,7 @@ export default function EditPdfPage() {
       if (state.workspaceMode !== 'annotate') return
       if (state.effectiveEditingTextId !== null) {
         event.preventDefault()
+        restoreTextboxFocusRef.current = state.effectiveEditingTextId
         setEditingTextId(null)
         return
       }
@@ -1637,6 +1671,9 @@ export default function EditPdfPage() {
       if (event.button !== 0) return
       event.preventDefault()
       event.stopPropagation()
+      const focusTarget =
+        event.currentTarget.closest<HTMLElement>('[role="group"]') ?? event.currentTarget
+      focusTarget.focus({ preventScroll: true })
       cancelActiveDrag()
       if (ann.type === 'sticky_note') {
         suppressPinClickIdRef.current = null
@@ -2338,6 +2375,7 @@ export default function EditPdfPage() {
                   onPointerMove={moveAnnotationPointerGesture}
                   onPointerUp={endAnnotationPointerGesture}
                   onPointerCancel={cancelAnnotationPointerGesture}
+                  onRegisterOverlay={registerAnnotationOverlay}
                   className="rounded-sm px-1.5 py-1 text-left leading-tight"
                   selectionClassName={
                     isSelected
@@ -2361,9 +2399,10 @@ export default function EditPdfPage() {
                               item.type === 'textbox' ? { ...item, text: nextText } : item,
                           })
                         }
-                        onExit={() =>
+                        onExit={(restoreFocus) => {
+                          if (restoreFocus) restoreTextboxFocusRef.current = ann.id
                           setEditingTextId((curr) => (curr === ann.id ? null : curr))
-                        }
+                        }}
                       />
                     ) : (
                       <div
@@ -2466,6 +2505,7 @@ export default function EditPdfPage() {
       handleAnnotationKeyDown,
       handleOverlayKeyDown,
       moveAnnotationPointerGesture,
+      registerAnnotationOverlay,
       renderTextFormWidget,
       startAnnotationPointerGesture,
     ],

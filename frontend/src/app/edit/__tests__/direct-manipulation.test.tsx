@@ -228,6 +228,66 @@ describe('EditPdfPage direct manipulation, synced inspector, clamped popovers, a
     expect(reopened).toHaveValue('Confirm renewal date')
   })
 
+  it('focuses selected overlays from pointer gestures and restores textbox overlay focus after inline editing exits for keyboard nudging', async () => {
+    await renderLoadedEditPage()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Shape' }))
+    act(() => {
+      viewerBridge.latestProps?.onDrawBox?.(0, { x0: 0.2, y0: 0.3, x1: 0.4, y1: 0.4 })
+    })
+    const rectGroup = screen.getByRole('group', { name: 'Rectangle on page 1' })
+
+    // Pointer selection focuses the overlay despite preventDefault so arrow keys nudge it
+    fireEvent.pointerDown(rectGroup, {
+      clientX: 150,
+      clientY: 280,
+      pointerId: 1,
+      button: 0,
+      pointerType: 'mouse',
+    })
+    fireEvent.pointerUp(rectGroup, {
+      clientX: 150,
+      clientY: 280,
+      pointerId: 1,
+      pointerType: 'mouse',
+    })
+    expect(rectGroup).toHaveFocus()
+    fireEvent.keyDown(rectGroup, { key: 'ArrowRight' })
+    expect(rectGroup.style.left).toBe('21%')
+
+    // Pointer interaction on a corner handle also keeps keyboard focus on the overlay
+    const seHandle = within(rectGroup).getByTestId('resize-handle-se')
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    fireEvent.pointerDown(seHandle, {
+      clientX: 260,
+      clientY: 360,
+      pointerId: 2,
+      button: 0,
+      pointerType: 'mouse',
+    })
+    fireEvent.pointerUp(seHandle, {
+      clientX: 260,
+      clientY: 360,
+      pointerId: 2,
+      pointerType: 'mouse',
+    })
+    expect(rectGroup).toHaveFocus()
+
+    // Exiting inline textbox editing with Escape restores focus to its overlay for nudging
+    fireEvent.click(screen.getByRole('button', { name: 'Text' }))
+    act(() => {
+      viewerBridge.latestProps?.onDrawBox?.(0, { x0: 0.1, y0: 0.6, x1: 0.5, y1: 0.7 })
+    })
+    const textboxEditor = screen.getByRole('textbox', { name: 'Edit text box on page 1' })
+    expect(textboxEditor).toHaveFocus()
+    fireEvent.keyDown(textboxEditor, { key: 'Escape' })
+    const textboxGroup = screen.getByRole('group', { name: /Text box on page 1/i })
+    expect(textboxGroup).toHaveFocus()
+    expect(textboxGroup.style.left).toBe('10%')
+    fireEvent.keyDown(textboxGroup, { key: 'ArrowRight' })
+    expect(textboxGroup.style.left).toBe('11%')
+  })
+
   it('syncs Selection Properties controls to the selected annotation and preserves styles across tool switches', async () => {
     await renderLoadedEditPage()
 

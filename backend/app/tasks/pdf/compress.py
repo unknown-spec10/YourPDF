@@ -89,10 +89,14 @@ def _resolve_ghostscript_binary() -> str:
         if os.path.exists(path):
             return path
 
-    raise DomainError(
-        "Ghostscript is not installed or not on PATH. "
+    logger.error(
+        "Ghostscript is not installed or not on PATH (GHOSTSCRIPT_PATH=%r). "
         "Install Ghostscript (gswin64c/gswin32c on Windows, gs elsewhere) "
-        "and ensure it is reachable via PATH."
+        "and ensure it is reachable via PATH.",
+        configured,
+    )
+    raise DomainError(
+        "PDF compression is currently unavailable on this server. Please try again later."
     )
 
 
@@ -273,7 +277,10 @@ def _target_attempt(
     # An empty rung is a failed run, not a "miss": without this the ladder kept searching and
     # answered TARGET_NOT_REACHED ("smallest result returned") when nothing was ever produced.
     if not os.path.exists(output_path) or os.path.getsize(output_path) == 0:
-        raise DomainError("Ghostscript ran but produced no output.")
+        logger.error("Ghostscript ran during target compression but produced no output.")
+        raise DomainError(
+            "Could not compress this PDF. Check that the file opens properly and try again."
+        )
     return output_path, os.path.getsize(output_path)
 
 
@@ -743,6 +750,41 @@ def compress_pdf_task(
     original_size = os.path.getsize(file_path)
     download_name = output_name("compressed", original_filename, extension=".pdf")
     output_dir = os.path.dirname(file_path)
+    keep_output = False
+
+    def _build_result(
+        artifact_path: str,
+        *,
+        output_size: int,
+        use_original: bool = False,
+        already_optimized: bool = False,
+        notice_code: str | None = None,
+        target_bytes: int | None = None,
+        target_reached: bool | None = None,
+        strategy: str | None = None,
+        returned_original: bool = True,
+    ) -> CompressResult:
+        nonlocal keep_output
+        if use_original:
+            os.replace(file_path, artifact_path)
+        keep_output = True
+        return CompressResult(
+            artifact=FileArtifact(
+                path=artifact_path,
+                download_name=download_name,
+                cleanup_paths=(artifact_path,),
+            ),
+            download_name=download_name,
+            original_size=original_size,
+            output_size=output_size,
+            already_optimized=already_optimized,
+            notice_code=notice_code,
+            target_bytes=target_bytes,
+            target_reached=target_reached,
+            strategy=strategy,
+            returned_original=returned_original,
+            signatures_invalidated=signatures_invalidated,
+        )
 
     if target_kb is not None:
         if not (TARGET_KB_MIN <= target_kb <= TARGET_KB_MAX):
@@ -752,26 +794,17 @@ def compress_pdf_task(
         target_bytes = target_kb * 1024
         output_path = os.path.join(output_dir, f"compressed_{uuid.uuid4()}.pdf")
         result_path: str | None = None
-        keep_output = False
         try:
             if original_size <= target_bytes and not transform_requested:
-                os.replace(file_path, output_path)
-                keep_output = True
-                return CompressResult(
-                    artifact=FileArtifact(
-                        path=output_path,
-                        download_name=download_name,
-                        cleanup_paths=(output_path,),
-                    ),
-                    download_name=download_name,
-                    original_size=original_size,
+                return _build_result(
+                    output_path,
                     output_size=original_size,
+                    use_original=True,
                     notice_code=TARGET_ALREADY_MET,
                     target_bytes=target_bytes,
                     target_reached=True,
                     strategy="already_below_target",
                     returned_original=True,
-                    signatures_invalidated=signatures_invalidated,
                 )
 
             lossless_size: int | None = None
@@ -782,15 +815,8 @@ def compress_pdf_task(
                     and lossless_size < original_size
                     and lossless_size <= target_bytes
                 ):
-                    keep_output = True
-                    return CompressResult(
-                        artifact=FileArtifact(
-                            path=output_path,
-                            download_name=download_name,
-                            cleanup_paths=(output_path,),
-                        ),
-                        download_name=download_name,
-                        original_size=original_size,
+                    return _build_result(
+                        output_path,
                         output_size=lossless_size,
                         already_optimized=False,
                         notice_code=None,
@@ -798,19 +824,11 @@ def compress_pdf_task(
                         target_reached=True,
                         strategy="lossless_pypdf",
                         returned_original=False,
-                        signatures_invalidated=signatures_invalidated,
                     )
                 if lossless_size is not None and not profile.has_unsubsetted_fonts:
                     if lossless_size < original_size:
-                        keep_output = True
-                        return CompressResult(
-                            artifact=FileArtifact(
-                                path=output_path,
-                                download_name=download_name,
-                                cleanup_paths=(output_path,),
-                            ),
-                            download_name=download_name,
-                            original_size=original_size,
+                        return _build_result(
+                            output_path,
                             output_size=lossless_size,
                             already_optimized=False,
                             notice_code=TARGET_NOT_REACHED,
@@ -818,26 +836,17 @@ def compress_pdf_task(
                             target_reached=False,
                             strategy=f"lossless_pypdf bytes={lossless_size}",
                             returned_original=False,
-                            signatures_invalidated=signatures_invalidated,
                         )
-                    os.replace(file_path, output_path)
-                    keep_output = True
-                    return CompressResult(
-                        artifact=FileArtifact(
-                            path=output_path,
-                            download_name=download_name,
-                            cleanup_paths=(output_path,),
-                        ),
-                        download_name=download_name,
-                        original_size=original_size,
+                    return _build_result(
+                        output_path,
                         output_size=original_size,
+                        use_original=True,
                         already_optimized=True,
                         notice_code=TARGET_NOT_REACHED,
                         target_bytes=target_bytes,
                         target_reached=False,
                         strategy="no_improvement",
                         returned_original=True,
-                        signatures_invalidated=signatures_invalidated,
                     )
                 # Fall through to Ghostscript: lossless failed or the PDF embeds
                 # un-subsetted fonts that Ghostscript can subset. The ladder starts
@@ -859,6 +868,7 @@ def compress_pdf_task(
                 linearize=linearize,
             )
             result_size = os.path.getsize(result_path)
+            use_original = False
             if (
                 lossless_size is not None
                 and lossless_size < original_size
@@ -884,14 +894,14 @@ def compress_pdf_task(
                 )
                 if result_path != file_path:
                     cleanup_paths(result_path)
-                os.replace(file_path, output_path)
+                use_original = True
                 final_path = output_path
                 final_size = original_size
                 reached = False
                 notice_code = TARGET_NOT_REACHED
                 strategy = "no_improvement"
             elif result_path == file_path:
-                os.replace(file_path, output_path)
+                use_original = True
                 final_path = output_path
                 final_size = original_size
             else:
@@ -900,16 +910,10 @@ def compress_pdf_task(
                 final_path = result_path
                 final_size = result_size
 
-            keep_output = True
-            return CompressResult(
-                artifact=FileArtifact(
-                    path=final_path,
-                    download_name=download_name,
-                    cleanup_paths=(final_path,),
-                ),
-                download_name=download_name,
-                original_size=original_size,
+            return _build_result(
+                final_path,
                 output_size=final_size,
+                use_original=use_original,
                 already_optimized=False if transform_requested else final_size >= original_size,
                 notice_code=notice_code,
                 target_bytes=target_bytes,
@@ -918,14 +922,15 @@ def compress_pdf_task(
                 # "no_improvement" means the ladder never beat the upload, so the bytes
                 # handed back are the original file, signature and all.
                 returned_original=strategy == "no_improvement",
-                signatures_invalidated=signatures_invalidated,
             )
         except subprocess.TimeoutExpired:
             logger.error("Target compression timed out")
             raise DomainError(SUBPROCESS_TIMEOUT_MESSAGE, status_code=504)
         except subprocess.CalledProcessError as e:
             logger.error("Ghostscript failed during target compression: %s", e.stderr)
-            raise DomainError("Ghostscript could not compress this PDF.") from e
+            raise DomainError(
+                "Could not compress this PDF. Check that the file opens properly and try again."
+            ) from e
         finally:
             cleanup_paths(file_path)
             if not keep_output:
@@ -936,27 +941,18 @@ def compress_pdf_task(
     preset = _GS_SETTINGS.get(level, _GS_SETTINGS["medium"])
 
     output_path = os.path.join(output_dir, f"compressed_{uuid.uuid4()}.pdf")
-    keep_output = False
 
     if not profile.has_images and not transform_requested:
         lossless_size = _compress_lossless_pypdf(file_path, output_path)
         if lossless_size is not None and lossless_size < original_size:
-            keep_output = True
             try:
-                return CompressResult(
-                    artifact=FileArtifact(
-                        path=output_path,
-                        download_name=download_name,
-                        cleanup_paths=(output_path,),
-                    ),
-                    download_name=download_name,
-                    original_size=original_size,
+                return _build_result(
+                    output_path,
                     output_size=lossless_size,
                     already_optimized=False,
                     notice_code=None,
                     strategy="lossless_pypdf",
                     returned_original=False,
-                    signatures_invalidated=signatures_invalidated,
                 )
             finally:
                 cleanup_paths(file_path)
@@ -968,22 +964,14 @@ def compress_pdf_task(
                 lossless_size,
             )
             try:
-                os.replace(file_path, output_path)
-                keep_output = True
-                return CompressResult(
-                    artifact=FileArtifact(
-                        path=output_path,
-                        download_name=download_name,
-                        cleanup_paths=(output_path,),
-                    ),
-                    download_name=download_name,
-                    original_size=original_size,
+                return _build_result(
+                    output_path,
                     output_size=original_size,
+                    use_original=True,
                     already_optimized=True,
                     notice_code=ALREADY_OPTIMIZED,
                     strategy=None,
                     returned_original=True,
-                    signatures_invalidated=signatures_invalidated,
                 )
             finally:
                 cleanup_paths(file_path)
@@ -1015,7 +1003,10 @@ def compress_pdf_task(
         run_tool(gs_cmd, timeout=SUBPROCESS_TIMEOUT)
 
         if not os.path.exists(output_path) or os.path.getsize(output_path) == 0:
-            raise DomainError("Ghostscript ran but produced no output.")
+            logger.error("Ghostscript ran but produced no output.")
+            raise DomainError(
+                "Could not compress this PDF. Check that the file opens properly and try again."
+            )
 
         compressed_size = os.path.getsize(output_path)
         already_optimized = (not transform_requested) and compressed_size >= original_size
@@ -1027,38 +1018,34 @@ def compress_pdf_task(
                 original_size,
                 compressed_size,
             )
-            os.replace(file_path, output_path)
             final_size = original_size
         else:
             final_size = compressed_size
 
-        download_name = output_name("compressed", original_filename, extension=".pdf")
-        logger.info("PDF compression completed successfully.")
-        keep_output = True
-        return CompressResult(
-            artifact=FileArtifact(
-                path=output_path,
-                download_name=download_name,
-                cleanup_paths=(output_path,),
-            ),
-            download_name=download_name,
-            original_size=original_size,
+        result = _build_result(
+            output_path,
             output_size=final_size,
+            use_original=already_optimized,
             already_optimized=already_optimized,
             notice_code=notice_code,
             returned_original=already_optimized,
-            signatures_invalidated=signatures_invalidated,
         )
+        logger.info("PDF compression completed successfully.")
+        return result
 
     except subprocess.TimeoutExpired:
         logger.error("Ghostscript timed out after %s seconds", SUBPROCESS_TIMEOUT)
         raise DomainError(SUBPROCESS_TIMEOUT_MESSAGE, status_code=504)
     except subprocess.CalledProcessError as e:
         logger.error("Ghostscript failed (exit code %s): %s", e.returncode, e.stderr)
-        raise DomainError("Ghostscript could not compress this PDF.") from e
+        raise DomainError(
+            "Could not compress this PDF. Check that the file opens properly and try again."
+        ) from e
     except FileNotFoundError as e:
         logger.error("Ghostscript binary not found: %s", e)
-        raise DomainError(str(e)) from e
+        raise DomainError(
+            "PDF compression is currently unavailable on this server. Please try again later."
+        ) from e
     finally:
         cleanup_paths(file_path)
         if not keep_output:

@@ -21,6 +21,7 @@ from app.tasks.pdf.bookmarks.spec import (
 )
 from app.tasks.pdf.encrypted import EncryptedPdf, open_unlocked
 from app.tasks.pdf.pymupdf_io import save_document
+from app.tasks.pdf.pymupdf_text import extract_text_dict
 
 logger = logging.getLogger(__name__)
 
@@ -137,7 +138,7 @@ def _detect_heading_candidates(doc: pymupdf.Document) -> list[dict[str, int | st
     for page_index in range(min(num_pages, _MAX_HEADING_SCAN_PAGES)):
         page_num = page_index + 1
         try:
-            page_dict = doc[page_index].get_text("dict")
+            page_dict = extract_text_dict(doc[page_index])
         except Exception:
             continue
         blocks = page_dict.get("blocks", []) if isinstance(page_dict, dict) else []

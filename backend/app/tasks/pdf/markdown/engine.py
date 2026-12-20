@@ -26,6 +26,7 @@ from app.tasks.pdf.markdown.model import (
 from app.tasks.pdf.markdown.order import LayoutItem, order_layout
 from app.tasks.pdf.markdown.tables import table_to_gfm
 from app.tasks.pdf.pages_spec import _parse_watermark_pages
+from app.tasks.pdf.pymupdf_text import extract_text_dict
 from app.tasks.pdf.textlayer import page_is_scanned
 
 logger = logging.getLogger(__name__)
@@ -38,8 +39,7 @@ def _as_bbox(value) -> BBox:
 
 
 def _text_blocks(page: pymupdf.Page, drawings: list[dict]) -> list[TextBlock]:
-    text_flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
-    data = page.get_text("dict", sort=True, flags=text_flags)
+    data = extract_text_dict(page, sort=True)
     blocks: list[TextBlock] = []
     for raw_block in data.get("blocks", []):
         if raw_block.get("type") != 0:

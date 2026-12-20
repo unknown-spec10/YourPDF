@@ -327,7 +327,7 @@ def test_extract_text_cleanup_skipped_notice_propagates(client, monkeypatch):
         ({"pages": "99"}, "out of range"),
         ({"ocr_mode": "bogus"}, "ocr mode"),
         ({"language": "zzz"}, "language"),
-        ({"preprocess": "maybe"}, "preprocess"),
+        ({"preprocess": "maybe"}, "scan cleanup"),
     ],
 )
 def test_extract_text_invalid_params_return_400(client, data, expected_snippet):

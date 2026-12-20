@@ -373,6 +373,9 @@ def test_invalid_preprocess_flag_is_400(client):
     response = _post(client, _make_digital_pdf(), data={"preprocess": "maybe"})
 
     assert response.status_code == 400
+    detail = response.json()["detail"].lower()
+    assert "scan cleanup" in detail
+    assert "preprocess" not in detail
 
 
 @requires_ocr

@@ -357,6 +357,7 @@ def _has_valid_passthrough_trailer(path: str, img_format: str) -> bool:
 
 
 VALID_IMAGE_ROTATIONS = frozenset({0, 90, 180, 270})
+_ROTATED_JPEG_QUALITY = 92
 _CLOCKWISE_ROTATION_TRANSPOSE = {
     90: Image.Transpose.ROTATE_270,
     180: Image.Transpose.ROTATE_180,
@@ -380,10 +381,12 @@ def _prepare_image_for_img2pdf(path: str, tmp_dir: str, rotation: int = 0) -> tu
     """Return ``(ready_path, was_normalized)`` for ``img2pdf.convert``.
 
     Opaque RGB or grayscale JPEG and PNG files with ``rotation == 0`` are passed straight through
-    without decoding or re-encoding after verifying their end-of-stream trailer marker. Other
-    supported raster formats (WebP, BMP, TIFF, GIF, HEIC, AVIF), images with alpha transparency,
-    and any rotated image are normalized via Pillow with ``MAX_IMAGE_DIMENSION`` enforced before
-    decode.
+    without decoding or re-encoding after verifying their end-of-stream trailer marker. Rotated
+    opaque RGB or grayscale JPEGs are transposed via Pillow and re-encoded as high-quality JPEG
+    (``quality=92``) so ``img2pdf`` embeds compact ``DCTDecode`` streams. Other supported raster
+    formats (WebP, BMP, TIFF, GIF, HEIC, AVIF), animated images, images with alpha transparency,
+    and rotated non-JPEG images are normalized as lossless PNG with ``MAX_IMAGE_DIMENSION``
+    enforced before and after transpose.
     """
     rotation = validate_image_rotation(rotation)
     norm_path: str | None = None
@@ -414,6 +417,14 @@ def _prepare_image_for_img2pdf(path: str, tmp_dir: str, rotation: int = 0) -> tu
                 if not _has_valid_passthrough_trailer(path, img.format):
                     raise InvalidRequest(_UNREADABLE_IMAGE_DETAIL)
                 return path, False
+
+            reencode_as_jpeg = (
+                rotation != 0
+                and img.format == "JPEG"
+                and img.mode in _DIRECT_IMG2PDF_MODES
+                and not has_transparency
+                and not is_animated
+            )
 
             if getattr(img, "n_frames", 1) > 1:
                 img.seek(0)
@@ -451,8 +462,12 @@ def _prepare_image_for_img2pdf(path: str, tmp_dir: str, rotation: int = 0) -> tu
                     owned.append(converted)
                     working = converted
 
-                norm_path = os.path.join(tmp_dir, f"norm_{uuid.uuid4()}.png")
-                working.save(norm_path, format="PNG")
+                if reencode_as_jpeg:
+                    norm_path = os.path.join(tmp_dir, f"norm_{uuid.uuid4()}.jpg")
+                    working.save(norm_path, format="JPEG", quality=_ROTATED_JPEG_QUALITY)
+                else:
+                    norm_path = os.path.join(tmp_dir, f"norm_{uuid.uuid4()}.png")
+                    working.save(norm_path, format="PNG")
                 return norm_path, True
             finally:
                 for extra in owned:

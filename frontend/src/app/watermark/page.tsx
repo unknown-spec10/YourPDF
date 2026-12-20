@@ -18,10 +18,12 @@ import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
 import { parsePageSpec } from '@/lib/pageRanges'
 import {
   appendBaseWatermarkFormData,
+  getWatermarkSubmitHint,
   PDF_WATERMARK_COLOR_HEX,
   PDF_WATERMARK_COLOR_OPTIONS,
   POSITION_LABEL,
   previewFontSize,
+  selectMobileWatermarkMode,
   WATERMARK_LAYER_OPTIONS,
   type BaseWatermarkArgs,
   type WatermarkLayer,
@@ -224,6 +226,7 @@ export default function WatermarkPage() {
     file,
   )
   const [isZoomOpen, setIsZoomOpen] = useState(false)
+  const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false)
 
   // One parser drives the preview, the submit gate and the error copy. The previous local
   // parser swapped min/max, so a reversed range like 5-3 previewed as valid and then 400'd.
@@ -270,6 +273,7 @@ export default function WatermarkPage() {
     setPages('all')
     setFormError(null)
     setIsZoomOpen(false)
+    setMobileSettingsOpen(false)
     reset()
   }
 
@@ -277,7 +281,16 @@ export default function WatermarkPage() {
     setFile(null)
     setFormError(null)
     setIsZoomOpen(false)
+    setMobileSettingsOpen(false)
     reset()
+  }
+
+  const handleMobileModeSelect = (nextMode: WatermarkMode) => {
+    selectMobileWatermarkMode(nextMode, {
+      imageFile: watermark.imageFile,
+      setMode: watermark.setMode,
+      setMobileSettingsOpen,
+    })
   }
 
   const watermarkSummary =
@@ -311,8 +324,7 @@ export default function WatermarkPage() {
     layer,
   }
 
-  const hasUnsavedChanges =
-    Boolean(file) && !job.isDone && (watermark.isModified || layer !== 'over' || !isPagesAll)
+  const hasUnsavedChanges = watermark.isModified || layer !== 'over' || !isPagesAll
 
   return (
     <>
@@ -360,7 +372,9 @@ export default function WatermarkPage() {
           isEncrypted || !watermark.hasWatermarkContent || !pagesValid || !watermark.isHexValid
         }
         submitHint={
-          isEncrypted ? 'Unlock this PDF first before adding a watermark.' : undefined
+          isEncrypted
+            ? 'Unlock this PDF first before adding a watermark.'
+            : getWatermarkSubmitHint(watermark.mode, watermark.hasWatermarkContent)
         }
         dropzoneHint="Add text or a logo image, choose 9-point placement or mosaic tiling, and preview live."
         busyMessage="Adding watermark to PDF..."
@@ -372,6 +386,8 @@ export default function WatermarkPage() {
         enableResultCompare
         mobileLayout="canvas-first"
         mobileSettingsLabel="Watermark settings"
+        mobileSettingsOpen={mobileSettingsOpen}
+        onMobileSettingsOpenChange={setMobileSettingsOpen}
         mobileQuickBar={
           <MobileQuickBar
             testId="watermark-mobile-quick-bar"
@@ -381,13 +397,13 @@ export default function WatermarkPage() {
           >
             <MobileQuickPill
               pressed={watermark.mode === 'text'}
-              onClick={() => watermark.setMode('text')}
+              onClick={() => handleMobileModeSelect('text')}
             >
               Text
             </MobileQuickPill>
             <MobileQuickPill
               pressed={watermark.mode === 'image'}
-              onClick={() => watermark.setMode('image')}
+              onClick={() => handleMobileModeSelect('image')}
             >
               Image
             </MobileQuickPill>
@@ -527,7 +543,7 @@ export default function WatermarkPage() {
                         .slice(0, 8)
                         .join(', ')}${selectedPages.size > 8 ? ', …' : ''}).`
                   : watermark.mode === 'image'
-                    ? 'Upload a PNG, JPG, WEBP, HEIC, HEIF, or AVIF image to preview the watermark here.'
+                    ? 'Upload a PNG, JPG, WEBP, HEIC, HEIF, or AVIF watermark image to preview it here.'
                     : 'Type watermark text to preview the overlay here.'}
               </p>
             </ScrollableRegion>

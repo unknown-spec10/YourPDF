@@ -471,9 +471,11 @@ describe('Batch escalation cleanup on metadata, dimension, warning, and estimate
     expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Process 2 files' })).toBeEnabled()
 
-    // Clear batch (triggers handleReset) and load a fresh single file -> pagesInput must be 'all'
+    // Clear batch (triggers guarded requestReset because pagesInput was modified) and load a fresh single file -> pagesInput must be 'all'
     fireEvent.click(screen.getByRole('button', { name: 'Remove short.pdf' }))
     fireEvent.click(screen.getByRole('button', { name: 'Remove long.pdf' }))
+    expect(await screen.findByText('Discard unsaved edits?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and remove' }))
 
     dropFiles([makePdf('fresh.pdf', 1024, 3)])
     expect(await screen.findByRole('button', { name: 'Add more files' })).toBeInTheDocument()

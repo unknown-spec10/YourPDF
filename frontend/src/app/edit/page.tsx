@@ -59,6 +59,7 @@ import type {
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import ToolShell from '@/components/tool/ToolShell'
 import { detailToMessage, messageForStatus, useFileJob } from '@/hooks/useFileJob'
+import { useUndoRedoShortcuts } from '@/hooks/useUndoRedoShortcuts'
 import { API_URL, apiKeyHeaders, buildSingleFileFormData, submitJob } from '@/lib/api'
 import {
   COLOR_PRESETS,
@@ -1071,55 +1072,56 @@ export default function EditPdfPage() {
     dispatch({ type: 'reset-all' })
   }, [cancelActiveDrag, job, revokeAllAssetUrls])
 
-  // Global Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z undo/redo shortcuts outside text inputs,
-  // plus Escape to exit inline editing, close sticky note popovers, or clear selection.
+  const handleUndoShortcut = useCallback(() => {
+    dispatch({ type: 'undo' })
+    announce('Undid last edit.')
+  }, [announce])
+
+  const handleRedoShortcut = useCallback(() => {
+    dispatch({ type: 'redo' })
+    announce('Redid edit.')
+  }, [announce])
+
+  useUndoRedoShortcuts({
+    onUndo: handleUndoShortcut,
+    onRedo: handleRedoShortcut,
+    enabled: Boolean(file) && !job.isDone && !job.isSubmitting,
+  })
+
+  // Escape exits inline editing, closes sticky note popovers, or clears selection.
   useEffect(() => {
     if (!file) return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        if (event.defaultPrevented) return
-        const targetEl = event.target instanceof Element ? event.target : null
-        const insideUnrelatedDialog = Boolean(
-          document.querySelector('dialog[open]') ||
-            (targetEl?.closest('[role="dialog"], [role="alertdialog"]') &&
-              !targetEl.closest('[data-testid="sticky-note-popover"]')),
-        )
-        if (insideUnrelatedDialog) return
+      if (event.key !== 'Escape') return
+      if (event.defaultPrevented) return
+      const targetEl = event.target instanceof Element ? event.target : null
+      const insideUnrelatedDialog = Boolean(
+        document.querySelector('dialog[open]') ||
+          (targetEl?.closest('[role="dialog"], [role="alertdialog"]') &&
+            !targetEl.closest('[data-testid="sticky-note-popover"]')),
+      )
+      if (insideUnrelatedDialog) return
 
-        const state = selectionStateRef.current
-        if (state.workspaceMode !== 'annotate') return
-        if (state.effectiveEditingTextId !== null) {
-          event.preventDefault()
-          setEditingTextId(null)
-          return
-        }
-        if (state.openNoteId !== null) {
-          event.preventDefault()
-          setOpenNoteId(null)
-          return
-        }
-        if (state.selectedAnnotation !== null && !isEditableElement(event.target)) {
-          event.preventDefault()
-          dispatch({ type: 'select', id: null })
-        }
+      const state = selectionStateRef.current
+      if (state.workspaceMode !== 'annotate') return
+      if (state.effectiveEditingTextId !== null) {
+        event.preventDefault()
+        setEditingTextId(null)
         return
       }
-      if (isEditableElement(event.target)) return
-      if (!(event.ctrlKey || event.metaKey)) return
-      const key = event.key.toLowerCase()
-      if (key === 'z' && !event.shiftKey) {
+      if (state.openNoteId !== null) {
         event.preventDefault()
-        dispatch({ type: 'undo' })
-        announce('Undid last edit.')
-      } else if ((key === 'z' && event.shiftKey) || key === 'y') {
+        setOpenNoteId(null)
+        return
+      }
+      if (state.selectedAnnotation !== null && !isEditableElement(event.target)) {
         event.preventDefault()
-        dispatch({ type: 'redo' })
-        announce('Redid edit.')
+        dispatch({ type: 'select', id: null })
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [announce, file])
+  }, [file])
 
   const switchWorkspaceMode = useCallback(
     (mode: EditWorkspaceMode) => {

@@ -8,9 +8,8 @@ from pathlib import Path
 
 import pymupdf
 
-from app.errors import InvalidRequest
 from app.limits import MAX_EXTRACTED_BYTES, MAX_EXTRACTED_IMAGES, validate_source_pages
-from app.tasks.pdf.encrypted import EncryptedPdf
+from app.tasks.pdf.encrypted import EncryptedPdf, open_unlocked
 from app.tasks.pdf.legacy_fonts import has_legacy_indic_font
 from app.tasks.pdf.markdown import emit, margins, warnings
 from app.tasks.pdf.markdown.images import ImageExtractionBudget, extract_page_images
@@ -26,6 +25,7 @@ from app.tasks.pdf.markdown.model import (
 from app.tasks.pdf.markdown.order import LayoutItem, order_layout
 from app.tasks.pdf.markdown.tables import table_to_gfm
 from app.tasks.pdf.pages_spec import _parse_watermark_pages
+from app.tasks.pdf.pymupdf_text import extract_text_dict
 from app.tasks.pdf.textlayer import page_is_scanned
 
 logger = logging.getLogger(__name__)
@@ -38,8 +38,7 @@ def _as_bbox(value) -> BBox:
 
 
 def _text_blocks(page: pymupdf.Page, drawings: list[dict]) -> list[TextBlock]:
-    text_flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
-    data = page.get_text("dict", sort=True, flags=text_flags)
+    data = extract_text_dict(page, sort=True)
     blocks: list[TextBlock] = []
     for raw_block in data.get("blocks", []):
         if raw_block.get("type") != 0:
@@ -273,19 +272,8 @@ def convert(request: dict) -> Conversion:
     max_bytes = int(request.get("max_bytes", MAX_EXTRACTED_BYTES) or 0)
     raw_pages = str(request.get("pages", "all"))
 
+    doc = open_unlocked(input_path)
     try:
-        doc = pymupdf.open(input_path)
-    except Exception:
-        # Corrupt/truncated bytes reached the worker as an unhandled FileDataError and came
-        # back a 500; the in-request siblings (pdf-info, extract-text) answer 400, so match
-        # them. The worker envelope preserves InvalidRequest's status and code.
-        raise InvalidRequest(
-            "This file could not be read as a PDF. It may be corrupt or truncated."
-        )
-    try:
-        if doc.needs_pass and not doc.authenticate(""):
-            raise EncryptedPdf("Unlock this PDF before processing.")
-
         pages = _parse_watermark_pages(raw_pages, doc.page_count)
         validate_source_pages(len(pages), limit=max_pages)
         if max_images <= 0:

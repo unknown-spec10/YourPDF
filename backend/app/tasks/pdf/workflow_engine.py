@@ -28,7 +28,7 @@ from app.tasks.pdf.metadata.engine import apply_metadata
 from app.tasks.pdf.nup.engine import nup_pdf
 from app.tasks.pdf.ocr import ocr_pdf_task
 from app.tasks.pdf.repair.task import repair_pdf_task
-from app.tasks.pdf.resize import resize_pdf_task
+from app.tasks.pdf.resize.engine import resize_pdf
 from app.tasks.pdf.transform import crop_pdf_task, organize_pdf_task, rotate_pdf_task
 from app.tasks.pdf.workflow_spec import validate_files_for_steps, validate_steps
 
@@ -179,20 +179,20 @@ def _run_path_step(
         assert isinstance(output, bytes)
         return output
     if tool == "resize":
-        return _unwrap_step_result(
-            resize_pdf_task(
-                input_path,
-                paper_size=str(options.get("paper_size", "a4")),
-                width=float(options["width"]) if options.get("width") is not None else None,
-                height=float(options["height"]) if options.get("height") is not None else None,
-                unit=str(options.get("unit", "mm")),
-                orientation=str(options.get("orientation", "auto")),
-                scale_mode=str(options.get("scale_mode", "fit")),
-                margin=float(options.get("margin", 0.0)),
-                pages=str(options.get("pages", "all")),
-                original_filename=None,
-            )
+        output = resize_pdf(
+            input_path,
+            paper_size=str(options.get("paper_size", "a4")),
+            width=float(options["width"]) if options.get("width") is not None else None,
+            height=float(options["height"]) if options.get("height") is not None else None,
+            unit=str(options.get("unit", "mm")),
+            orientation=str(options.get("orientation", "auto")),
+            scale_mode=str(options.get("scale_mode", "fit")),
+            margin=float(options.get("margin", 0.0)),
+            pages=str(options.get("pages", "all")),
+            max_pages=settings.max_source_pages,
         )
+        assert isinstance(output, bytes)
+        return output
     if tool == "watermark":
         asset_key = options.get("asset_key")
         if asset_key:

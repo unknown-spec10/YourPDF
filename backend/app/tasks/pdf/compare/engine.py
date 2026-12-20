@@ -96,8 +96,12 @@ def compare_text(
     started = time.monotonic()
     deadline = started + time_budget_sec if time_budget_sec > 0 else float("inf")
 
-    doc_a = open_unlocked(input_a)
-    doc_b = open_unlocked(input_b)
+    doc_a = open_unlocked(input_a, field="file_a", label="Original PDF")
+    try:
+        doc_b = open_unlocked(input_b, field="file_b", label="Modified PDF")
+    except Exception:
+        doc_a.close()
+        raise
     try:
         validate_source_pages(doc_a.page_count, limit=max_pages)
         validate_source_pages(doc_b.page_count, limit=max_pages)

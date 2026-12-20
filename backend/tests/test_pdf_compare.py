@@ -27,7 +27,6 @@ from app.tasks.pdf.compare.visual import (
     _compose,
     visual_diff,
 )
-from app.tasks.pdf.encrypted import CORRUPT_PDF_MESSAGE
 from app.workers.runner import WorkerTimeout
 
 PDF = "application/pdf"
@@ -991,8 +990,10 @@ def test_compare_encrypted_endpoint_is_422(client: TestClient, tmp_path):
     )
 
     assert response.status_code == 422
-    assert response.json()["code"] == "ENCRYPTED_PDF"
-    assert response.json()["detail"] == "Unlock this PDF before processing."
+    body = response.json()
+    assert body["code"] == "ENCRYPTED_PDF"
+    assert body["field"] == "file_a"
+    assert "Original PDF" in body["detail"]
 
 
 def test_compare_visual_encrypted_endpoint_is_422(client: TestClient, tmp_path):
@@ -1009,39 +1010,100 @@ def test_compare_visual_encrypted_endpoint_is_422(client: TestClient, tmp_path):
     )
 
     assert response.status_code == 422
-    assert response.json()["code"] == "ENCRYPTED_PDF"
-    assert response.json()["detail"] == "Unlock this PDF before processing."
+    body = response.json()
+    assert body["code"] == "ENCRYPTED_PDF"
+    assert body["field"] == "file_a"
+    assert "Original PDF" in body["detail"]
 
 
-def test_compare_corrupt_text_and_visual_are_422(client: TestClient, tmp_path):
-    other = _pdf(tmp_path / "other.pdf", [["page"]])
-    corrupt_bytes = b"%PDF-1.4\ntruncated-stream"
+@pytest.mark.parametrize("slot,label", [("file_a", "Original PDF"), ("file_b", "Modified PDF")])
+def test_compare_text_corrupt_endpoint_is_422_with_slot(client: TestClient, tmp_path, slot, label):
+    valid = _pdf(tmp_path / "valid.pdf", [["page"]])
+    corrupt_bytes = b"%PDF-1.4\n\x00\xffcorrupt-body-without-xref-or-objects"
+    files = {
+        "file_a": ("corrupt.pdf", corrupt_bytes, PDF)
+        if slot == "file_a"
+        else _upload(valid, "valid.pdf"),
+        "file_b": ("corrupt.pdf", corrupt_bytes, PDF)
+        if slot == "file_b"
+        else _upload(valid, "valid.pdf"),
+    }
 
-    text_resp = client.post(
+    response = client.post(
         "/api/v1/compare/text",
-        files={
-            "file_a": ("broken.pdf", corrupt_bytes, PDF),
-            "file_b": _upload(other, "other.pdf"),
-        },
+        files=files,
         data={"page_offset": "0", "page_limit": "50"},
     )
 
-    assert text_resp.status_code == 422
-    assert text_resp.json()["code"] == "CORRUPT_PDF"
-    assert text_resp.json()["detail"] == CORRUPT_PDF_MESSAGE
+    assert response.status_code == 422
+    body = response.json()
+    assert body["code"] == "CORRUPT_PDF"
+    assert body["field"] == slot
+    assert label in body["detail"]
 
-    visual_resp = client.post(
+
+@pytest.mark.parametrize("slot,label", [("file_a", "Original PDF"), ("file_b", "Modified PDF")])
+def test_compare_visual_corrupt_endpoint_is_422_with_slot(
+    client: TestClient, tmp_path, slot, label
+):
+    valid = _pdf(tmp_path / "valid.pdf", [["page"]])
+    corrupt_bytes = b"%PDF-1.4\n\x00\xffcorrupt-body-without-xref-or-objects"
+    files = {
+        "file_a": ("corrupt.pdf", corrupt_bytes, PDF)
+        if slot == "file_a"
+        else _upload(valid, "valid.pdf"),
+        "file_b": ("corrupt.pdf", corrupt_bytes, PDF)
+        if slot == "file_b"
+        else _upload(valid, "valid.pdf"),
+    }
+
+    response = client.post(
         "/api/v1/compare/visual",
-        files={
-            "file_a": ("broken.pdf", corrupt_bytes, PDF),
-            "file_b": _upload(other, "other.pdf"),
-        },
+        files=files,
         data={"page_a": "0", "page_b": "0"},
     )
 
-    assert visual_resp.status_code == 422
-    assert visual_resp.json()["code"] == "CORRUPT_PDF"
-    assert visual_resp.json()["detail"] == CORRUPT_PDF_MESSAGE
+    assert response.status_code == 422
+    body = response.json()
+    assert body["code"] == "CORRUPT_PDF"
+    assert body["field"] == slot
+    assert label in body["detail"]
+
+
+@pytest.mark.parametrize("slot,label", [("file_a", "Original PDF"), ("file_b", "Modified PDF")])
+def test_compare_encrypted_slots_for_text_and_visual(client: TestClient, tmp_path, slot, label):
+    locked = _encrypted(tmp_path / f"locked-{slot}.pdf")
+    valid = _pdf(tmp_path / f"valid-{slot}.pdf", [["page"]])
+    files = {
+        "file_a": _upload(locked, "locked.pdf")
+        if slot == "file_a"
+        else _upload(valid, "valid.pdf"),
+        "file_b": _upload(locked, "locked.pdf")
+        if slot == "file_b"
+        else _upload(valid, "valid.pdf"),
+    }
+
+    text_response = client.post(
+        "/api/v1/compare/text",
+        files=files,
+        data={"page_offset": "0", "page_limit": "50"},
+    )
+    assert text_response.status_code == 422
+    text_body = text_response.json()
+    assert text_body["code"] == "ENCRYPTED_PDF"
+    assert text_body["field"] == slot
+    assert label in text_body["detail"]
+
+    visual_response = client.post(
+        "/api/v1/compare/visual",
+        files=files,
+        data={"page_a": "0", "page_b": "0"},
+    )
+    assert visual_response.status_code == 422
+    visual_body = visual_response.json()
+    assert visual_body["code"] == "ENCRYPTED_PDF"
+    assert visual_body["field"] == slot
+    assert label in visual_body["detail"]
 
 
 @pytest.mark.parametrize(

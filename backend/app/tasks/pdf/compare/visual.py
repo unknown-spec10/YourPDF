@@ -106,8 +106,12 @@ def visual_diff(
     page_b: int,
 ) -> tuple[bytes, float]:
     """Render one page pair, return ``(png_bytes, changed_percent)``."""
-    doc_a = open_unlocked(input_a)
-    doc_b = open_unlocked(input_b)
+    doc_a = open_unlocked(input_a, field="file_a", label="Original PDF")
+    try:
+        doc_b = open_unlocked(input_b, field="file_b", label="Modified PDF")
+    except Exception:
+        doc_a.close()
+        raise
     try:
         for label, document, index in (
             ("Original", doc_a, page_a),

@@ -359,7 +359,9 @@ export default function ExtractTextPage() {
             <p className="max-w-[40ch] text-xs leading-relaxed text-muted">
               {ocr.ocrMode === 'off'
                 ? 'This PDF has no selectable text (it may be scanned images). Retry with Auto OCR, adjust settings, or open it in OCR PDF.'
-                : 'OCR ran on this PDF but found no readable text. Adjust settings to change the OCR language, scan cleanup, or page range, or open it in OCR PDF.'}
+                : job.data?.ocr_applied
+                  ? 'OCR ran on this PDF but found no readable text. Adjust settings to change the OCR language, scan cleanup, or page range, or open it in OCR PDF.'
+                  : 'No readable text was found in this PDF. Adjust settings to change the OCR language, scan cleanup, or page range, or open it in OCR PDF.'}
             </p>
             <div className="flex flex-wrap items-center justify-center gap-2">
               {ocr.ocrMode === 'off' ? (

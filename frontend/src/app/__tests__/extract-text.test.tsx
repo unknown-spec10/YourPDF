@@ -393,6 +393,7 @@ describe('Extract Text page', () => {
     mocks.submitJob.mockResolvedValue(
       jsonResponse({
         text: 'No text could be extracted from this document.',
+        ocr_applied: true,
       }),
     )
 
@@ -516,5 +517,45 @@ describe('Extract Text page', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Auto' }))
     expect(screen.getByText(/Up to 300 pages per job\./)).toBeInTheDocument()
     expect(submitBtn).not.toBeDisabled()
+  })
+
+  it('does not claim OCR ran when Auto OCR skipped it on an empty extraction result', async () => {
+    mocks.submitJob.mockResolvedValue(
+      jsonResponse({
+        text: 'No text could be extracted from this document.',
+        ocr_applied: false,
+      }),
+    )
+    render(<ExtractTextPage />)
+    selectPdf('blank.pdf')
+
+    fireEvent.click(await waitForSubmitEnabled())
+    await screen.findByText('No text found')
+    expect(screen.getByText(/No readable text was found in this PDF/i)).toBeInTheDocument()
+    expect(screen.queryByText(/OCR ran on this PDF/i)).not.toBeInTheDocument()
+  })
+
+  it('rejects an explicit over-limit page range in batch mode without a client page count', async () => {
+    render(<ExtractTextPage />)
+    const dropzone = screen.getByRole('button', { name: /drop/i })
+    fireEvent.drop(dropzone, {
+      dataTransfer: {
+        files: [
+          new File(['%PDF-1.4 a'], 'batch-a.pdf', { type: 'application/pdf' }),
+          new File(['%PDF-1.4 b'], 'batch-b.pdf', { type: 'application/pdf' }),
+        ],
+        types: ['Files'],
+      },
+    })
+    expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Always OCR' }))
+    const pagesInput = await screen.findByLabelText(/Page range/i)
+    fireEvent.change(pagesInput, { target: { value: '1-101' } })
+
+    expect(
+      await screen.findByText('Selected 101 pages. Pick a range of 100 or fewer.'),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Process 2 files/i })).toBeDisabled()
   })
 })

@@ -963,7 +963,6 @@ export default function ToolShell({
       onFileAccepted,
       onFilesAccepted,
       route,
-      onBatchEscalate,
     ],
   )
 
@@ -1408,10 +1407,8 @@ export default function ToolShell({
       route,
       onBatchEscalate,
       title,
-      route,
       onFileAccepted,
       onFilesAccepted,
-      onBatchEscalate,
       editorMode,
     ],
   )

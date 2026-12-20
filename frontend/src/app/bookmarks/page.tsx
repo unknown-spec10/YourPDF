@@ -29,6 +29,7 @@ import ToolShell from '@/components/tool/ToolShell'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
+import { useUndoRedoShortcuts } from '@/hooks/useUndoRedoShortcuts'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import {
   MAX_BOOKMARKS,
@@ -57,19 +58,17 @@ import {
   type BookmarkItem,
   type DropPosition,
 } from '@/lib/bookmarks'
+import {
+  createHistoryState,
+  pushHistoryState,
+  redoHistoryState,
+  resetHistoryState,
+  undoHistoryState,
+  type HistoryState,
+} from '@/lib/history'
 import { networkErrorMessage, parseJobError } from '@/lib/job-errors'
 
-interface HistoryState {
-  past: BookmarkItem[][]
-  present: BookmarkItem[]
-  future: BookmarkItem[][]
-}
-
-const INITIAL_HISTORY: HistoryState = {
-  past: [],
-  present: [],
-  future: [],
-}
+const INITIAL_HISTORY: HistoryState<BookmarkItem[]> = createHistoryState<BookmarkItem[]>([])
 
 interface BookmarkApplyArgs {
   file: File
@@ -79,14 +78,6 @@ interface BookmarkApplyArgs {
 const bookmarkApplySubmitter = ({ file, bookmarks }: BookmarkApplyArgs) =>
   submitJob('/api/v1/bookmarks/apply', buildSingleFileFormData(file, { bookmarks }))
 
-function isEditableKeyboardTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false
-  if (target.closest('dialog[open]')) return true
-  if (target.isContentEditable || target.closest('[contenteditable="true"]')) return true
-  const tag = target.tagName
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
-}
-
 export default function BookmarksPage() {
   const [file, setFile] = useState<File | null>(null)
   const [inspectData, setInspectData] = useState<BookmarkInspectResponse | null>(null)
@@ -94,7 +85,7 @@ export default function BookmarksPage() {
   const [inspectError, setInspectError] = useState<string | null>(null)
   const [inspectErrorCode, setInspectErrorCode] = useState<string | null>(null)
 
-  const [history, setHistory] = useState<HistoryState>(INITIAL_HISTORY)
+  const [history, setHistory] = useState<HistoryState<BookmarkItem[]>>(INITIAL_HISTORY)
   const [initialSignature, setInitialSignature] = useState<string>('[]')
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set())
@@ -110,7 +101,6 @@ export default function BookmarksPage() {
   const inspectAbortRef = useRef<AbortController | null>(null)
   const nextIdRef = useRef(1)
   const autoMenuRef = useRef<HTMLDivElement>(null)
-  const lastEditKeyRef = useRef<string | null>(null)
   const titleInputRefs = useRef<Map<string, HTMLInputElement>>(new Map())
 
   const items = history.present
@@ -124,53 +114,22 @@ export default function BookmarksPage() {
   const createId = useCallback(() => `bm-${nextIdRef.current++}`, [])
 
   const pushHistory = useCallback((nextItems: BookmarkItem[], coalesceKey?: string) => {
-    setHistory((prev) => {
-      if (coalesceKey && lastEditKeyRef.current === coalesceKey && prev.past.length > 0) {
-        return {
-          ...prev,
-          present: nextItems,
-          future: [],
-        }
-      }
-      lastEditKeyRef.current = coalesceKey ?? null
-      const nextPast = [...prev.past, prev.present]
-      if (nextPast.length > MAX_BOOKMARK_HISTORY) {
-        nextPast.shift()
-      }
-      return {
-        past: nextPast,
-        present: nextItems,
-        future: [],
-      }
-    })
+    setHistory((prev) =>
+      pushHistoryState(prev, nextItems, {
+        maxSteps: MAX_BOOKMARK_HISTORY,
+        coalesceKey: coalesceKey ?? null,
+      }),
+    )
     setSubmitValidationError(null)
   }, [])
 
   const handleUndo = useCallback(() => {
-    lastEditKeyRef.current = null
-    setHistory((prev) => {
-      if (prev.past.length === 0) return prev
-      const previous = prev.past[prev.past.length - 1]
-      return {
-        past: prev.past.slice(0, -1),
-        present: previous,
-        future: [prev.present, ...prev.future],
-      }
-    })
+    setHistory((prev) => undoHistoryState(prev, { maxSteps: MAX_BOOKMARK_HISTORY }))
     setSubmitValidationError(null)
   }, [])
 
   const handleRedo = useCallback(() => {
-    lastEditKeyRef.current = null
-    setHistory((prev) => {
-      if (prev.future.length === 0) return prev
-      const [next, ...rest] = prev.future
-      return {
-        past: [...prev.past, prev.present],
-        present: next,
-        future: rest,
-      }
-    })
+    setHistory((prev) => redoHistoryState(prev, { maxSteps: MAX_BOOKMARK_HISTORY }))
     setSubmitValidationError(null)
   }, [])
 
@@ -188,7 +147,6 @@ export default function BookmarksPage() {
       setAutoMenuOpen(false)
       setZoomOpen(false)
       setCollapsedIds(new Set())
-      lastEditKeyRef.current = null
 
       try {
         const res = await submitJob(
@@ -218,7 +176,7 @@ export default function BookmarksPage() {
           })),
         )
         setInspectData(payload)
-        setHistory({ past: [], present: loaded, future: [] })
+        setHistory(resetHistoryState(loaded))
         setInitialSignature(bookmarksSignature(loaded))
         if (loaded.length > 0) {
           setSelectedId(loaded[0].id)
@@ -266,24 +224,11 @@ export default function BookmarksPage() {
     }
   }, [autoMenuOpen])
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (isEditableKeyboardTarget(event.target)) return
-      if (!(event.metaKey || event.ctrlKey)) return
-      const key = event.key.toLowerCase()
-      if (key === 'z' && !event.shiftKey && canUndo) {
-        event.preventDefault()
-        handleUndo()
-      } else if ((key === 'z' && event.shiftKey) || key === 'y') {
-        if (canRedo) {
-          event.preventDefault()
-          handleRedo()
-        }
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [canUndo, canRedo, handleUndo, handleRedo])
+  useUndoRedoShortcuts({
+    onUndo: handleUndo,
+    onRedo: handleRedo,
+    enabled: Boolean(file) && !job.isDone && !job.isSubmitting && !zoomOpen,
+  })
 
   const handleFileAccepted = useCallback(
     (nextFile: File) => {
@@ -312,7 +257,6 @@ export default function BookmarksPage() {
     setZoomOpen(false)
     setAutoMenuOpen(false)
     setSubmitValidationError(null)
-    lastEditKeyRef.current = null
     job.reset()
   }, [job])
 

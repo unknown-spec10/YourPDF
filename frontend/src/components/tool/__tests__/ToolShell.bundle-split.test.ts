@@ -58,6 +58,11 @@ describe('ToolShell bundle-split guardrails', () => {
     }
   })
 
+  it('BatchQueuePanel.tsx does not statically import lib/tools', () => {
+    const imports = extractStaticValueImports(readSource('src/components/tool/BatchQueuePanel.tsx'))
+    expect(imports).not.toContain('@/lib/tools')
+  })
+
   it('useToolHandoffs.ts does not statically import lib/tools', () => {
     const imports = extractStaticValueImports(readSource('src/hooks/useToolHandoffs.ts'))
     expect(imports).not.toContain('@/lib/tools')
@@ -68,10 +73,13 @@ describe('ToolShell bundle-split guardrails', () => {
     expect(imports).not.toContain('@/lib/tools')
   })
 
-  it('PdfPagePreview.tsx and InlinePdfUnlockCard.tsx do not statically import lib/tools', () => {
-    expect(
-      extractStaticValueImports(readSource('src/components/pdf/PdfPagePreview.tsx')),
-    ).not.toContain('@/lib/tools')
+  it('PdfPagePreview.tsx and InlinePdfUnlockCard.tsx do not statically import lib/tools or unneeded routing modules', () => {
+    const previewImports = extractStaticValueImports(
+      readSource('src/components/pdf/PdfPagePreview.tsx'),
+    )
+    expect(previewImports).not.toContain('@/lib/tools')
+    expect(previewImports).not.toContain('@/components/AppLink')
+    expect(previewImports).not.toContain('@/lib/toolRoutes')
     expect(
       extractStaticValueImports(readSource('src/components/pdf/InlinePdfUnlockCard.tsx')),
     ).not.toContain('@/lib/tools')

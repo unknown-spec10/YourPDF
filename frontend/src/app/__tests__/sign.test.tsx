@@ -1488,6 +1488,12 @@ describe('Sign PDF mobile viewport workflows (< 1024px)', () => {
     expect(editBtn).toBeInTheDocument()
     expect(deleteBtn).toBeInTheDocument()
 
+    // All interactive mobile quick-bar buttons include focus-visible rings
+    const quickBar = screen.getByTestId('sign-mobile-quick-bar')
+    for (const button of within(quickBar).getAllByRole('button')) {
+      expect(button).toHaveClass('focus-visible:ring-2', 'focus-visible:ring-accent')
+    }
+
     // Tapping Edit opens MobileSettingsSheet and focuses the Selected field section
     const sheet = screen.getByTestId('mobile-settings-sheet')
     fireEvent.click(editBtn)

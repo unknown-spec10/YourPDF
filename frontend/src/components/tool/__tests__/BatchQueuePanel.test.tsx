@@ -56,7 +56,7 @@ function createBatchJob(overrides: Partial<BatchJob> = {}): BatchJob {
     hasUnprotectedResults: false,
     addFiles: vi.fn(),
     removeFile: vi.fn(),
-    replaceFile: vi.fn((_id: string, _file: File) => true),
+    replaceFile: vi.fn<(id: string, file: File) => boolean>(() => true),
     start: vi.fn().mockResolvedValue(undefined),
     cancel: vi.fn(),
     retryItems: vi.fn().mockResolvedValue(undefined),
@@ -184,7 +184,7 @@ describe('BatchQueuePanel', () => {
       json: async () => ({}),
     })
 
-    const replaceFile = vi.fn((_id: string, _file: File) => true)
+    const replaceFile = vi.fn<(id: string, file: File) => boolean>(() => true)
     const retryItem = vi.fn().mockResolvedValue(undefined)
     const batchJob = createBatchJob({ replaceFile, retryItem })
 
@@ -251,7 +251,7 @@ describe('BatchQueuePanel', () => {
     )
     const fileA = new File(['%PDF-1.4'], 'alpha.pdf', { type: 'application/pdf' })
     const lockedFile = new File(['%PDF-1.4'], 'beta.pdf', { type: 'application/pdf' })
-    const replaceFile = vi.fn((_id: string, _file: File) => true)
+    const replaceFile = vi.fn<(id: string, file: File) => boolean>(() => true)
     const retryItem = vi.fn().mockResolvedValue(undefined)
     const retryItems = vi.fn().mockResolvedValue(undefined)
     const makeJob = (isRunning: boolean) =>
@@ -326,7 +326,7 @@ describe('BatchQueuePanel', () => {
     )
     const fileA = new File(['%PDF-1.4 a'], 'alpha.pdf', { type: 'application/pdf' })
     const lockedFile = new File(['%PDF-1.4'], 'beta.pdf', { type: 'application/pdf' })
-    const replaceFile = vi.fn((_id: string, _file: File) => true)
+    const replaceFile = vi.fn<(id: string, file: File) => boolean>(() => true)
     const retryItem = vi.fn().mockResolvedValue(undefined)
     const retryItems = vi.fn().mockResolvedValue(undefined)
     const makeJob = (betaStatus: BatchItem['status'], isRunning: boolean) =>
@@ -430,7 +430,7 @@ describe('BatchQueuePanel', () => {
       )
 
     const callOrder: string[] = []
-    const replaceFile = vi.fn((id: string, _file: File) => {
+    const replaceFile = vi.fn<(id: string, file: File) => boolean>((id) => {
       callOrder.push(`replace:${id}`)
       return true
     })
@@ -562,7 +562,7 @@ describe('BatchQueuePanel', () => {
         }),
       )
 
-    const replaceFile = vi.fn((_id: string, _file: File) => true)
+    const replaceFile = vi.fn<(id: string, file: File) => boolean>(() => true)
     const retryItems = vi.fn().mockResolvedValue(undefined)
     const retryItem = vi.fn().mockResolvedValue(undefined)
     const file1 = new File(['%PDF-1.4 1'], 'first.pdf', { type: 'application/pdf' })
@@ -679,7 +679,7 @@ describe('BatchQueuePanel', () => {
       }),
     )
 
-    const replaceFile = vi.fn((_id: string, _file: File) => true)
+    const replaceFile = vi.fn<(id: string, file: File) => boolean>(() => true)
     const retryItems = vi.fn().mockResolvedValue(undefined)
     const file1 = new File(['%PDF-1.4 1'], 'first.pdf', { type: 'application/pdf' })
     const file2 = new File(['%PDF-1.4 2'], 'second.pdf', { type: 'application/pdf' })
@@ -778,7 +778,7 @@ describe('BatchQueuePanel', () => {
     const fileA = new File(['%PDF-1.4 a'], 'alpha.pdf', { type: 'application/pdf' })
     const lockedFile = new File(['%PDF-1.4'], 'beta.pdf', { type: 'application/pdf' })
     const replaceFile = vi
-      .fn((_id: string, _file: File) => true)
+      .fn<(id: string, file: File) => boolean>(() => true)
       .mockReturnValueOnce(false)
       .mockReturnValue(true)
     const retryItems = vi.fn().mockResolvedValue(undefined)
@@ -864,7 +864,7 @@ describe('BatchQueuePanel', () => {
       json: async () => ({}),
     })
 
-    const replaceFile = vi.fn((_id: string, _file: File) => true)
+    const replaceFile = vi.fn<(id: string, file: File) => boolean>(() => true)
     const retryItem = vi.fn().mockResolvedValue(undefined)
     const lockedFile = new File(['%PDF-1.4'], 'locked.pdf', { type: 'application/pdf' })
     const batchJob = createBatchJob({

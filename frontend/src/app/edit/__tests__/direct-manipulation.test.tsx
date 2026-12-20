@@ -554,4 +554,117 @@ describe('EditPdfPage direct manipulation, synced inspector, clamped popovers, a
     const staticText = within(screen.getByTestId('mock-pdf-viewer')).getByText('Scaled text')
     expect(staticText.style.fontSize).toBe(expectedCqw)
   })
+
+  it('unifies resizable overlay selection, inline editing isolation, keyboard suppression, and resize handles across rect, image, and textbox', async () => {
+    class MockImage {
+      naturalWidth = 120
+      naturalHeight = 60
+      width = 120
+      height = 60
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      set src(_value: string) {
+        queueMicrotask(() => this.onload?.())
+      }
+    }
+    vi.stubGlobal('Image', MockImage)
+    const createObjectUrlSpy = vi.fn(() => 'blob:mock-image')
+    const revokeObjectUrlSpy = vi.fn()
+    const originalCreateObjectURL = URL.createObjectURL
+    const originalRevokeObjectURL = URL.revokeObjectURL
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      writable: true,
+      value: createObjectUrlSpy,
+    })
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      writable: true,
+      value: revokeObjectUrlSpy,
+    })
+
+    try {
+      await renderLoadedEditPage()
+
+      // 1. Add a rectangle
+      fireEvent.click(screen.getByRole('button', { name: 'Shape' }))
+      act(() => {
+        viewerBridge.latestProps?.onDrawBox?.(0, { x0: 0.1, y0: 0.15, x1: 0.3, y1: 0.25 })
+      })
+
+      // 2. Upload an image
+      const imageInput = screen.getByLabelText('Upload image to PDF') as HTMLInputElement
+      const pngFile = new File(['png-bytes'], 'stamp.png', { type: 'image/png' })
+      fireEvent.change(imageInput, { target: { files: [pngFile] } })
+      const imageGroup = await screen.findByRole('group', { name: 'Image stamp.png on page 1' })
+      expect(imageGroup).toHaveClass('select-none')
+      expect(imageGroup).toHaveAttribute('data-selected', 'true')
+      expect(within(imageGroup).getByTestId('resize-handle-nw')).toBeInTheDocument()
+      expect(within(imageGroup).getByTestId('resize-handle-ne')).toBeInTheDocument()
+      expect(within(imageGroup).getByTestId('resize-handle-sw')).toBeInTheDocument()
+      expect(within(imageGroup).getByTestId('resize-handle-se')).toBeInTheDocument()
+
+      // 3. Draw a textbox (enters inline edit immediately)
+      fireEvent.click(screen.getByRole('button', { name: 'Text' }))
+      act(() => {
+        viewerBridge.latestProps?.onDrawBox?.(0, { x0: 0.2, y0: 0.5, x1: 0.7, y1: 0.6 })
+      })
+
+      const textboxGroup = screen.getByRole('group', { name: /Text box on page 1/i })
+      expect(screen.getByRole('textbox', { name: 'Edit text box on page 1' })).toBeInTheDocument()
+      expect(textboxGroup).toHaveAttribute('data-selected', 'true')
+      expect(textboxGroup).toHaveClass('pointer-events-auto', 'cursor-text')
+      expect(textboxGroup).not.toHaveClass('touch-none')
+      expect(within(textboxGroup).getByTestId('resize-handle-nw')).toBeInTheDocument()
+      expect(within(textboxGroup).getByTestId('resize-handle-se')).toBeInTheDocument()
+
+      // Clicking the editing textbox must NOT clear editingTextId
+      fireEvent.click(textboxGroup)
+      expect(screen.getByRole('textbox', { name: 'Edit text box on page 1' })).toBeInTheDocument()
+
+      // Keyboard movement and pointer move drag are suppressed while editing
+      const textboxLeftBefore = textboxGroup.style.left
+      fireEvent.keyDown(textboxGroup, { key: 'ArrowRight' })
+      expect(textboxGroup.style.left).toBe(textboxLeftBefore)
+      fireEvent.pointerDown(textboxGroup, { clientX: 150, clientY: 420, pointerId: 7, button: 0 })
+      fireEvent.pointerMove(textboxGroup, { clientX: 240, clientY: 460, pointerId: 7 })
+      fireEvent.pointerUp(textboxGroup, { clientX: 240, clientY: 460, pointerId: 7 })
+      expect(textboxGroup.style.left).toBe(textboxLeftBefore)
+
+      // Clicking rect clears editingTextId and renders CornerResizeHandles on rect
+      const rectGroup = screen.getByRole('group', { name: 'Rectangle on page 1' })
+      fireEvent.click(rectGroup)
+      expect(
+        screen.queryByRole('textbox', { name: 'Edit text box on page 1' }),
+      ).not.toBeInTheDocument()
+      expect(rectGroup).toHaveAttribute('data-selected', 'true')
+      expect(within(rectGroup).getByTestId('resize-handle-nw')).toBeInTheDocument()
+      expect(within(rectGroup).getByTestId('resize-handle-ne')).toBeInTheDocument()
+      expect(within(rectGroup).getByTestId('resize-handle-sw')).toBeInTheDocument()
+      expect(within(rectGroup).getByTestId('resize-handle-se')).toBeInTheDocument()
+
+      // Double-clicking textbox re-enters inline editing; clicking image clears editingTextId
+      fireEvent.doubleClick(textboxGroup)
+      expect(screen.getByRole('textbox', { name: 'Edit text box on page 1' })).toBeInTheDocument()
+      fireEvent.click(imageGroup)
+      expect(
+        screen.queryByRole('textbox', { name: 'Edit text box on page 1' }),
+      ).not.toBeInTheDocument()
+      expect(imageGroup).toHaveAttribute('data-selected', 'true')
+      expect(within(imageGroup).getByTestId('resize-handle-nw')).toBeInTheDocument()
+      expect(within(imageGroup).getByTestId('resize-handle-se')).toBeInTheDocument()
+    } finally {
+      vi.unstubAllGlobals()
+      Object.defineProperty(URL, 'createObjectURL', {
+        configurable: true,
+        writable: true,
+        value: originalCreateObjectURL,
+      })
+      Object.defineProperty(URL, 'revokeObjectURL', {
+        configurable: true,
+        writable: true,
+        value: originalRevokeObjectURL,
+      })
+    }
+  })
 })

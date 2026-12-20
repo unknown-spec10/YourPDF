@@ -3,6 +3,8 @@ export const PDF_ENCRYPTION_PROBE_SLICE_BYTES = 64 * 1024
 export type PdfSliceProbeOutcome = 'unencrypted' | 'needs-fallback'
 
 const PDF_HEADER_SCAN_LIMIT = 1024
+// Bounded-slice heuristic: /Encrypt must appear complete inside an inspected slice; standard
+// trailers keep the reference near the end, and ambiguous structure falls back to PDF.js.
 const ENCRYPT_TOKEN_RE = /\/Encrypt(?=[\s()<>\[\]{}\/%]|$)/
 const STARTXREF_TOKEN_RE = /\bstartxref\b/
 const TRAILER_TOKEN_RE = /\btrailer\b/

@@ -149,6 +149,23 @@ describe('probePdfEncryptionSlice', () => {
     expect(bytesRead()).toBe(PDF_ENCRYPTION_PROBE_SLICE_BYTES)
   })
 
+  it('detects /Encrypt token ending exactly at the head slice boundary', async () => {
+    const prefix = '%PDF-1.7\n'
+    const padding = ' '.repeat(
+      PDF_ENCRYPTION_PROBE_SLICE_BYTES - prefix.length - '/Encrypt'.length,
+    )
+    const headText = `${prefix}${padding}/Encrypt`
+    expect(headText.length).toBe(PDF_ENCRYPTION_PROBE_SLICE_BYTES)
+    const { file } = makeSyntheticLargePdfFile(
+      'head-boundary.pdf',
+      5 * 1024 * 1024,
+      headText,
+      '\ntrailer << /Size 4 /Root 1 0 R >>\nstartxref\n1000\n%%EOF\n',
+    )
+
+    expect(await probePdfEncryptionSlice(file)).toBe('needs-fallback')
+  })
+
   it('returns needs-fallback for malformed, truncated, or empty files', async () => {
     const empty = new File([], 'empty.pdf', { type: 'application/pdf' })
     const noHeader = new File(['not a pdf trailer startxref %%EOF'], 'bad.pdf', {

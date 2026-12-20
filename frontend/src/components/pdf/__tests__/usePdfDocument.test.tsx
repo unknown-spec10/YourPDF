@@ -1134,6 +1134,93 @@ describe('usePdfPageCount and usePdfPageCountsWithStatus', () => {
     await flushMicrotasks()
   })
 
+  it('cancels a removed in-flight probe without aborting a surviving probe', async () => {
+    const passwordErr = Object.assign(new Error('No password given'), {
+      name: 'PasswordException',
+    })
+    const deferredA = createDeferred<PDFDocumentProxy>()
+    const deferredB = createDeferred<PDFDocumentProxy>()
+    const destroys: Record<string, ReturnType<typeof vi.fn>> = {}
+
+    pdf.getDocument.mockImplementation(({ data }: { data: Uint8Array }) => {
+      const text = new TextDecoder().decode(data)
+      const id = text.includes('probeA') ? 'A' : 'B'
+      const destroy = vi.fn()
+      destroys[id] = destroy
+      return { promise: (id === 'A' ? deferredA : deferredB).promise, destroy }
+    })
+
+    const fileA = new File(
+      ['%PDF-1.7\n% probeA\ntrailer << /Encrypt 3 0 R >>\nstartxref\n10\n%%EOF'],
+      'probe-a.pdf',
+      { type: 'application/pdf' },
+    )
+    const fileB = new File(
+      ['%PDF-1.7\n% probeB\ntrailer << /Encrypt 3 0 R >>\nstartxref\n10\n%%EOF'],
+      'probe-b.pdf',
+      { type: 'application/pdf' },
+    )
+
+    const { result, rerender, unmount } = renderHook(
+      ({ files }: { files: File[] }) => usePdfEncryptedFiles(files, true),
+      { initialProps: { files: [fileA, fileB] } },
+    )
+
+    await waitFor(() => expect(pdf.getDocument).toHaveBeenCalledTimes(2))
+    rerender({ files: [fileB] })
+    await flushMicrotasks()
+
+    expect(destroys.A).toHaveBeenCalledTimes(1)
+    expect(destroys.B).not.toHaveBeenCalled()
+
+    await act(async () => {
+      deferredA.resolve(makeFakeDoc(1))
+      deferredB.reject(passwordErr)
+      await deferredB.promise.catch(() => undefined)
+    })
+    await waitFor(() => expect(result.current.has(fileB)).toBe(true))
+    expect(result.current.has(fileA)).toBe(false)
+    expect(pdf.getDocument).toHaveBeenCalledTimes(2)
+
+    unmount()
+    await flushMicrotasks()
+  })
+
+  it('keeps a shared in-flight probe alive when one of two subscribers unmounts', async () => {
+    const passwordErr = Object.assign(new Error('No password given'), {
+      name: 'PasswordException',
+    })
+    const deferred = createDeferred<PDFDocumentProxy>()
+    const destroy = vi.fn()
+    pdf.getDocument.mockReturnValue({ promise: deferred.promise, destroy })
+
+    const shared = new File(
+      ['%PDF-1.7\ntrailer << /Encrypt 4 0 R >>\nstartxref\n10\n%%EOF'],
+      'shared-inflight.pdf',
+      { type: 'application/pdf' },
+    )
+
+    const callerA = renderHook(() => usePdfEncryptedFiles([shared], true))
+    await waitFor(() => expect(pdf.getDocument).toHaveBeenCalledTimes(1))
+    const callerB = renderHook(() => usePdfEncryptedFiles([shared], true))
+    await flushMicrotasks()
+    expect(pdf.getDocument).toHaveBeenCalledTimes(1)
+
+    callerA.unmount()
+    await flushMicrotasks()
+    expect(destroy).not.toHaveBeenCalled()
+
+    await act(async () => {
+      deferred.reject(passwordErr)
+      await deferred.promise.catch(() => undefined)
+    })
+    await waitFor(() => expect(callerB.result.current.has(shared)).toBe(true))
+    expect(pdf.getDocument).toHaveBeenCalledTimes(1)
+
+    callerB.unmount()
+    await flushMicrotasks()
+  })
+
   it('shares the module-level WeakMap cache across callers, skips non-PDFs without reading bytes, and cancels removed/disabled probes', async () => {
     const passwordErr = Object.assign(new Error('No password given'), {
       name: 'PasswordException',

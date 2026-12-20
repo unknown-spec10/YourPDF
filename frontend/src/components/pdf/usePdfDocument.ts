@@ -6,6 +6,7 @@ import { getBlobForObjectUrl, getObjectUrlForBlob } from '@/hooks/useObjectUrl'
 import { fetchServerPdfPageCount } from '@/lib/api'
 import { probePdfEncryptionSlice } from '@/lib/pdfEncryptionProbe'
 import { loadPdfjs, type PdfjsModule } from '@/lib/pdfjs'
+import { setCachedPdfMetadata, type PdfMetadataRecord } from '@/lib/pdfMetadataCache'
 
 /**
  * Anything PDF.js can open: a picked file, a blob, or an object URL.
@@ -47,6 +48,20 @@ interface CacheEntry {
 // unmount-and-remount reuses the in-flight load without tearing down the worker).
 const urlCache = new Map<string, CacheEntry>()
 const blobCache = new WeakMap<Blob, CacheEntry>()
+
+function resolveBlobForSource(source: NonNullPdfSource): Blob | null {
+  if (typeof source === 'string') {
+    return getBlobForObjectUrl(source) ?? null
+  }
+  return source
+}
+
+function recordSourceMetadata(source: NonNullPdfSource, record: PdfMetadataRecord): void {
+  const blob = resolveBlobForSource(source)
+  if (blob) {
+    setCachedPdfMetadata(blob, record)
+  }
+}
 
 function getCachedEntry(source: NonNullPdfSource): CacheEntry | undefined {
   if (typeof source === 'string') {
@@ -134,13 +149,25 @@ function acquireDocument(source: NonNullPdfSource): CacheEntry {
       loadingTask = getDocument({ data })
     }
     entry.loadingTask = loadingTask
-    const loaded = await loadingTask.promise
-    if (entry.disposed) {
-      destroyTask(entry)
-      throw new Error('Cancelled')
+    try {
+      const loaded = await loadingTask.promise
+      if (entry.disposed) {
+        destroyTask(entry)
+        throw new Error('Cancelled')
+      }
+      entry.doc = loaded
+      recordSourceMetadata(source, {
+        pageCount: normalizePageCount(loaded?.numPages),
+        isEncrypted: false,
+      })
+      return loaded
+    } catch (reason) {
+      const err = reason as { name?: string } | undefined
+      if (!entry.disposed && err?.name === 'PasswordException') {
+        recordSourceMetadata(source, { pageCount: null, isEncrypted: true })
+      }
+      throw reason
     }
-    entry.doc = loaded
-    return loaded
   }
 
   entry.promise = load()
@@ -724,7 +751,7 @@ interface HookProbeSubscription {
   unsubscribe: () => void
 }
 
-const ENCRYPTION_PROBE_CONCURRENCY = 2
+export const ENCRYPTION_PROBE_CONCURRENCY = 2
 const encryptionResultCache = new WeakMap<File, Promise<boolean>>()
 const inFlightEncryptionProbes = new WeakMap<File, InFlightEncryptionProbe>()
 const encryptionProbeQueue: InFlightEncryptionProbe[] = []

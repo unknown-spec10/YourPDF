@@ -4,7 +4,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronLeft, ChevronRight, Hash, ZoomIn } from 'lucide-react'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
-import { usePdfPageCount } from '@/components/pdf/usePdfDocument'
+import {
+  ENCRYPTION_PROBE_CONCURRENCY,
+  usePdfPageCount,
+} from '@/components/pdf/usePdfDocument'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import MobileQuickBar, { MobileQuickPill } from '@/components/tool/MobileQuickBar'
 import ToolShell from '@/components/tool/ToolShell'
@@ -180,6 +183,125 @@ function filenameStem(name?: string | null): string {
 }
 
 const TOKEN_REGEX = /\{(?:n(?::0(?:10|[1-9])d)?|total|bates|date|filename|file_n)\}/g
+const PAGE_SEQUENCE_TOKEN_REGEX = /\{(?:n(?::0(?:10|[1-9])d)?|total|bates)\}/
+
+function hasPageSequenceToken(slots: Partial<SlotMap>): boolean {
+  return Object.values(slots).some(
+    (template) => typeof template === 'string' && PAGE_SEQUENCE_TOKEN_REGEX.test(template),
+  )
+}
+
+function createAbortError(): DOMException {
+  return new DOMException('The operation was aborted.', 'AbortError')
+}
+
+interface PageCountWaiter {
+  signal?: AbortSignal
+  onAbort?: () => void
+  resolve: (count: number | null) => void
+  reject: (reason: unknown) => void
+}
+
+interface PageCountPoolTask {
+  file: File
+  controller: AbortController
+  waiters: Set<PageCountWaiter>
+  settled: boolean
+}
+
+function createBoundedPageCountPool(
+  cache: Map<File, number | null>,
+  concurrency: number,
+) {
+  const inFlight = new Map<File, PageCountPoolTask>()
+  const queue: PageCountPoolTask[] = []
+  let activeCount = 0
+
+  const cancelTask = (task: PageCountPoolTask) => {
+    if (task.settled) return
+    task.settled = true
+    if (inFlight.get(task.file) === task) {
+      inFlight.delete(task.file)
+    }
+    const queueIndex = queue.indexOf(task)
+    if (queueIndex !== -1) {
+      queue.splice(queueIndex, 1)
+    }
+    task.controller.abort()
+  }
+
+  const pump = () => {
+    while (activeCount < concurrency && queue.length > 0) {
+      const task = queue.shift()!
+      if (task.settled || task.waiters.size === 0) continue
+      activeCount += 1
+      void pdfPageCount(task.file, task.controller.signal)
+        .catch(() => null)
+        .then((count) => {
+          const aborted = task.settled || task.controller.signal.aborted
+          if (!aborted) {
+            task.settled = true
+            if (inFlight.get(task.file) === task) {
+              inFlight.delete(task.file)
+            }
+            cache.set(task.file, count)
+            for (const waiter of task.waiters) {
+              if (waiter.signal && waiter.onAbort) {
+                waiter.signal.removeEventListener('abort', waiter.onAbort)
+              }
+              waiter.resolve(count)
+            }
+            task.waiters.clear()
+          }
+        })
+        .finally(() => {
+          activeCount -= 1
+          pump()
+        })
+    }
+  }
+
+  return (file: File, signal?: AbortSignal): Promise<number | null> => {
+    if (signal?.aborted) {
+      return Promise.reject(createAbortError())
+    }
+    if (cache.has(file)) {
+      return Promise.resolve(cache.get(file) ?? null)
+    }
+
+    let task = inFlight.get(file)
+    if (!task) {
+      task = {
+        file,
+        controller: new AbortController(),
+        waiters: new Set(),
+        settled: false,
+      }
+      inFlight.set(file, task)
+      queue.push(task)
+    }
+
+    const boundTask = task
+    const resultPromise = new Promise<number | null>((resolve, reject) => {
+      const waiter: PageCountWaiter = { signal, resolve, reject }
+      if (signal) {
+        const onAbort = () => {
+          if (!boundTask.waiters.delete(waiter)) return
+          reject(createAbortError())
+          if (boundTask.waiters.size === 0 && !boundTask.settled) {
+            cancelTask(boundTask)
+          }
+        }
+        waiter.onAbort = onAbort
+        signal.addEventListener('abort', onAbort, { once: true })
+      }
+      boundTask.waiters.add(waiter)
+    })
+
+    pump()
+    return resultPromise
+  }
+}
 
 function formatStampTokens(
   template: string,
@@ -297,7 +419,10 @@ export default function AddPageNumbersPage() {
   const [formError, setFormError] = useState<string | null>(null)
   const [isZoomOpen, setIsZoomOpen] = useState(false)
   const zoneInputRef = useRef<HTMLInputElement | null>(null)
-  const pageCountCacheRef = useRef<Map<File, Promise<number | null>>>(new Map())
+  const pageCountCacheRef = useRef<Map<File, number | null>>(new Map())
+  const pageCountPoolRef = useRef<((file: File, signal?: AbortSignal) => Promise<number | null>) | null>(
+    null,
+  )
 
   const fileUrl = useObjectUrl(file)
   // Page count is advisory: the server validates the real selection.
@@ -500,13 +625,14 @@ export default function AddPageNumbersPage() {
     }
   }
 
-  const getFilePageCount = (target: File): Promise<number | null> => {
-    let promise = pageCountCacheRef.current.get(target)
-    if (!promise) {
-      promise = pdfPageCount(target).catch(() => null)
-      pageCountCacheRef.current.set(target, promise)
+  const getFilePageCount = (target: File, signal?: AbortSignal): Promise<number | null> => {
+    if (!pageCountPoolRef.current) {
+      pageCountPoolRef.current = createBoundedPageCountPool(
+        pageCountCacheRef.current,
+        ENCRYPTION_PROBE_CONCURRENCY,
+      )
     }
-    return promise
+    return pageCountPoolRef.current(target, signal)
   }
 
   const buildBatchFormData = async (
@@ -515,7 +641,7 @@ export default function AddPageNumbersPage() {
   ): Promise<FormData> => {
     const options = getPageNumberOptions()
     const fileN = safeFileStartNumber + context.index
-    if (!continuousBates) {
+    if (!continuousBates || !hasPageSequenceToken(options.slots)) {
       setBatchSkippedFiles((prev) => (prev.length === 0 ? prev : []))
       return buildSingleFileFormData(
         batchFile,
@@ -523,7 +649,12 @@ export default function AddPageNumbersPage() {
       )
     }
 
-    const counts = await Promise.all(context.files.map((item) => getFilePageCount(item)))
+    const counts = await Promise.all(
+      context.files.map((item) => getFilePageCount(item, context.signal)),
+    )
+    if (context.signal?.aborted) {
+      throw createAbortError()
+    }
     const skippedNames = context.files
       .filter((_item, idx) => counts[idx] === null)
       .map((item) => item.name)

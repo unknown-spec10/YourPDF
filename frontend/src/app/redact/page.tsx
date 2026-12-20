@@ -25,7 +25,6 @@ import {
   MIN_RECT_SIZE,
   clampNormalizedRect,
   createCenteredNormalizedRect,
-  isEditableElement,
   moveNormalizedRect,
   resizeNormalizedRect,
   resizeNormalizedRectCorner,
@@ -47,7 +46,16 @@ import SegmentedControl from '@/components/tool/SegmentedControl'
 import { detailToMessage, messageForStatus, useFileJob } from '@/hooks/useFileJob'
 import { useMobileDrawerFocus } from '@/hooks/useMobileDrawerFocus'
 import { useToolHandoffs } from '@/hooks/useToolHandoffs'
+import { useUndoRedoShortcuts } from '@/hooks/useUndoRedoShortcuts'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
+import {
+  DEFAULT_MAX_HISTORY_STEPS,
+  createHistoryState,
+  pushHistoryState,
+  redoHistoryState,
+  undoHistoryState,
+  type HistoryState,
+} from '@/lib/history'
 
 // PDF.js and its viewer CSS are ~600 KB. The editor only exists after a file is chosen, so the
 // viewer chunk is loaded then instead of on the route's first paint.
@@ -85,16 +93,12 @@ interface PageOverlayData {
   tabbableId: string | null
 }
 
-type BoxState = {
-  present: RedactionBox[]
+const MAX_REDACTION_HISTORY = DEFAULT_MAX_HISTORY_STEPS
+
+type BoxState = HistoryState<RedactionBox[]> & {
   byPage: Map<number, RedactionBox[]>
   selectedBoxId: string | null
   pageOverlays: Map<number, PageOverlayData>
-  past: RedactionBox[][]
-  future: RedactionBox[][]
-  /** Gesture key of the last update (e.g. `move:<id>`); consecutive updates with
-   * the same key coalesce into one undo step instead of flooding history. */
-  coalesceKey: string | null
 }
 
 type BoxUpdatePatch = Partial<Pick<RedactionBox, 'page' | 'x0' | 'y0' | 'x1' | 'y1'>>
@@ -174,25 +178,19 @@ function buildPageOverlays(
 
 function reducer(state: BoxState, action: BoxAction): BoxState {
   const withDerived = (
-    present: RedactionBox[],
-    past: RedactionBox[][],
-    future: RedactionBox[][],
-    coalesceKey: string | null,
+    history: HistoryState<RedactionBox[]>,
     selectedBoxId: string | null,
   ): BoxState => {
     const byPage =
-      present === state.present
+      history.present === state.present
         ? state.byPage
-        : reuseUnchangedPageArrays(state.byPage, present)
-    const pageOverlays = buildPageOverlays(state.pageOverlays, byPage, present, selectedBoxId)
+        : reuseUnchangedPageArrays(state.byPage, history.present)
+    const pageOverlays = buildPageOverlays(state.pageOverlays, byPage, history.present, selectedBoxId)
     return {
-      present,
+      ...history,
       byPage,
       selectedBoxId,
       pageOverlays,
-      past,
-      future,
-      coalesceKey,
     }
   }
 
@@ -201,7 +199,13 @@ function reducer(state: BoxState, action: BoxAction): BoxState {
     coalesceKey: string | null = null,
     selectedBoxId: string | null = state.selectedBoxId,
   ): BoxState =>
-    withDerived(present, [...state.past, state.present], [], coalesceKey, selectedBoxId)
+    withDerived(
+      pushHistoryState(state, present, {
+        maxSteps: MAX_REDACTION_HISTORY,
+        coalesceKey,
+      }),
+      selectedBoxId,
+    )
 
   switch (action.type) {
     case 'add': {
@@ -238,14 +242,7 @@ function reducer(state: BoxState, action: BoxAction): BoxState {
         return { ...box, ...clamped, page: nextPage }
       })
       if (!changed) return state
-      const coalesceKey = action.coalesceKey ?? null
-      if (coalesceKey !== null && coalesceKey === state.coalesceKey) {
-        // Same gesture (key-repeat arrows, typing in a numeric field, repeated
-        // nudges): fold into the previous history entry instead of pushing a
-        // new past snapshot per keystroke.
-        return withDerived(next, state.past, [], coalesceKey, state.selectedBoxId)
-      }
-      return commit(next, coalesceKey)
+      return commit(next, action.coalesceKey ?? null)
     }
     case 'remove': {
       const nextSelected = state.selectedBoxId === action.id ? null : state.selectedBoxId
@@ -264,48 +261,33 @@ function reducer(state: BoxState, action: BoxAction): BoxState {
       ])
     case 'select':
       if (action.id === state.selectedBoxId) return state
-      return withDerived(state.present, state.past, state.future, state.coalesceKey, action.id)
+      return withDerived(state, action.id)
     case 'clear':
       if (!state.present.length) {
         if (state.selectedBoxId === null) return state
-        return withDerived(state.present, state.past, state.future, state.coalesceKey, null)
+        return withDerived(state, null)
       }
       return commit([], null, null)
     case 'reset':
       return INITIAL
     case 'undo': {
-      if (!state.past.length) return state
-      const previous = state.past[state.past.length - 1]
-      return withDerived(
-        previous,
-        state.past.slice(0, -1),
-        [state.present, ...state.future],
-        null,
-        state.selectedBoxId,
-      )
+      const nextHistory = undoHistoryState(state, { maxSteps: MAX_REDACTION_HISTORY })
+      if (nextHistory === state) return state
+      return withDerived(nextHistory, state.selectedBoxId)
     }
     case 'redo': {
-      if (!state.future.length) return state
-      const next = state.future[0]
-      return withDerived(
-        next,
-        [...state.past, state.present],
-        state.future.slice(1),
-        null,
-        state.selectedBoxId,
-      )
+      const nextHistory = redoHistoryState(state, { maxSteps: MAX_REDACTION_HISTORY })
+      if (nextHistory === state) return state
+      return withDerived(nextHistory, state.selectedBoxId)
     }
   }
 }
 
 const INITIAL: BoxState = {
-  present: EMPTY_BOXES,
+  ...createHistoryState(EMPTY_BOXES),
   byPage: EMPTY_BY_PAGE,
   selectedBoxId: null,
   pageOverlays: EMPTY_PAGE_OVERLAYS,
-  past: [],
-  future: [],
-  coalesceKey: null,
 }
 
 const MAX_CUSTOM_TERMS = 20
@@ -1090,20 +1072,19 @@ export default function RedactPage() {
     })
   }
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (isEditableElement(event.target)) return
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
-        event.preventDefault()
-        dispatch({ type: event.shiftKey ? 'redo' : 'undo' })
-      } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'y') {
-        event.preventDefault()
-        dispatch({ type: 'redo' })
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+  const handleUndoShortcut = useCallback(() => {
+    dispatch({ type: 'undo' })
   }, [])
+
+  const handleRedoShortcut = useCallback(() => {
+    dispatch({ type: 'redo' })
+  }, [])
+
+  useUndoRedoShortcuts({
+    onUndo: handleUndoShortcut,
+    onRedo: handleRedoShortcut,
+    enabled: Boolean(file) && !job.isDone && !job.isSubmitting && !ocrConfirmOpen,
+  })
 
   const renderPageOverlay = useCallback(
     (_pageIndex: number, width: number, height: number, data: unknown) => {

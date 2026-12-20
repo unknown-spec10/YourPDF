@@ -1,8 +1,14 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { useRef, useState } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { useMobileDrawerFocus } from '../useMobileDrawerFocus'
+
+const originalScrollIntoView = Element.prototype.scrollIntoView
+
+afterEach(() => {
+  Element.prototype.scrollIntoView = originalScrollIntoView
+})
 
 interface HarnessProps {
   initialOpen?: boolean

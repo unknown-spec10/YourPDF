@@ -1,4 +1,11 @@
 import type { NormalizedRect } from '@/components/pdf/PdfCanvasViewer'
+import {
+  createHistoryState,
+  pushHistoryState,
+  redoHistoryState,
+  undoHistoryState,
+  type HistoryState,
+} from '@/lib/history'
 
 export type EditWorkspaceMode = 'annotate' | 'forms'
 
@@ -215,12 +222,8 @@ export interface EditSnapshot {
   formValues: FormFieldValues
 }
 
-export interface EditHistoryState {
-  present: EditSnapshot
-  past: EditSnapshot[]
-  future: EditSnapshot[]
+export interface EditHistoryState extends HistoryState<EditSnapshot> {
   selectedId: string | null
-  coalesceKey: string | null
 }
 
 export type EditHistoryAction =
@@ -244,11 +247,8 @@ const MAX_HISTORY_STEPS = 100
 
 export function createInitialEditHistory(): EditHistoryState {
   return {
-    present: { annotations: [], formValues: {} },
-    past: [],
-    future: [],
+    ...createHistoryState<EditSnapshot>({ annotations: [], formValues: {} }),
     selectedId: null,
-    coalesceKey: null,
   }
 }
 
@@ -260,19 +260,13 @@ export function editHistoryReducer(
     nextPresent: EditSnapshot,
     selectedId: string | null = state.selectedId,
     coalesceKey: string | null = null,
-  ): EditHistoryState => {
-    const past =
-      coalesceKey && state.coalesceKey === coalesceKey
-        ? state.past
-        : [...state.past.slice(-(MAX_HISTORY_STEPS - 1)), state.present]
-    return {
-      present: nextPresent,
-      past,
-      future: [],
-      selectedId,
+  ): EditHistoryState => ({
+    ...pushHistoryState(state, nextPresent, {
+      maxSteps: MAX_HISTORY_STEPS,
       coalesceKey,
-    }
-  }
+    }),
+    selectedId,
+  })
 
   switch (action.type) {
     case 'add-annotation': {
@@ -347,31 +341,26 @@ export function editHistoryReducer(
     }
 
     case 'undo': {
-      if (state.past.length === 0) return state
-      const previous = state.past[state.past.length - 1]
+      const nextHistory = undoHistoryState(state, { maxSteps: MAX_HISTORY_STEPS })
+      if (nextHistory === state) return state
       const selectedStillExists =
         state.selectedId !== null &&
-        previous.annotations.some((item) => item.id === state.selectedId)
+        nextHistory.present.annotations.some((item) => item.id === state.selectedId)
       return {
-        present: previous,
-        past: state.past.slice(0, -1),
-        future: [state.present, ...state.future],
+        ...nextHistory,
         selectedId: selectedStillExists ? state.selectedId : null,
-        coalesceKey: null,
       }
     }
 
     case 'redo': {
-      if (state.future.length === 0) return state
-      const next = state.future[0]
+      const nextHistory = redoHistoryState(state, { maxSteps: MAX_HISTORY_STEPS })
+      if (nextHistory === state) return state
       const selectedStillExists =
-        state.selectedId !== null && next.annotations.some((item) => item.id === state.selectedId)
+        state.selectedId !== null &&
+        nextHistory.present.annotations.some((item) => item.id === state.selectedId)
       return {
-        present: next,
-        past: [...state.past, state.present],
-        future: state.future.slice(1),
+        ...nextHistory,
         selectedId: selectedStillExists ? state.selectedId : null,
-        coalesceKey: null,
       }
     }
 

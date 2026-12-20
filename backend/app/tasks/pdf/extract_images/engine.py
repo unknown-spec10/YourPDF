@@ -15,7 +15,7 @@ from app.limits import (
     MAX_EXTRACTED_IMAGES,
     validate_source_pages,
 )
-from app.tasks.pdf.encrypted import EncryptedPdf
+from app.tasks.pdf.encrypted import open_unlocked
 from app.tasks.pdf.image_limits import (
     check_dimensions,
     ensure_xref_within_dimension_limits,
@@ -118,17 +118,8 @@ def extract(request: dict) -> ExtractionResult:
     if max_bytes <= 0:
         max_bytes = MAX_EXTRACTED_BYTES
 
+    doc = open_unlocked(input_path)
     try:
-        doc = pymupdf.open(input_path)
-    except Exception:
-        raise InvalidRequest(
-            "This file could not be read as a PDF. It may be corrupt or truncated."
-        )
-
-    try:
-        if doc.needs_pass and not doc.authenticate(""):
-            raise EncryptedPdf("Unlock this PDF before processing.")
-
         pages = _parse_watermark_pages(raw_pages, doc.page_count)
         validate_source_pages(len(pages), limit=max_pages)
 

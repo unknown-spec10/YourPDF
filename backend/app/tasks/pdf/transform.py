@@ -202,15 +202,16 @@ def organize_pdf_task(
     keep_output = False
 
     try:
-        for fp in resolved_paths:
+        readers: list[PdfReader] = [
             require_pypdf_unlocked(fp, "Unlock this PDF before organizing its pages.")
+            for fp in resolved_paths
+        ]
 
         writer = PdfWriter()
         signatures_invalidated = False
 
         if plan is not None:
             parsed_plan = parse_organize_plan(plan, len(resolved_paths))
-            readers = [PdfReader(fp) for fp in resolved_paths]
             signatures_invalidated = any(
                 has_digital_signature_reader(reader, fp)
                 for reader, fp in zip(readers, resolved_paths)
@@ -256,7 +257,7 @@ def organize_pdf_task(
         else:
             if not page_order:
                 raise InvalidRequest("Page order specification is required.")
-            reader = PdfReader(resolved_paths[0])
+            reader = readers[0]
             signatures_invalidated = has_digital_signature_reader(reader, resolved_paths[0])
             total_pages = len(reader.pages)
             # Validate before opening any output; malformed tokens raise
@@ -324,8 +325,8 @@ def _visual_crop_to_pdf_rect(
             # Disjoint existing CropBox: widening to the MediaBox would expose area the
             # cropbox-aware preview never showed. Refuse instead of silently widening.
             raise InvalidRequest(
-                "This PDF has an invalid CropBox that does not intersect its MediaBox "
-                "and cannot be cropped."
+                "This PDF has invalid page bounds and cannot be cropped. "
+                "Try repairing or re-saving the file before cropping."
             )
     else:
         bx0, by0, bx1, by1 = mb_x0, mb_y0, mb_x1, mb_y1

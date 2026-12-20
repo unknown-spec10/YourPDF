@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor , within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -491,7 +491,9 @@ describe('Compare page', () => {
     // 2. request error banner
     mocks.submitJob.mockRejectedValueOnce(new Error('network'))
     selectFileAt(0, new File(['%PDF-1.4'], 'old.pdf', { type: 'application/pdf' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Replace file' }))
     selectFileAt(1, new File(['%PDF-1.4'], 'new.pdf', { type: 'application/pdf' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Replace file' }))
     fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
 
     const errorAlert = await screen.findByRole('alert')
@@ -1042,10 +1044,12 @@ describe('Compare page', () => {
     ).length
     expect(textCallsAfter).toBe(textCallsBefore + 1)
 
-    // Populate entry-3, then click Start over.
+    // Populate entry-3, then click Start over and confirm.
     fireEvent.click(screen.getByRole('button', { name: /Visual Diff/ }))
     await screen.findByRole('img', { name: /Visual diff of page 1 and page 1/i })
     fireEvent.click(screen.getByRole('button', { name: 'Start over' }))
+    const confirmStartOver = screen.getAllByRole('button', { name: 'Start over' })
+    fireEvent.click(confirmStartOver[confirmStartOver.length - 1])
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:entry-3')
     ;(URL.revokeObjectURL as ReturnType<typeof vi.fn>).mockClear()
 
@@ -1276,6 +1280,8 @@ describe('Compare page', () => {
     render(<ComparePage />)
     selectFileAt(0, new File(['%PDF-1.4'], 'old.pdf', { type: 'application/pdf' }))
     selectFileAt(1, new File(['%PDF-1.4'], 'new.pdf', { type: 'application/pdf' }))
+    await screen.findByText('old.pdf')
+    await screen.findByText('new.pdf')
 
     // 1. Swap files mid-request
     fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
@@ -1290,6 +1296,7 @@ describe('Compare page', () => {
     fireEvent.click(screen.getByRole('button', { name: /Compare PDFs/ }))
     expect(screen.getByRole('progressbar', { name: 'Comparing PDFs…' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Remove Original PDF' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove file' }))
 
     expect(signals[1].aborted).toBe(true)
     expect(screen.getByRole('button', { name: /Compare PDFs/ })).toBeDisabled()
@@ -1461,6 +1468,8 @@ describe('Compare page', () => {
     })
 
     fireEvent.click(screen.getByRole('button', { name: 'Start over' }))
+    const confirmButtons = screen.getAllByRole('button', { name: 'Start over' })
+    fireEvent.click(confirmButtons[confirmButtons.length - 1])
     selectFileAt(0, new File(['%PDF-1.4'], 'old2.pdf', { type: 'application/pdf' }))
     selectFileAt(1, new File(['%PDF-1.4'], 'new2.pdf', { type: 'application/pdf' }))
     fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
@@ -1530,6 +1539,59 @@ describe('Compare page', () => {
     // Modified PDF remained loaded and Compare PDFs is now enabled.
     expect(screen.getByText('modified-open.pdf')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Compare PDFs/ })).toBeEnabled()
+  })
+
+  it('guards Remove file on the encrypted-file unlock card with confirmation', async () => {
+    const lockedOriginal = new File(['%PDF-locked'], 'locked-original.pdf', {
+      type: 'application/pdf',
+    })
+    const openModified = new File(['%PDF-open'], 'open-modified.pdf', {
+      type: 'application/pdf',
+    })
+
+    mocks.usePdfDocument.mockImplementation((source: unknown) => {
+      if (!source) {
+        return { doc: null, pageCount: 0, error: null, isEncrypted: false, loading: false }
+      }
+      if (source === lockedOriginal) {
+        return {
+          doc: null,
+          pageCount: 0,
+          error: 'This PDF is password-protected. Unlock it first before continuing.',
+          isEncrypted: true,
+          loading: false,
+        }
+      }
+      return {
+        doc: { numPages: 2 },
+        pageCount: 2,
+        error: null,
+        isEncrypted: false,
+        loading: false,
+      }
+    })
+
+    render(<ComparePage />)
+    selectFileAt(0, lockedOriginal)
+    selectFileAt(1, openModified)
+
+    const unlockCard = await screen.findByTestId('inline-pdf-unlock-card')
+    fireEvent.click(within(unlockCard).getByRole('button', { name: 'Remove file' }))
+
+    expect(await screen.findByText('Remove Original PDF?')).toBeInTheDocument()
+    expect(screen.getByText(/Removing locked-original\.pdf/)).toBeInTheDocument()
+    const cancelButtons = screen.getAllByRole('button', { name: 'Keep file' })
+    fireEvent.click(cancelButtons[cancelButtons.length - 1])
+    expect(screen.getByTestId('inline-pdf-unlock-card')).toBeInTheDocument()
+
+    fireEvent.click(within(screen.getByTestId('inline-pdf-unlock-card')).getByRole('button', { name: 'Remove file' }))
+    const confirmButtons = screen.getAllByRole('button', { name: 'Remove file' })
+    fireEvent.click(confirmButtons[confirmButtons.length - 1])
+    await waitFor(() => {
+      expect(screen.queryByTestId('inline-pdf-unlock-card')).not.toBeInTheDocument()
+    })
+    expect(screen.queryByText('locked-original.pdf')).not.toBeInTheDocument()
+    expect(screen.getByText('open-modified.pdf')).toBeInTheDocument()
   })
 
   it('re-renders only affected PdfPageCanvas instances when selecting diff entries across pages', async () => {
@@ -1627,6 +1689,51 @@ describe('Compare page', () => {
     expect(mocks.pdfPageCanvasRenders).toBe(1)
     expect(mocks.pdfPageCanvasRenderLog).toEqual([{ pageIndex: 2, kind: 'added' }])
     expect(container.querySelectorAll('[data-active-diff="true"]')).toHaveLength(1)
+  })
+
+  it('activates beforeunload and global navigation guards when files or results are loaded and guards Start over', async () => {
+    const { useAppStore } = await import('@/lib/store')
+    render(<ComparePage />)
+
+    const dispatchBeforeUnload = () => {
+      const event = new Event('beforeunload', { cancelable: true })
+      window.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+
+    expect(dispatchBeforeUnload()).toBe(false)
+    expect(useAppStore.getState().dirtyWorkspace).toBeNull()
+
+    selectFileAt(0, new File(['%PDF-1.4'], 'old.pdf', { type: 'application/pdf' }))
+    selectFileAt(1, new File(['%PDF-1.4'], 'new.pdf', { type: 'application/pdf' }))
+    await screen.findByText('old.pdf')
+    await screen.findByText('new.pdf')
+
+    expect(dispatchBeforeUnload()).toBe(true)
+    expect(useAppStore.getState().dirtyWorkspace?.route).toBe('/compare')
+
+    // Replacing Original PDF opens ConfirmDialog and cancelling preserves old.pdf
+    selectFileAt(0, new File(['%PDF-1.4'], 'replacement.pdf', { type: 'application/pdf' }))
+    expect(await screen.findByText('Replace Original PDF?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Keep current file' }))
+    expect(screen.getByText('old.pdf')).toBeInTheDocument()
+
+    // Run comparison and test guarded Start over
+    fireEvent.click(screen.getByRole('button', { name: /Compare PDFs/ }))
+    await screen.findByText('+2 added')
+    expect(useAppStore.getState().dirtyWorkspace?.description).toContain('active comparison results')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start over' }))
+    expect(await screen.findByText('Start a new comparison?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Keep comparing' }))
+    expect(screen.getByText('+2 added')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start over' }))
+    const startOverButtons = screen.getAllByRole('button', { name: 'Start over' })
+    fireEvent.click(startOverButtons[startOverButtons.length - 1])
+    expect(await screen.findByRole('button', { name: /Drop original pdf here/i })).toBeInTheDocument()
+    expect(dispatchBeforeUnload()).toBe(false)
+    expect(useAppStore.getState().dirtyWorkspace).toBeNull()
   })
 
   it('shows slot-specific InlinePdfRepairCard on client parse error, keeps Compare enabled, and preserves paired file after repair', async () => {

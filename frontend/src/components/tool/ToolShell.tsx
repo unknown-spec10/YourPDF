@@ -285,11 +285,18 @@ type ToolShellBatchProps =
       batch: BatchConfig
       /** Invoked when single-file mode escalates into batch mode without calling `onReset`. */
       onBatchEscalate: () => void
+      /**
+       * Optional confirmation prompt shown before escalating from single-file mode into batch mode
+       * when per-file or per-page edits would be lost or collapsed. Omit or pass `null` when
+       * single-file settings carry cleanly into batch mode.
+       */
+      batchEscalateGuardPrompt?: DirtyGuardPrompt | null
     }
   | {
       supportsBatch?: false
       batch?: BatchConfig
       onBatchEscalate?: () => void
+      batchEscalateGuardPrompt?: DirtyGuardPrompt | null
     }
 
 export type ToolShellProps = ToolShellBaseProps & ToolShellBatchProps
@@ -412,7 +419,7 @@ const ToolShellGuardContext = createContext<ToolShellGuardContextValue | null>(n
  * Access `ToolShell`'s shared dirty-state guard (`requestReset` and `guardAction`) from
  * custom `hideFileBar` or `editorMode` workspaces rendered inside `ToolShell`.
  */
-function useToolShellGuard(): ToolShellGuardContextValue | null {
+export function useToolShellGuard(): ToolShellGuardContextValue | null {
   return useContext(ToolShellGuardContext)
 }
 
@@ -439,6 +446,7 @@ export default function ToolShell({
   supportsBatch = false,
   batch,
   onBatchEscalate,
+  batchEscalateGuardPrompt,
   onBatchModeChange,
   onBatchFilesChange,
   file,
@@ -740,7 +748,37 @@ export default function ToolShell({
     () => (isMulti ? [route, fileResetKey] : [route, file, fileResetKey]),
     [route, isMulti, file, fileResetKey],
   )
-  const isDirty = (hasUnsavedChanges && !isDone) || batchJob.hasUnprotectedResults
+  const isBatchCompletedAndDownloaded =
+    batchMode &&
+    batchJob.summary.total > 0 &&
+    batchJob.summary.done === batchJob.summary.total &&
+    batchJob.undownloadedDoneCount === 0
+  const [settingsEditedAfterBatchDone, setSettingsEditedAfterBatchDone] = useState(false)
+  const completedBatchBaselineRef = useRef<{
+    settings: unknown
+    hasUnsavedChanges: boolean
+  } | null>(null)
+  useEffect(() => {
+    if (!isBatchCompletedAndDownloaded) {
+      completedBatchBaselineRef.current = null
+      setSettingsEditedAfterBatchDone((prev) => (prev ? false : prev))
+      return
+    }
+    const baseline = completedBatchBaselineRef.current
+    if (!baseline) {
+      completedBatchBaselineRef.current = { settings, hasUnsavedChanges }
+      setSettingsEditedAfterBatchDone((prev) => (prev ? false : prev))
+      return
+    }
+    if (settings !== baseline.settings || hasUnsavedChanges !== baseline.hasUnsavedChanges) {
+      setSettingsEditedAfterBatchDone((prev) => (prev ? prev : true))
+    }
+  }, [isBatchCompletedAndDownloaded, settings, hasUnsavedChanges])
+  const isDirty =
+    (hasUnsavedChanges &&
+      isActive &&
+      (isBatchCompletedAndDownloaded ? settingsEditedAfterBatchDone : !isDone)) ||
+    batchJob.hasUnprotectedResults
   const dirtyReason =
     batchJob.undownloadedDoneCount > 0
       ? 'batch-results'
@@ -980,11 +1018,28 @@ export default function ToolShell({
         setFileNotice((prev) => (prev ? `${prev} ${duplicateMessage}` : duplicateMessage))
         return
       }
-      void clearHandoff(route)
-      batchJob.addFiles([file, ...incoming])
-      onBatchEscalate?.()
+      const applyEscalate = () => {
+        void clearHandoff(route)
+        batchJob.addFiles([file, ...incoming])
+        onBatchEscalate?.()
+      }
+      if (batchEscalateGuardPrompt) {
+        guardAction(batchEscalateGuardPrompt, applyEscalate, { force: true })
+        return
+      }
+      applyEscalate()
     },
-    [batchEnabled, isMulti, file, validateIncoming, route, batchJob, onBatchEscalate],
+    [
+      batchEnabled,
+      isMulti,
+      file,
+      validateIncoming,
+      route,
+      batchJob,
+      onBatchEscalate,
+      batchEscalateGuardPrompt,
+      guardAction,
+    ],
   )
 
   // The shell owns the batch queue so a >1 drop never reaches a single-file page hook. A

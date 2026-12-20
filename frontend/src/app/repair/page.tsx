@@ -82,6 +82,7 @@ export default function RepairPage() {
 
   const handleReset = () => {
     setFile(null)
+    setMode('auto')
     clearReturnTool()
     job.reset()
   }
@@ -120,6 +121,7 @@ export default function RepairPage() {
         onBatchModeChange={handleBatchModeChange}
         onBatchEscalate={handleBatchEscalate}
         onRetry={job.reset}
+        hasUnsavedChanges={mode !== 'auto'}
         fileMeta={mode === 'deep' ? 'Deep rebuild' : 'Automatic staged repair'}
         job={job}
         onSubmit={handleSubmit}

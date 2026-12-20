@@ -1,15 +1,11 @@
 'use client'
 
-import { useCallback, useState } from 'react'
+import { useState } from 'react'
 import { FileText, Wrench } from 'lucide-react'
-import {
-  ReturnContinueButton,
-  ReturnHandoffError,
-  ReturnOriginBanner,
-} from '@/components/tool/ReturnHandoff'
+import { buildReturnHandoffShellProps } from '@/components/tool/ReturnHandoff'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
-import { useReturnToolHandoff } from '@/hooks/useToolHandoffs'
+import { useReturnHandoffLifecycle } from '@/hooks/useToolHandoffs'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { outputFileName } from '@/lib/filenames'
 import { formatBytes } from '@/lib/format'
@@ -47,61 +43,43 @@ export default function RepairPage() {
 
   const downloadFileName = outputFileName('repaired', file?.name)
 
-  const {
-    returnTool,
-    isReturning,
-    returnError,
-    clearReturnError,
-    clearReturnTool,
-    handleReturnToTool,
-  } = useReturnToolHandoff({
+  const returnHandoff = useReturnHandoffLifecycle({
     excludeRoute: '/repair',
     resultBlob: job.resultBlob,
     fileName: job.fileName,
     fallbackFileName: downloadFileName,
     resultLabel: 'repaired PDF',
+    file,
+    setFile,
+    resetJob: job.reset,
+    onAfterReset: () => {
+      setMode('auto')
+    },
   })
 
   const handleSubmit = async () => {
     if (!file) return
-    clearReturnError()
+    returnHandoff.clearReturnError()
     await job.submit({ file, mode })
-  }
-
-  const handleFileAccepted = (nextFile: File) => {
-    if (file) {
-      clearReturnTool()
-    }
-    setFile(nextFile)
-  }
-
-  const handleFileUnlocked = (nextFile: File) => {
-    // Inline unlock is the same logical document, so keep the return handoff context.
-    setFile(nextFile)
-  }
-
-  const handleReset = () => {
-    setFile(null)
-    setMode('auto')
-    clearReturnTool()
-    job.reset()
-  }
-
-  const handleBatchModeChange = useCallback(
-    (active: boolean) => {
-      if (active) clearReturnTool()
-    },
-    [clearReturnTool],
-  )
-
-  const handleBatchEscalate = () => {
-    setFile(null)
-    job.reset()
   }
 
   const deepRebuildUsed =
     job.noticeCode === 'REPAIR_DEEP_REBUILD' ||
     job.noticeCode === 'REPAIR_DEEP_REBUILD_SIGNATURES_INVALIDATED'
+
+  const returnShellProps = buildReturnHandoffShellProps({
+    handoff: returnHandoff,
+    hasResultBlob: Boolean(job.resultBlob),
+    originBannerMessage: (toolName) =>
+      `Sent from ${toolName} after a corrupt PDF error. Once repaired, you can continue directly in ${toolName}.`,
+    returnDoneMessage: (toolName) =>
+      deepRebuildUsed
+        ? `Your PDF was recovered using a deep page rebuild. Continue in ${toolName} or download it below.`
+        : `Your PDF structure has been rebuilt. Continue in ${toolName} or download it below.`,
+    standaloneDoneBody: deepRebuildUsed
+      ? 'Your PDF was recovered using a deep page rebuild. Preview or download the repaired file below.'
+      : 'Your PDF structure has been rebuilt and verified. Click below to preview or download.',
+  })
 
   return (
     <ToolShell
@@ -109,18 +87,18 @@ export default function RepairPage() {
         title="Repair PDF"
         subtitle="Recover content and rebuild structure from damaged or corrupt PDF files."
         file={file}
-        onFileAccepted={handleFileAccepted}
-        onFileUnlocked={handleFileUnlocked}
+        onFileAccepted={returnHandoff.onFileAccepted}
+        onFileUnlocked={returnHandoff.onFileUnlocked}
         supportsBatch
         batch={{
           endpoint: '/api/v1/repair',
           buildFormData: (forFile) => buildSingleFileFormData(forFile, { mode }),
           operation: 'repaired',
         }}
-        onReset={handleReset}
-        onBatchModeChange={handleBatchModeChange}
-        onBatchEscalate={handleBatchEscalate}
-        onRetry={job.reset}
+        onReset={returnHandoff.onReset}
+        onBatchModeChange={returnHandoff.onBatchModeChange}
+        onBatchEscalate={returnHandoff.onBatchEscalate}
+        onRetry={returnHandoff.onRetry}
         hasUnsavedChanges={mode !== 'auto'}
         fileMeta={mode === 'deep' ? 'Deep rebuild' : 'Automatic staged repair'}
         job={job}
@@ -129,40 +107,12 @@ export default function RepairPage() {
         dropzoneHint="Tries a standard repair first, then falls back to a deep page rebuild if needed."
         busyMessage={mode === 'deep' ? 'Running deep page rebuild...' : 'Repairing PDF...'}
         doneTitle="PDF Repaired!"
-        doneBody={
-          returnTool ? (
-            <>
-              {deepRebuildUsed
-                ? `Your PDF was recovered using a deep page rebuild. Continue in ${returnTool.name} or download it below.`
-                : `Your PDF structure has been rebuilt. Continue in ${returnTool.name} or download it below.`}
-              <ReturnHandoffError error={returnError} />
-            </>
-          ) : deepRebuildUsed ? (
-            'Your PDF was recovered using a deep page rebuild. Preview or download the repaired file below.'
-          ) : (
-            'Your PDF structure has been rebuilt and verified. Click below to preview or download.'
-          )
-        }
+        doneBody={returnShellProps.doneBody}
         downloadLabel="Download Repaired PDF"
         enablePdfPreview
-        doneActions={
-          returnTool && job.resultBlob ? (
-            <ReturnContinueButton
-              toolName={returnTool.name}
-              isReturning={isReturning}
-              onContinue={() => void handleReturnToTool()}
-            />
-          ) : undefined
-        }
+        doneActions={returnShellProps.doneActions}
         errorTitle="Repair Failed"
-        contextBanner={
-          returnTool ? (
-            <ReturnOriginBanner
-              message={`Sent from ${returnTool.name} after a corrupt PDF error. Once repaired, you can continue directly in ${returnTool.name}.`}
-              onChangeFile={handleReset}
-            />
-          ) : null
-        }
+        contextBanner={returnShellProps.contextBanner}
         settings={
           <div className="flex flex-col gap-3">
             <span className="text-[13px] font-semibold">01 — Repair strategy</span>

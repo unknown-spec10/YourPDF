@@ -920,4 +920,358 @@ describe('usePdfPageCount and usePdfPageCountsWithStatus', () => {
     unmount()
     await flushMicrotasks()
   })
+
+  it('pre-scans 20 x 30 MB unencrypted PDFs via bounded byte slices (<= 2.5 MiB total) without calling getDocument', async () => {
+    const thirtyMb = 30 * 1024 * 1024
+    const headBytes = new TextEncoder().encode('%PDF-1.7\n1 0 obj << /Type /Catalog >> endobj\n')
+    const tailBytes = new TextEncoder().encode(
+      '\nxref\n0 2\ntrailer << /Size 2 /Root 1 0 R >>\nstartxref\n123456\n%%EOF\n',
+    )
+    let totalBytesRead = 0
+    const sliceCounts: number[] = []
+    const fullReadCounts: number[] = []
+
+    const files = Array.from({ length: 20 }, (_, idx) => {
+      const file = new File([], `batch-${idx + 1}.pdf`, { type: 'application/pdf' })
+      Object.defineProperty(file, 'size', { value: thirtyMb, configurable: true })
+      let slices = 0
+      let fullReads = 0
+      Object.defineProperty(file, 'arrayBuffer', {
+        configurable: true,
+        value: async () => {
+          fullReads += 1
+          return new ArrayBuffer(0)
+        },
+      })
+      Object.defineProperty(file, 'slice', {
+        configurable: true,
+        value: (start = 0, end = thirtyMb) => {
+          slices += 1
+          const clampedStart = Math.max(0, Math.min(thirtyMb, start))
+          const clampedEnd = Math.max(clampedStart, Math.min(thirtyMb, end))
+          const length = clampedEnd - clampedStart
+          const chunk = new Uint8Array(length)
+          chunk.fill(0x20)
+          if (clampedStart < headBytes.length) {
+            const copyLen = Math.min(headBytes.length - clampedStart, length)
+            chunk.set(headBytes.subarray(clampedStart, clampedStart + copyLen), 0)
+          }
+          const tailOffset = thirtyMb - tailBytes.length
+          if (clampedEnd > tailOffset) {
+            const srcStart = Math.max(0, clampedStart - tailOffset)
+            const dstStart = Math.max(0, tailOffset - clampedStart)
+            const copyLen = Math.min(tailBytes.length - srcStart, length - dstStart)
+            if (copyLen > 0) {
+              chunk.set(tailBytes.subarray(srcStart, srcStart + copyLen), dstStart)
+            }
+          }
+          return {
+            size: length,
+            arrayBuffer: async () => {
+              totalBytesRead += length
+              return chunk.buffer
+            },
+          } as unknown as Blob
+        },
+      })
+      sliceCounts.push(0)
+      fullReadCounts.push(0)
+      Object.defineProperty(file, '__stats', {
+        value: () => ({ slices, fullReads }),
+      })
+      return file
+    })
+
+    const { result, unmount } = renderHook(() => usePdfEncryptedFiles(files, true))
+
+    await waitFor(() => {
+      expect(totalBytesRead).toBe(20 * 128 * 1024)
+    })
+    await flushMicrotasks()
+
+    expect(result.current.size).toBe(0)
+    expect(totalBytesRead).toBeLessThanOrEqual(2.5 * 1024 * 1024)
+    expect(pdf.getDocument).not.toHaveBeenCalled()
+    for (const file of files) {
+      const stats = (file as File & { __stats: () => { slices: number; fullReads: number } }).__stats()
+      expect(stats.slices).toBe(2)
+      expect(stats.fullReads).toBe(0)
+    }
+
+    unmount()
+    await flushMicrotasks()
+  })
+
+  it('keeps in-flight probes alive across 40 array-reference updates with 0 aborts and 1 probe per unique File', async () => {
+    const deferreds = Array.from({ length: 4 }, () => createDeferred<PDFDocumentProxy>())
+    const destroys: Array<() => void> = []
+    let callIndex = 0
+    pdf.getDocument.mockImplementation(() => {
+      const destroy = vi.fn()
+      destroys.push(destroy)
+      const deferred = deferreds[callIndex++]
+      return { promise: deferred.promise, destroy }
+    })
+
+    const makeFallbackPdf = (name: string) => {
+      const content = `%PDF-1.7\ntrailer << /Encrypt 3 0 R >>\nstartxref\n10\n%%EOF`
+      const file = new File([content], name, { type: 'application/pdf' })
+      return file
+    }
+
+    const files = [
+      makeFallbackPdf('a.pdf'),
+      makeFallbackPdf('b.pdf'),
+      makeFallbackPdf('c.pdf'),
+      makeFallbackPdf('d.pdf'),
+    ]
+    const sliceSpies = files.map((file) => vi.spyOn(file, 'slice'))
+
+    const { result, rerender, unmount } = renderHook(
+      ({ list }: { list: File[] }) => usePdfEncryptedFiles(list, true),
+      { initialProps: { list: [...files] } },
+    )
+
+    await waitFor(() => expect(pdf.getDocument).toHaveBeenCalledTimes(2))
+
+    // Simulate 40 status-transition commits producing new array references with identical File instances.
+    for (let i = 0; i < 40; i += 1) {
+      rerender({ list: [...files] })
+    }
+    await flushMicrotasks()
+
+    expect(pdf.getDocument).toHaveBeenCalledTimes(2)
+    expect(destroys[0]).not.toHaveBeenCalled()
+    expect(destroys[1]).not.toHaveBeenCalled()
+
+    await act(async () => {
+      deferreds[0].resolve(makeFakeDoc(1))
+      deferreds[1].resolve(makeFakeDoc(1))
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(pdf.getDocument).toHaveBeenCalledTimes(4))
+
+    await act(async () => {
+      deferreds[2].resolve(makeFakeDoc(1))
+      deferreds[3].resolve(makeFakeDoc(1))
+      await Promise.resolve()
+    })
+    await flushMicrotasks()
+
+    expect(result.current.size).toBe(0)
+    expect(pdf.getDocument).toHaveBeenCalledTimes(4)
+    for (const spy of sliceSpies) {
+      expect(spy).toHaveBeenCalledTimes(1)
+    }
+
+    unmount()
+    await flushMicrotasks()
+  })
+
+  it('detects standard-trailer, xref-stream, and linearized user-password PDFs, ignores owner-password-only PDFs, and clears after unlock replacement', async () => {
+    const passwordErr = Object.assign(new Error('No password given'), {
+      name: 'PasswordException',
+    })
+    const decoder = new TextDecoder('latin1')
+    pdf.getDocument.mockImplementation(({ data }: { data: Uint8Array }) => {
+      const text = decoder.decode(data)
+      if (text.includes('OWNER_ONLY')) {
+        return { promise: Promise.resolve(makeFakeDoc(2)), destroy: vi.fn() }
+      }
+      if (text.includes('/Encrypt')) {
+        return { promise: Promise.reject(passwordErr), destroy: vi.fn() }
+      }
+      return { promise: Promise.resolve(makeFakeDoc(2)), destroy: vi.fn() }
+    })
+
+    const standardLocked = new File(
+      ['%PDF-1.7\ntrailer << /Size 3 /Root 1 0 R /Encrypt 2 0 R >>\nstartxref\n10\n%%EOF'],
+      'standard-locked.pdf',
+      { type: 'application/pdf' },
+    )
+    const xrefLocked = new File(
+      ['%PDF-1.7\n3 0 obj << /Type /XRef /Encrypt 2 0 R /Root 1 0 R >> stream\n00\nendstream endobj\nstartxref\n10\n%%EOF'],
+      'xref-locked.pdf',
+      { type: 'application/pdf' },
+    )
+    const linearizedLocked = new File(
+      ['%PDF-1.7\n1 0 obj << /Linearized 1 >> endobj\ntrailer << /Encrypt 5 0 R >>\nstartxref\n10\n%%EOF'],
+      'linearized-locked.pdf',
+      { type: 'application/pdf' },
+    )
+    const ownerOnly = new File(
+      ['%PDF-1.7\n% OWNER_ONLY\ntrailer << /Size 3 /Root 1 0 R /Encrypt 2 0 R >>\nstartxref\n10\n%%EOF'],
+      'owner-only.pdf',
+      { type: 'application/pdf' },
+    )
+
+    const { result, rerender, unmount } = renderHook(
+      ({ files }: { files: File[] }) => usePdfEncryptedFiles(files, true),
+      { initialProps: { files: [standardLocked, xrefLocked, linearizedLocked, ownerOnly] } },
+    )
+
+    await waitFor(() => {
+      expect(result.current.has(standardLocked)).toBe(true)
+      expect(result.current.has(xrefLocked)).toBe(true)
+      expect(result.current.has(linearizedLocked)).toBe(true)
+    })
+    expect(result.current.has(ownerOnly)).toBe(false)
+    expect(pdf.getDocument).toHaveBeenCalledTimes(4)
+
+    // Replace locked files with valid unencrypted PDFs: cleared without invoking getDocument again.
+    const unlockedPdf = new File(
+      ['%PDF-1.7\n1 0 obj << /Type /Catalog >> endobj\ntrailer << /Size 2 /Root 1 0 R >>\nstartxref\n10\n%%EOF'],
+      'standard-locked.pdf',
+      { type: 'application/pdf' },
+    )
+    rerender({ files: [unlockedPdf, ownerOnly] })
+
+    await waitFor(() => expect(result.current.size).toBe(0))
+    await flushMicrotasks()
+    expect(pdf.getDocument).toHaveBeenCalledTimes(4)
+
+    unmount()
+    await flushMicrotasks()
+  })
+
+  it('cancels a removed in-flight probe without aborting a surviving probe', async () => {
+    const passwordErr = Object.assign(new Error('No password given'), {
+      name: 'PasswordException',
+    })
+    const deferredA = createDeferred<PDFDocumentProxy>()
+    const deferredB = createDeferred<PDFDocumentProxy>()
+    const destroys: Record<string, ReturnType<typeof vi.fn>> = {}
+
+    pdf.getDocument.mockImplementation(({ data }: { data: Uint8Array }) => {
+      const text = new TextDecoder().decode(data)
+      const id = text.includes('probeA') ? 'A' : 'B'
+      const destroy = vi.fn()
+      destroys[id] = destroy
+      return { promise: (id === 'A' ? deferredA : deferredB).promise, destroy }
+    })
+
+    const fileA = new File(
+      ['%PDF-1.7\n% probeA\ntrailer << /Encrypt 3 0 R >>\nstartxref\n10\n%%EOF'],
+      'probe-a.pdf',
+      { type: 'application/pdf' },
+    )
+    const fileB = new File(
+      ['%PDF-1.7\n% probeB\ntrailer << /Encrypt 3 0 R >>\nstartxref\n10\n%%EOF'],
+      'probe-b.pdf',
+      { type: 'application/pdf' },
+    )
+
+    const { result, rerender, unmount } = renderHook(
+      ({ files }: { files: File[] }) => usePdfEncryptedFiles(files, true),
+      { initialProps: { files: [fileA, fileB] } },
+    )
+
+    await waitFor(() => expect(pdf.getDocument).toHaveBeenCalledTimes(2))
+    rerender({ files: [fileB] })
+    await flushMicrotasks()
+
+    expect(destroys.A).toHaveBeenCalledTimes(1)
+    expect(destroys.B).not.toHaveBeenCalled()
+
+    await act(async () => {
+      deferredA.resolve(makeFakeDoc(1))
+      deferredB.reject(passwordErr)
+      await deferredB.promise.catch(() => undefined)
+    })
+    await waitFor(() => expect(result.current.has(fileB)).toBe(true))
+    expect(result.current.has(fileA)).toBe(false)
+    expect(pdf.getDocument).toHaveBeenCalledTimes(2)
+
+    unmount()
+    await flushMicrotasks()
+  })
+
+  it('keeps a shared in-flight probe alive when one of two subscribers unmounts', async () => {
+    const passwordErr = Object.assign(new Error('No password given'), {
+      name: 'PasswordException',
+    })
+    const deferred = createDeferred<PDFDocumentProxy>()
+    const destroy = vi.fn()
+    pdf.getDocument.mockReturnValue({ promise: deferred.promise, destroy })
+
+    const shared = new File(
+      ['%PDF-1.7\ntrailer << /Encrypt 4 0 R >>\nstartxref\n10\n%%EOF'],
+      'shared-inflight.pdf',
+      { type: 'application/pdf' },
+    )
+
+    const callerA = renderHook(() => usePdfEncryptedFiles([shared], true))
+    await waitFor(() => expect(pdf.getDocument).toHaveBeenCalledTimes(1))
+    const callerB = renderHook(() => usePdfEncryptedFiles([shared], true))
+    await flushMicrotasks()
+    expect(pdf.getDocument).toHaveBeenCalledTimes(1)
+
+    callerA.unmount()
+    await flushMicrotasks()
+    expect(destroy).not.toHaveBeenCalled()
+
+    await act(async () => {
+      deferred.reject(passwordErr)
+      await deferred.promise.catch(() => undefined)
+    })
+    await waitFor(() => expect(callerB.result.current.has(shared)).toBe(true))
+    expect(pdf.getDocument).toHaveBeenCalledTimes(1)
+
+    callerB.unmount()
+    await flushMicrotasks()
+  })
+
+  it('shares the module-level WeakMap cache across callers, skips non-PDFs without reading bytes, and cancels removed/disabled probes', async () => {
+    const passwordErr = Object.assign(new Error('No password given'), {
+      name: 'PasswordException',
+    })
+    const deferred = createDeferred<PDFDocumentProxy>()
+    const destroy = vi.fn()
+    pdf.getDocument
+      .mockReturnValueOnce({ promise: Promise.reject(passwordErr), destroy: vi.fn() })
+      .mockReturnValueOnce({ promise: deferred.promise, destroy })
+
+    const sharedLocked = new File(
+      ['%PDF-1.7\ntrailer << /Encrypt 2 0 R >>\nstartxref\n10\n%%EOF'],
+      'shared-locked.pdf',
+      { type: 'application/pdf' },
+    )
+    const sharedSliceSpy = vi.spyOn(sharedLocked, 'slice')
+    const nonPdf = new File(['hello'], 'notes.txt', { type: 'text/plain' })
+    const nonPdfSliceSpy = vi.spyOn(nonPdf, 'slice')
+    const nonPdfBufSpy = vi.spyOn(nonPdf, 'arrayBuffer')
+
+    const callerA = renderHook(() => usePdfEncryptedFiles([sharedLocked, nonPdf], true))
+    await waitFor(() => expect(callerA.result.current.has(sharedLocked)).toBe(true))
+    expect(pdf.getDocument).toHaveBeenCalledTimes(1)
+    expect(sharedSliceSpy).toHaveBeenCalledTimes(1)
+    expect(nonPdfSliceSpy).not.toHaveBeenCalled()
+    expect(nonPdfBufSpy).not.toHaveBeenCalled()
+
+    // Second caller (e.g. BatchQueuePanel alongside /workflows) reuses WeakMap cache with 0 extra reads.
+    const callerB = renderHook(() => usePdfEncryptedFiles([sharedLocked], true))
+    await waitFor(() => expect(callerB.result.current.has(sharedLocked)).toBe(true))
+    expect(pdf.getDocument).toHaveBeenCalledTimes(1)
+    expect(sharedSliceSpy).toHaveBeenCalledTimes(1)
+
+    // Cancelling when enabled turns false destroys the in-flight fallback document.
+    const cancellable = new File(
+      ['%PDF-1.7\ntrailer << /Encrypt 3 0 R >>\nstartxref\n10\n%%EOF'],
+      'cancellable.pdf',
+      { type: 'application/pdf' },
+    )
+    const callerC = renderHook(
+      ({ enabled }: { enabled: boolean }) => usePdfEncryptedFiles([cancellable], enabled),
+      { initialProps: { enabled: true } },
+    )
+    await waitFor(() => expect(pdf.getDocument).toHaveBeenCalledTimes(2))
+    callerC.rerender({ enabled: false })
+    await flushMicrotasks()
+    expect(destroy).toHaveBeenCalledTimes(1)
+
+    callerA.unmount()
+    callerB.unmount()
+    callerC.unmount()
+    await flushMicrotasks()
+  })
 })

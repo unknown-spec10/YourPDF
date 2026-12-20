@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { AlertTriangle } from 'lucide-react'
 
 import { usePdfEncryptedFiles } from '@/components/pdf/usePdfDocument'
@@ -99,7 +99,22 @@ export default function BatchQueuePanel({
 }: BatchQueuePanelProps) {
   const noticeCount = batchJob.items.filter((item) => Boolean(item.notice)).length
   const canInlineUnlock = inlineUnlockEnabled && normalizeToolRoute(route) !== '/unlock'
-  const queueFiles = useMemo(() => batchJob.items.map((item) => item.file), [batchJob.items])
+  const [stableQueueFiles, setStableQueueFiles] = useState<File[]>(() =>
+    batchJob.items.map((item) => item.file),
+  )
+  const queueFilesMatch =
+    stableQueueFiles.length === batchJob.items.length &&
+    batchJob.items.every((item, index) => item.file === stableQueueFiles[index])
+  const queueFiles = queueFilesMatch
+    ? stableQueueFiles
+    : batchJob.items.map((item) => item.file)
+
+  useEffect(() => {
+    if (!queueFilesMatch) {
+      setStableQueueFiles(queueFiles)
+    }
+  }, [queueFiles, queueFilesMatch])
+
   const encryptedFiles = usePdfEncryptedFiles(queueFiles, canInlineUnlock)
 
   const [unlockingIds, setUnlockingIds] = useState<Set<string>>(() => new Set())

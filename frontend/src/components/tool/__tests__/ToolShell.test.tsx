@@ -3159,3 +3159,170 @@ describe('ToolShell global paste guards', () => {
     }
   })
 })
+
+describe('ToolShell batch keyboard shortcuts', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    URL.createObjectURL = vi.fn(() => 'blob:batch-zip')
+    URL.revokeObjectURL = vi.fn()
+  })
+
+  it('starts queued or cancelled batch files on Enter and respects submitDisabled, running, interactive, editable, and dialog guards', async () => {
+    let resolveFirst!: (value: Response) => void
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce(
+        (_input: RequestInfo | URL, init?: RequestInit) =>
+          new Promise<Response>((resolve, reject) => {
+            resolveFirst = resolve
+            init?.signal?.addEventListener('abort', () => {
+              reject(new DOMException('Aborted', 'AbortError'))
+            })
+          }),
+      )
+      .mockImplementation(async () => pdfResponse())
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { rerender } = renderShell({
+      submitDisabled: true,
+      settings: (
+        <div>
+          <label htmlFor="shortcut-input">Option</label>
+          <input id="shortcut-input" type="text" />
+        </div>
+      ),
+    })
+
+    dropFiles(makeFiles(2))
+    await screen.findByTestId('batch-queue')
+
+    // Ignored when submitDisabled is true
+    fireEvent.keyDown(window, { key: 'Enter' })
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    // Re-render with submitDisabled=false
+    rerender(
+      <ToolShell
+        icon={<span />}
+        title="Compress PDF"
+        subtitle="Reduce size"
+        file={null}
+        onFileAccepted={vi.fn()}
+        onReset={vi.fn()}
+        job={baseJob}
+        onSubmit={vi.fn()}
+        submitLabel="Compress PDF"
+        submitDisabled={false}
+        busyMessage="Compressing..."
+        doneTitle="Done"
+        doneBody="Ready"
+        downloadLabel="Download PDF"
+        errorTitle="Failed"
+        supportsBatch
+        batch={defaultBatchConfig}
+        onBatchEscalate={vi.fn()}
+        settings={
+          <div>
+            <label htmlFor="shortcut-input">Option</label>
+            <input id="shortcut-input" type="text" />
+          </div>
+        }
+      />,
+    )
+
+    // Ignored when focus is inside an editable input or button
+    const optionInput = screen.getByLabelText('Option')
+    fireEvent.keyDown(optionInput, { key: 'Enter' })
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    const clearBtn = screen.getByRole('button', { name: 'Clear all' })
+    fireEvent.keyDown(clearBtn, { key: 'Enter' })
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    // Ignored while a modal <dialog open> is present
+    const dialog = document.createElement('dialog')
+    dialog.setAttribute('open', '')
+    document.body.appendChild(dialog)
+    try {
+      fireEvent.keyDown(window, { key: 'Enter' })
+      expect(fetchMock).not.toHaveBeenCalled()
+    } finally {
+      dialog.remove()
+    }
+
+    // Pressing Enter outside inputs/buttons starts the batch
+    fireEvent.keyDown(window, { key: 'Enter' })
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+
+    // Pressing Enter while running does not trigger another start
+    fireEvent.keyDown(window, { key: 'Enter' })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+
+    // Cancel while first is still running, then press Enter to resume cancelled files
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await screen.findByRole('button', { name: /Resume 1 file/ })
+
+    fireEvent.keyDown(window, { key: 'Enter' })
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
+    void resolveFirst
+  })
+
+  it('downloads the batch ZIP with the edited filename on Ctrl+S / Cmd+S only when files are done and focus is not editable/interactive/in a dialog', async () => {
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    const createdLinks: HTMLAnchorElement[] = []
+    const origCreateElement = document.createElement.bind(document)
+    vi.spyOn(document, 'createElement').mockImplementation(
+      (tagName: string, options?: ElementCreationOptions) => {
+        const el = origCreateElement(tagName, options)
+        if (tagName.toLowerCase() === 'a') createdLinks.push(el as HTMLAnchorElement)
+        return el
+      },
+    )
+    vi.stubGlobal('fetch', vi.fn(async () => pdfResponse()))
+
+    renderShell()
+    dropFiles(makeFiles(2))
+    await screen.findByTestId('batch-queue')
+
+    // Before any file finishes, Ctrl+S does nothing
+    const beforeAllowed = fireEvent.keyDown(window, { key: 's', ctrlKey: true })
+    expect(beforeAllowed).toBe(true)
+    expect(clickSpy).not.toHaveBeenCalled()
+
+    // Run the batch to completion via Enter
+    fireEvent.keyDown(window, { key: 'Enter' })
+    await screen.findByRole('button', { name: 'Download All (.zip)' })
+
+    // Edit the ZIP filename stem
+    const zipInput = screen.getByRole('textbox', { name: 'ZIP filename' })
+    fireEvent.change(zipInput, { target: { value: 'q4-board-bundle' } })
+
+    // Ctrl+S while focused in the ZIP filename input is ignored
+    fireEvent.keyDown(zipInput, { key: 's', ctrlKey: true })
+    expect(clickSpy).not.toHaveBeenCalled()
+
+    // Ctrl+S while focused on a button is ignored
+    const clearBtn = screen.getByRole('button', { name: 'Clear all' })
+    fireEvent.keyDown(clearBtn, { key: 's', ctrlKey: true })
+    expect(clickSpy).not.toHaveBeenCalled()
+
+    // Ctrl+S while a <dialog open> is present is ignored
+    const dialog = document.createElement('dialog')
+    dialog.setAttribute('open', '')
+    document.body.appendChild(dialog)
+    try {
+      fireEvent.keyDown(window, { key: 's', ctrlKey: true })
+      expect(clickSpy).not.toHaveBeenCalled()
+    } finally {
+      dialog.remove()
+    }
+
+    // Cmd+S on window triggers ZIP download with the edited filename
+    const cmdAllowed = fireEvent.keyDown(window, { key: 's', metaKey: true })
+    expect(cmdAllowed).toBe(false)
+    await waitFor(() => expect(clickSpy).toHaveBeenCalledTimes(1))
+    expect(createdLinks.at(-1)?.download).toBe('q4-board-bundle.zip')
+
+    vi.restoreAllMocks()
+  })
+})

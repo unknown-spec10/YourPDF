@@ -45,6 +45,8 @@ export interface BatchQueuePanelProps {
   onDismissRecoveryError?: () => void
   ocrError?: string | null
   onDismissOcrError?: () => void
+  /** Optional callback reporting whether any row has an inline PDF unlock in flight. */
+  onUnlockInFlightChange?: (busy: boolean) => void
   /** Optional left sidebar column; when provided, renders the two-column grid layout. */
   sidebar?: ReactNode
   /** Optional custom queue card header; defaults to "Batch queue" + file count. */
@@ -91,6 +93,7 @@ export default function BatchQueuePanel({
   onDismissRecoveryError,
   ocrError = null,
   onDismissOcrError,
+  onUnlockInFlightChange,
   sidebar,
   queueHeader,
   queueFooter,
@@ -106,6 +109,16 @@ export default function BatchQueuePanel({
     Map<string, { file: File; shouldAutoRetry: boolean }>
   >(new Map())
   const unlockInFlight = unlockingIds.size > 0
+
+  useEffect(() => {
+    onUnlockInFlightChange?.(unlockInFlight)
+  }, [unlockInFlight, onUnlockInFlightChange])
+
+  useEffect(() => {
+    return () => {
+      onUnlockInFlightChange?.(false)
+    }
+  }, [onUnlockInFlightChange])
 
   const handleUnlockBusyChange = useCallback((itemId: string, busy: boolean) => {
     setUnlockingIds((prev) => {

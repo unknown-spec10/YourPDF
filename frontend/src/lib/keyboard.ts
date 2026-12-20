@@ -5,7 +5,8 @@ export interface IsEditableTargetOptions {
   blockOpenDialog?: boolean
 }
 
-const CONTENTEDITABLE_ANCESTOR_SELECTOR = '[contenteditable="true"], [contenteditable=""]'
+const CONTENTEDITABLE_ANCESTOR_SELECTOR =
+  '[contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"]'
 
 /**
  * Returns true when an event target (or active element) belongs to an editable

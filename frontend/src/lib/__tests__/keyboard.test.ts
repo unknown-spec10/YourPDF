@@ -94,4 +94,13 @@ describe('isEditableTarget', () => {
     expect(isEditableTarget(radio, { allowCheckableInputs: true })).toBe(false)
     expect(isEditableTarget(text, { allowCheckableInputs: true })).toBe(true)
   })
+
+  it('treats plaintext-only contenteditable regions as editable', () => {
+    const region = document.createElement('div')
+    region.setAttribute('contenteditable', 'plaintext-only')
+    const child = document.createElement('span')
+    region.append(child)
+    document.body.append(region)
+    expect(isEditableTarget(child)).toBe(true)
+  })
 })

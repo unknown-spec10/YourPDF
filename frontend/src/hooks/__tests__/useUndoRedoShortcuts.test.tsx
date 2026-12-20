@@ -64,6 +64,31 @@ describe('useUndoRedoShortcuts', () => {
     expect(onUndo).toHaveBeenCalledTimes(1)
   })
 
+  it('removes the window listener when disabled or unmounted', () => {
+    const onUndo = vi.fn()
+    const onRedo = vi.fn()
+    const { rerender, unmount } = render(
+      <ShortcutHarness onUndo={onUndo} onRedo={onRedo} enabled={true} />,
+    )
+
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+    expect(onUndo).toHaveBeenCalledTimes(1)
+
+    rerender(<ShortcutHarness onUndo={onUndo} onRedo={onRedo} enabled={false} />)
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+    fireEvent.keyDown(window, { key: 'y', ctrlKey: true })
+    expect(onUndo).toHaveBeenCalledTimes(1)
+    expect(onRedo).not.toHaveBeenCalled()
+
+    rerender(<ShortcutHarness onUndo={onUndo} onRedo={onRedo} enabled={true} />)
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+    expect(onUndo).toHaveBeenCalledTimes(2)
+
+    unmount()
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+    expect(onUndo).toHaveBeenCalledTimes(2)
+  })
+
   it('blocks shortcuts when event.target or document.activeElement is editable or inside an open dialog', () => {
     const onUndo = vi.fn()
     const onRedo = vi.fn()

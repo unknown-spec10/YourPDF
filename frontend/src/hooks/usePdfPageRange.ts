@@ -58,13 +58,13 @@ export function usePdfPageRange({
       }),
     [effectivePages, countingPages, pageCount, allowOpenStart],
   )
-  const overSourceBudget = parsedPages.valid && parsedPages.pages.length > maxPages
+  const overSourceBudget = parsedPages.valid && parsedPages.count > maxPages
   const pagesError = !parsedPages.valid
     ? parsedPages.error
     : overSourceBudget
       ? effectivePages.toLowerCase() === 'all' && pageCount !== null
         ? `This PDF has ${pageCount} pages. Pick a range of ${maxPages} or fewer.`
-        : `Selected ${parsedPages.pages.length} pages. Pick a range of ${maxPages} or fewer.`
+        : `Selected ${parsedPages.count} pages. Pick a range of ${maxPages} or fewer.`
       : null
 
   return {

@@ -29,6 +29,7 @@ import ConfirmDialog from '@/components/tool/ConfirmDialog'
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import MobileSettingsSheet from '@/components/tool/MobileSettingsSheet'
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
+import WorkspaceDropOverlay, { type WorkspaceDropOverlayVariant } from '@/components/tool/WorkspaceDropOverlay'
 import { dedupeFilename, useBatchJob, type BatchConfig, type BatchItem } from '@/hooks/useBatchJob'
 import { useDirtyGuard, type DirtyGuardPrompt, type UseDirtyGuardResult } from '@/hooks/useDirtyGuard'
 import { useEditableFileName } from '@/hooks/useEditableFileName'
@@ -38,6 +39,7 @@ import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { useToolHandoffs } from '@/hooks/useToolHandoffs'
 import { formatBytes } from '@/lib/format'
+import { getDragFileCount, hasDraggedFiles, isWindowDragLeave } from '@/lib/fileDrag'
 import { formatFileRejectionNotice } from '@/lib/fileRejections'
 import { outputFileName } from '@/lib/filenames'
 import { handoffResultFile, handoffResultFiles } from '@/lib/chainHandoff'
@@ -499,6 +501,12 @@ export default function ToolShell({
   const { isSubmitting, isDone, isError, submitError, downloadUrl, fileName, resultBlob, notice } = job
   const [shareStatus, setShareStatus] = useState<string | null>(null)
   const [fileNotice, setFileNotice] = useState<string | null>(null)
+  const [windowDrag, setWindowDrag] = useState<{ fileCount: number; blocked: boolean } | null>(null)
+  const windowDragActiveRef = useRef(false)
+  const clearWindowDrag = useCallback(() => {
+    windowDragActiveRef.current = false
+    setWindowDrag(null)
+  }, [])
   const [batchChainError, setBatchChainError] = useState<string | null>(null)
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
   const [uncontrolledMobileSettingsOpen, setUncontrolledMobileSettingsOpen] = useState(false)
@@ -1299,6 +1307,14 @@ export default function ToolShell({
   //   Enter      — run the tool when focus is not in a field or on an interactive control
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && windowDragActiveRef.current) {
+        clearWindowDrag()
+        if (!hasBlockingShellOverlay()) {
+          event.preventDefault()
+        }
+        return
+      }
+
       // A native <dialog> owns Escape, Ctrl/Cmd+S and Enter while it is open. This listener runs
       // in the capture phase so it sees the open dialog *before* the dialog's own bubble handler
       // closes it — checking `dialog[open]` on the bubble phase was too late (the lightbox's Escape
@@ -1354,7 +1370,7 @@ export default function ToolShell({
 
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [isActive, batchMode, isError, isSubmitting, batchJob.isRunning, effectiveSubmitDisabled, isDone, downloadUrl, resolvedFileName, requestReset, onSubmit, overBudget, escapeClears])
+  }, [isActive, batchMode, isError, isSubmitting, batchJob.isRunning, effectiveSubmitDisabled, isDone, downloadUrl, resolvedFileName, requestReset, onSubmit, overBudget, escapeClears, clearWindowDrag])
 
   const handlePaste = useCallback(
     (pasted: File[]) => {
@@ -1440,6 +1456,10 @@ export default function ToolShell({
   }, [handlePaste])
 
   const isPasteBlocked = isDone || isSubmitting || batchJob.isRunning || isLockedWorkspace
+  const isDropBlockedRef = useRef(isPasteBlocked)
+  useEffect(() => {
+    isDropBlockedRef.current = isPasteBlocked
+  }, [isPasteBlocked])
 
   // Paste a screenshot or a copied file straight into the tool.
   useEffect(() => {
@@ -1461,10 +1481,179 @@ export default function ToolShell({
     return () => window.removeEventListener('paste', onPaste)
   }, [isPasteBlocked])
 
+  // Intercept OS file drags across the entire window so dropping onto an active workspace,
+  // batch queue, or busy state never triggers browser navigation and routes through the same
+  // validation and dirty-state guards as clipboard paste.
+  useEffect(() => {
+    const updateDrag = (event: DragEvent) => {
+      const fileCount = Math.max(1, getDragFileCount(event.dataTransfer))
+      const blocked = isDropBlockedRef.current || hasBlockingShellOverlay()
+      windowDragActiveRef.current = true
+      setWindowDrag((prev) =>
+        prev && prev.fileCount === fileCount && prev.blocked === blocked
+          ? prev
+          : { fileCount, blocked },
+      )
+      return blocked
+    }
+
+    const onWindowDragEnter = (event: DragEvent) => {
+      if (!hasDraggedFiles(event.dataTransfer)) return
+      if (event.defaultPrevented) {
+        clearWindowDrag()
+        return
+      }
+      updateDrag(event)
+    }
+
+    const onWindowDragOver = (event: DragEvent) => {
+      if (!hasDraggedFiles(event.dataTransfer)) return
+      if (event.defaultPrevented) {
+        clearWindowDrag()
+        return
+      }
+      event.preventDefault()
+      const blocked = updateDrag(event)
+      if (event.dataTransfer) {
+        try {
+          event.dataTransfer.dropEffect = blocked ? 'none' : 'copy'
+        } catch {
+          // Synthetic or read-only DataTransfer objects may disallow setting dropEffect.
+        }
+      }
+    }
+
+    const onWindowDragLeave = (event: DragEvent) => {
+      if (!windowDragActiveRef.current) return
+      if (isWindowDragLeave(event)) {
+        clearWindowDrag()
+      }
+    }
+
+    const onWindowDrop = (event: DragEvent) => {
+      if (!hasDraggedFiles(event.dataTransfer)) {
+        if (windowDragActiveRef.current) clearWindowDrag()
+        return
+      }
+      const alreadyHandled = event.defaultPrevented
+      clearWindowDrag()
+      if (alreadyHandled) return
+      event.preventDefault()
+      if (isDropBlockedRef.current || hasBlockingShellOverlay()) return
+      const dropped = Array.from(event.dataTransfer?.files ?? [])
+      if (dropped.length === 0) return
+      handlePasteRef.current(dropped)
+    }
+
+    window.addEventListener('dragenter', onWindowDragEnter)
+    window.addEventListener('dragover', onWindowDragOver)
+    window.addEventListener('dragleave', onWindowDragLeave)
+    window.addEventListener('drop', onWindowDrop)
+    window.addEventListener('dragend', clearWindowDrag)
+    window.addEventListener('blur', clearWindowDrag)
+    return () => {
+      window.removeEventListener('dragenter', onWindowDragEnter)
+      window.removeEventListener('dragover', onWindowDragOver)
+      window.removeEventListener('dragleave', onWindowDragLeave)
+      window.removeEventListener('drop', onWindowDrop)
+      window.removeEventListener('dragend', clearWindowDrag)
+      window.removeEventListener('blur', clearWindowDrag)
+    }
+  }, [clearWindowDrag])
+
+  const dropOverlayCopy = useMemo<{
+    variant: WorkspaceDropOverlayVariant
+    heading: string
+    description: string
+  } | null>(() => {
+    if (!windowDrag) return null
+    const blocked = windowDrag.blocked || isPasteBlocked
+    const count = Math.max(1, windowDrag.fileCount)
+    if (blocked) {
+      const description =
+        isSubmitting || batchJob.isRunning
+          ? 'Wait for the current job to finish before dropping new files.'
+          : isLockedWorkspace
+            ? 'Unlock or remove the protected PDF before dropping new files.'
+            : isDone
+              ? 'Start over or adjust settings before dropping new files.'
+              : 'Close the active dialog before dropping new files.'
+      return {
+        variant: 'blocked',
+        heading: 'File drop unavailable right now',
+        description,
+      }
+    }
+    if (isMulti) {
+      return {
+        variant: 'add',
+        heading: count > 1 ? `Drop ${count} files to add` : 'Drop to add file',
+        description: `Valid files will be added to ${title}.`,
+      }
+    }
+    if (batchEnabled && batchMode) {
+      return {
+        variant: 'add',
+        heading: count > 1 ? `Drop ${count} files to add to batch` : 'Drop to add to batch queue',
+        description: `Valid files will be added to the ${title} batch queue.`,
+      }
+    }
+    if (batchEnabled && count > 1) {
+      return {
+        variant: 'batch-start',
+        heading: `Drop ${count} files to start a batch`,
+        description: selected[0]
+          ? `Replaces ${selected[0].name} and opens a batch queue in ${title}.`
+          : `Valid files will open in a ${title} batch queue.`,
+      }
+    }
+    if (selected[0]) {
+      return {
+        variant: 'replace',
+        heading: 'Drop to replace current file',
+        description: hasUnsavedChanges
+          ? `Replaces ${selected[0].name} in ${title}. You will be asked before discarding unsaved edits.`
+          : `Replaces ${selected[0].name} in ${title}.`,
+      }
+    }
+    if (editorMode) {
+      return {
+        variant: 'replace',
+        heading: 'Drop to load file',
+        description: hasUnsavedChanges
+          ? `Loads a file into ${title}. You will be asked before discarding unsaved edits.`
+          : `Loads a file into ${title}.`,
+      }
+    }
+    return {
+      variant: 'open',
+      heading: count > 1 && batchEnabled ? `Drop ${count} files to open` : 'Drop file to open',
+      description: `Opens directly in ${title}.`,
+    }
+  }, [
+    windowDrag,
+    isPasteBlocked,
+    isSubmitting,
+    batchJob.isRunning,
+    isLockedWorkspace,
+    isDone,
+    isMulti,
+    title,
+    batchEnabled,
+    batchMode,
+    selected,
+    hasUnsavedChanges,
+    editorMode,
+  ])
+
+  const effectivePoliteStatusMessage = dropOverlayCopy
+    ? `${dropOverlayCopy.heading}. ${dropOverlayCopy.description}`
+    : politeStatusMessage
+
   return (
     <ToolPageLayout icon={icon} title={title} subtitle={subtitle} active={isActive}>
       <ToolShellGuardContext value={guardContextValue}>
-      <LiveStatusRegion politeness="polite" message={politeStatusMessage} />
+      <LiveStatusRegion politeness="polite" message={effectivePoliteStatusMessage} />
       <div ref={shellRef} className="min-w-0">
         {!isActive && !isDone && !isError && !isSubmitting && (
           <div
@@ -2146,6 +2335,13 @@ export default function ToolShell({
         </div>
       </div>
       </ToolShellGuardContext>
+      {dropOverlayCopy && (
+        <WorkspaceDropOverlay
+          variant={dropOverlayCopy.variant}
+          heading={dropOverlayCopy.heading}
+          description={dropOverlayCopy.description}
+        />
+      )}
       <ConfirmDialog {...dirtyDialogProps} />
       {canShowPdfPreview && downloadUrl && isPreviewOpen && (
         <PdfPreviewModal

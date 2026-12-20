@@ -37,9 +37,15 @@ import type { NormalizedRect, PdfViewerMode } from '@/components/pdf/PdfCanvasVi
 import AlertBanner from '@/components/tool/AlertBanner'
 import ConfirmDialog from '@/components/tool/ConfirmDialog'
 import ToolShell from '@/components/tool/ToolShell'
+import MobileQuickBar, {
+  MobileHistoryControls,
+  MobileQuickPill,
+  MobileSelectionActionBar,
+} from '@/components/tool/MobileQuickBar'
 import FormField from '@/components/tool/FormField'
 import SegmentedControl from '@/components/tool/SegmentedControl'
 import { detailToMessage, messageForStatus, useFileJob } from '@/hooks/useFileJob'
+import { useMobileDrawerFocus } from '@/hooks/useMobileDrawerFocus'
 import { useToolHandoffs } from '@/hooks/useToolHandoffs'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 
@@ -688,7 +694,6 @@ export default function RedactPage() {
   const scrollToPageRef = useRef<((pageIndex: number) => boolean) | null>(null)
   const activePageRef = useRef(0)
   const selectedBoxSectionRef = useRef<HTMLDivElement>(null)
-  const focusSelectedBoxOnOpenRef = useRef(false)
   const pendingJumpPageRef = useRef<number | null>(null)
   const { announcement: liveStatus, announce } = useCanvasLiveAnnouncement(250)
 
@@ -882,29 +887,14 @@ export default function RedactPage() {
     }
   }, [announce])
 
-  const focusSelectedBoxSection = useCallback(() => {
-    const section = selectedBoxSectionRef.current
-    if (!section) return
-    if (typeof section.scrollIntoView === 'function') {
-      section.scrollIntoView({ block: 'start' })
-    }
-    section.focus()
-  }, [])
-
-  const handleEditSelectedBoxMobile = useCallback(() => {
-    if (mobileSettingsOpen) {
-      focusSelectedBoxSection()
-      return
-    }
-    focusSelectedBoxOnOpenRef.current = true
-    setMobileSettingsOpen(true)
-  }, [mobileSettingsOpen, focusSelectedBoxSection])
-
-  useEffect(() => {
-    if (!mobileSettingsOpen || !focusSelectedBoxOnOpenRef.current) return
-    focusSelectedBoxOnOpenRef.current = false
-    focusSelectedBoxSection()
-  }, [mobileSettingsOpen, focusSelectedBoxSection])
+  const {
+    openAndFocus: handleEditSelectedBoxMobile,
+    cancelPendingFocus: cancelPendingBoxFocus,
+  } = useMobileDrawerFocus({
+    open: mobileSettingsOpen,
+    setOpen: setMobileSettingsOpen,
+    targetRef: selectedBoxSectionRef,
+  })
 
   useEffect(() => {
     if (mobileSettingsOpen || pendingJumpPageRef.current === null) return
@@ -1039,9 +1029,9 @@ export default function RedactPage() {
     }
   }
 
-  const handleFileAccepted = useCallback(
-    (next: File) => {
-      setFile(next)
+  const resetDocumentState = useCallback(
+    (nextFile: File | null) => {
+      setFile(nextFile)
       setZoom(1)
       setPageCount(1)
       setMatches([])
@@ -1053,33 +1043,24 @@ export default function RedactPage() {
       setMobileSettingsOpen(false)
       setOcrConfirmOpen(false)
       clearOcrError()
-      focusSelectedBoxOnOpenRef.current = false
+      cancelPendingBoxFocus()
       pendingJumpPageRef.current = null
       activePageRef.current = 0
       boxCountRef.current = 0
       dispatch({ type: 'reset' })
     },
-    [clearOcrError],
+    [clearOcrError, cancelPendingBoxFocus],
+  )
+
+  const handleFileAccepted = useCallback(
+    (next: File) => {
+      resetDocumentState(next)
+    },
+    [resetDocumentState],
   )
 
   const handleReset = () => {
-    setFile(null)
-    setZoom(1)
-    setPageCount(1)
-    setMatches([])
-    setScannedPages([])
-    setTruncated(false)
-    setTimedOut(false)
-    setDetectError(null)
-    setHasDetected(false)
-    setMobileSettingsOpen(false)
-    setOcrConfirmOpen(false)
-    clearOcrError()
-    focusSelectedBoxOnOpenRef.current = false
-    pendingJumpPageRef.current = null
-    activePageRef.current = 0
-    boxCountRef.current = 0
-    dispatch({ type: 'reset' })
+    resetDocumentState(null)
     job.reset()
   }
 
@@ -1197,107 +1178,68 @@ export default function RedactPage() {
         mobileSettingsOpen={mobileSettingsOpen}
         onMobileSettingsOpenChange={setMobileSettingsOpen}
         mobileQuickBar={
-          <div data-testid="redact-mobile-quick-bar" className="flex flex-col gap-2">
-            <div className="flex items-center justify-between gap-2 py-0.5">
-              <div
-                role="group"
-                aria-label="Selection mode"
-                className="flex items-center gap-1 rounded-full border border-card-border bg-surface p-1"
-              >
-                {(
-                  [
-                    ['idle', 'Pan'],
-                    ['draw', 'Draw'],
-                    ['select-text', 'Text'],
-                  ] as const
-                ).map(([value, label]) => {
-                  const active = mode === value
-                  return (
-                    <button
-                      key={value}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => setMode(value)}
-                      className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center rounded-full border px-3 py-1 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                        active
-                          ? 'border-accent bg-accent/15 text-accent-text'
-                          : 'border-transparent text-muted hover:text-foreground'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  )
-                })}
-              </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => dispatch({ type: 'undo' })}
-                  disabled={!boxes.past.length}
-                  className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-card-border bg-surface text-foreground transition-colors hover:bg-surface-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-40"
-                  aria-label="Undo"
-                >
-                  <Undo2 className="h-4 w-4" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => dispatch({ type: 'redo' })}
-                  disabled={!boxes.future.length}
-                  className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-card-border bg-surface text-foreground transition-colors hover:bg-surface-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-40"
-                  aria-label="Redo"
-                >
-                  <Redo2 className="h-4 w-4" aria-hidden="true" />
-                </button>
-              </div>
-            </div>
-            {(mode === 'select-text' || selectedBox) && (
-              <div className="overflow-hidden rounded-xl border border-card-border bg-surface shadow-sm">
-                {mode === 'select-text' && (
-                  <div data-testid="redact-mobile-text-commit" className="p-2.5">
-                    <button
-                      type="button"
-                      onClick={handleCommitSelectedText}
-                      className="inline-flex min-h-9 w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-accent bg-accent/15 px-3 py-2 text-xs font-semibold text-accent-text transition-colors hover:bg-accent/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                    >
-                      <Check className="h-4 w-4" aria-hidden="true" />
-                      <span>Redact selected text</span>
-                    </button>
-                  </div>
-                )}
-                {selectedBox && (
-                  <div
-                    role="group"
-                    aria-label={`Page ${selectedBox.page + 1} box actions`}
-                    data-testid="redact-mobile-box-actions"
-                    className={`flex items-center justify-between gap-2 px-3 py-2 ${
-                      mode === 'select-text' ? 'border-t border-border bg-surface-2/40' : ''
-                    }`}
-                  >
-                    <span className="min-w-0 truncate text-xs font-medium text-muted">
-                      Page {selectedBox.page + 1} box selected
-                    </span>
-                    <div className="flex shrink-0 items-center gap-1.5">
+          <MobileQuickBar
+            testId="redact-mobile-quick-bar"
+            groupLabel="Selection mode"
+            segmented
+            trailing={
+              <MobileHistoryControls
+                canUndo={boxes.past.length > 0}
+                canRedo={boxes.future.length > 0}
+                onUndo={() => dispatch({ type: 'undo' })}
+                onRedo={() => dispatch({ type: 'redo' })}
+              />
+            }
+            footer={
+              (mode === 'select-text' || selectedBox) && (
+                <div className="overflow-hidden rounded-xl border border-card-border bg-surface shadow-sm">
+                  {mode === 'select-text' && (
+                    <div data-testid="redact-mobile-text-commit" className="p-2.5">
                       <button
                         type="button"
-                        onClick={handleEditSelectedBoxMobile}
-                        className="inline-flex h-9 min-w-9 cursor-pointer items-center justify-center rounded-full border border-border bg-surface-2 px-3 text-xs font-medium text-foreground transition-colors hover:bg-border/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                        onClick={handleCommitSelectedText}
+                        className="inline-flex min-h-9 w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-accent bg-accent/15 px-3 py-2 text-xs font-semibold text-accent-text transition-colors hover:bg-accent/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                       >
-                        Edit
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveBox(selectedBox.id)}
-                        className="inline-flex h-9 min-w-9 cursor-pointer items-center justify-center gap-1 rounded-full border border-danger/30 bg-danger-subtle px-3 text-xs font-medium text-danger transition-colors hover:bg-danger/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Remove</span>
+                        <Check className="h-4 w-4" aria-hidden="true" />
+                        <span>Redact selected text</span>
                       </button>
                     </div>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
+                  )}
+                  {selectedBox && (
+                    <MobileSelectionActionBar
+                      testId="redact-mobile-box-actions"
+                      ariaLabel={`Page ${selectedBox.page + 1} box actions`}
+                      label={`Page ${selectedBox.page + 1} box selected`}
+                      onEdit={handleEditSelectedBoxMobile}
+                      onDelete={() => handleRemoveBox(selectedBox.id)}
+                      deleteLabel="Remove"
+                      embedded
+                      className={
+                        mode === 'select-text' ? 'border-t border-border bg-surface-2/40' : undefined
+                      }
+                    />
+                  )}
+                </div>
+              )
+            }
+          >
+            {(
+              [
+                ['idle', 'Pan'],
+                ['draw', 'Draw'],
+                ['select-text', 'Text'],
+              ] as const
+            ).map(([value, label]) => (
+              <MobileQuickPill
+                key={value}
+                variant="ghost"
+                pressed={mode === value}
+                onClick={() => setMode(value)}
+              >
+                {label}
+              </MobileQuickPill>
+            ))}
+          </MobileQuickBar>
         }
         settings={
           <>

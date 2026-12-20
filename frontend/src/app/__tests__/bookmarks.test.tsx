@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import * as bookmarksLib from '@/lib/bookmarks'
 
 const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
@@ -238,6 +239,10 @@ describe('BookmarksPage (/bookmarks)', () => {
     // Invalidate the child bookmark, then collapse its parent
     const childTitleInput = screen.getByDisplayValue('Q4 Revenue Breakdown')
     fireEvent.change(childTitleInput, { target: { value: '   ' } })
+    expect(
+      screen.getByDisplayValue('Executive Summary').closest('[data-row-height]'),
+    ).toHaveAttribute('data-row-height', '40')
+    expect(childTitleInput.closest('[data-row-height]')).toHaveAttribute('data-row-height', '60')
 
     const financialRow = screen
       .getByDisplayValue('Financial Results')
@@ -540,5 +545,187 @@ describe('BookmarksPage (/bookmarks)', () => {
       expect(screen.getByText('Could Not Inspect PDF')).toBeInTheDocument()
     })
     expect(screen.getByText(/Unlock this PDF before processing/i)).toBeInTheDocument()
+  })
+
+  it('virtualizes a 2,000-bookmark outline when the scroll container has layout height and scrolls to focus newly added bookmarks', async () => {
+    const manyBookmarks = Array.from({ length: bookmarksLib.MAX_BOOKMARKS }, (_, i) => ({
+      level: 1,
+      title: `Bookmark ${i + 1}`,
+      page: i + 1,
+    }))
+
+    mocks.submitJob.mockResolvedValueOnce(
+      jsonResponse({
+        num_pages: bookmarksLib.MAX_BOOKMARKS,
+        has_signatures: false,
+        bookmarks: manyBookmarks,
+        detected_headings: [],
+      }),
+    )
+
+    const originalClientHeight = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      'clientHeight',
+    )
+    const originalScrollHeight = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      'scrollHeight',
+    )
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this.getAttribute('aria-label') === 'Bookmark outline list') {
+          return 540
+        }
+        return originalClientHeight?.get ? originalClientHeight.get.call(this) : 0
+      },
+    })
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this.getAttribute('aria-label') === 'Bookmark outline list') {
+          return 80000
+        }
+        return originalScrollHeight?.get ? originalScrollHeight.get.call(this) : 0
+      },
+    })
+
+    try {
+      render(<BookmarksPage />)
+      uploadSamplePdf('large.pdf')
+
+      await waitFor(() => {
+        expect(screen.getByTestId('bookmark-count')).toHaveTextContent('2000 bookmarks')
+      })
+
+      const outlineRegion = screen.getByRole('region', { name: 'Bookmark outline list' })
+      const initialRows = screen.getAllByTestId('bookmark-row')
+      expect(initialRows.length).toBeGreaterThan(10)
+      expect(initialRows.length).toBeLessThanOrEqual(35)
+      expect(screen.getByDisplayValue('Bookmark 1')).toBeInTheDocument()
+      expect(screen.queryByDisplayValue('Bookmark 1000')).not.toBeInTheDocument()
+
+      // Scrolling down mounts the target window while keeping DOM count bounded
+      outlineRegion.scrollTop = 40000
+      fireEvent.scroll(outlineRegion)
+
+      await waitFor(() => {
+        expect(screen.getByDisplayValue('Bookmark 1001')).toBeInTheDocument()
+      })
+      expect(screen.queryByDisplayValue('Bookmark 1')).not.toBeInTheDocument()
+      expect(screen.getAllByTestId('bookmark-row').length).toBeLessThanOrEqual(35)
+
+      // Select Bookmark 1001, delete Bookmark 1002 so count is 1,999 (below MAX_BOOKMARKS),
+      // then scroll back to the top so Bookmark 1001 is unmounted
+      const row1002 = screen
+        .getByDisplayValue('Bookmark 1002')
+        .closest('[data-testid="bookmark-row"]') as HTMLElement
+      fireEvent.click(within(row1002).getByRole('button', { name: 'Delete bookmark' }))
+      expect(screen.getByTestId('bookmark-count')).toHaveTextContent('1999 bookmarks')
+
+      const row1001 = screen
+        .getByDisplayValue('Bookmark 1001')
+        .closest('[data-testid="bookmark-row"]')!
+      fireEvent.click(row1001)
+
+      outlineRegion.scrollTop = 0
+      fireEvent.scroll(outlineRegion)
+      await waitFor(() => {
+        expect(screen.queryByDisplayValue('Bookmark 1001')).not.toBeInTheDocument()
+      })
+
+      // Clicking "Add bookmark" inserts after Bookmark 1001, scrolls it into view, and focuses its title input
+      fireEvent.click(screen.getByRole('button', { name: 'Add bookmark' }))
+
+      await waitFor(() => {
+        const addedInput = screen.getByDisplayValue('Page 1001') as HTMLInputElement
+        expect(addedInput).toBeInTheDocument()
+        expect(document.activeElement).toBe(addedInput)
+      })
+      expect(screen.getByTestId('bookmark-count')).toHaveTextContent('2000 bookmarks')
+      expect(outlineRegion.scrollTop).toBeGreaterThan(0)
+    } finally {
+      if (originalClientHeight) {
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', originalClientHeight)
+      } else {
+        delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight
+      }
+      if (originalScrollHeight) {
+        Object.defineProperty(HTMLElement.prototype, 'scrollHeight', originalScrollHeight)
+      } else {
+        delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight
+      }
+    }
+  })
+
+  it('bounds rendered bookmark rows to an initial window when viewport height is unavailable', async () => {
+    const sixtyBookmarks = Array.from({ length: 60 }, (_, i) => ({
+      level: 1,
+      title: `Item ${i + 1}`,
+      page: i + 1,
+    }))
+    mocks.submitJob.mockResolvedValueOnce(
+      jsonResponse({
+        num_pages: 60,
+        has_signatures: false,
+        bookmarks: sixtyBookmarks,
+        detected_headings: [],
+      }),
+    )
+
+    render(<BookmarksPage />)
+    uploadSamplePdf('unmeasured.pdf')
+
+    await waitFor(() => {
+      expect(screen.getByTestId('bookmark-count')).toHaveTextContent('60 bookmarks')
+    })
+
+    const rows = screen.getAllByTestId('bookmark-row')
+    expect(rows.length).toBeGreaterThan(0)
+    expect(rows.length).toBeLessThanOrEqual(24)
+    expect(screen.getByDisplayValue('Item 1')).toBeInTheDocument()
+    expect(screen.queryByDisplayValue('Item 60')).not.toBeInTheDocument()
+  })
+
+  it('updates inline validation and Save Bookmarks synchronously on keystrokes without calling bookmarksSignature', async () => {
+    const signatureSpy = vi.spyOn(bookmarksLib, 'bookmarksSignature')
+    mocks.submitJob.mockResolvedValueOnce(jsonResponse(MOCK_INSPECT_RESPONSE))
+
+    try {
+      render(<BookmarksPage />)
+      uploadSamplePdf()
+
+      await waitFor(() => {
+        expect(screen.getByDisplayValue('Executive Summary')).toBeInTheDocument()
+      })
+
+      const saveBtn = screen.getByRole('button', { name: 'Save Bookmarks' })
+      expect(saveBtn).toBeDisabled()
+
+      fireEvent.change(screen.getByDisplayValue('Executive Summary'), {
+        target: { value: '   ' },
+      })
+      expect(screen.getByText(/needs a title/i)).toBeInTheDocument()
+      expect(saveBtn).toBeDisabled()
+
+      fireEvent.change(screen.getByLabelText('Bookmark title 1'), {
+        target: { value: 'Executive Summary Revised' },
+      })
+      expect(screen.queryByText(/needs a title/i)).not.toBeInTheDocument()
+      expect(saveBtn).not.toBeDisabled()
+
+      const pageInput = screen.getByLabelText('Target page for Executive Summary Revised')
+      fireEvent.change(pageInput, { target: { value: '99' } })
+      expect(screen.getByText(/between 1 and 24/i)).toBeInTheDocument()
+      expect(saveBtn).toBeDisabled()
+
+      fireEvent.change(pageInput, { target: { value: '2' } })
+      expect(screen.queryByText(/between 1 and 24/i)).not.toBeInTheDocument()
+      expect(saveBtn).not.toBeDisabled()
+
+      expect(signatureSpy).not.toHaveBeenCalled()
+    } finally {
+      signatureSpy.mockRestore()
+    }
   })
 })

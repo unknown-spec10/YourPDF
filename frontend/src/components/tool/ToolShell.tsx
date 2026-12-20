@@ -827,16 +827,48 @@ export default function ToolShell({
     if (onRetry) onRetry()
     else reset()
   }, [clearRecoveryErrors, onRetry, reset])
-  const handleInlineUnlocked = useCallback(
-    (unlockedFile: File) => {
+  const applySingleFileReplacement = useCallback(
+    (
+      candidate: File,
+      options?: {
+        preferUnlockCallback?: boolean
+        allowFilesFallback?: boolean
+      },
+    ) => {
       clearRecoveryErrors()
       setFileNotice(null)
+      void clearHandoff(route)
       if (isError) {
         ;(job.reset ?? onRetry)?.()
       }
-      ;(onFileUnlocked ?? onFileAccepted)?.(unlockedFile)
+      if (options?.preferUnlockCallback && onFileUnlocked) {
+        onFileUnlocked(candidate)
+      } else if (onFileAccepted) {
+        onFileAccepted(candidate)
+      } else if (options?.allowFilesFallback && onFilesAccepted) {
+        onFilesAccepted([candidate])
+      }
     },
-    [clearRecoveryErrors, isError, job.reset, onRetry, onFileUnlocked, onFileAccepted],
+    [
+      clearRecoveryErrors,
+      route,
+      isError,
+      job.reset,
+      onRetry,
+      onFileUnlocked,
+      onFileAccepted,
+      onFilesAccepted,
+    ],
+  )
+  const applySingleFileReplacementRef = useRef(applySingleFileReplacement)
+  useEffect(() => {
+    applySingleFileReplacementRef.current = applySingleFileReplacement
+  }, [applySingleFileReplacement])
+  const handleInlineUnlocked = useCallback(
+    (unlockedFile: File) => {
+      applySingleFileReplacement(unlockedFile, { preferUnlockCallback: true })
+    },
+    [applySingleFileReplacement],
   )
   // Adjust settings must keep file+settings: default to the job's own reset,
   // never onRetry (several pages wire onRetry to file-clearing resets).
@@ -1352,6 +1384,10 @@ export default function ToolShell({
       }
       if (batchEnabled && incoming.length > 1) {
         const applyBatch = () => {
+          clearRecoveryErrors()
+          if (isError) {
+            ;(job.reset ?? onRetry)?.()
+          }
           void clearHandoff(route)
           batchJob.addFiles(incoming)
           if (selected[0]) {
@@ -1375,9 +1411,7 @@ export default function ToolShell({
       }
       const candidate = incoming[0]
       const applyCandidate = () => {
-        void clearHandoff(route)
-        if (onFileAccepted) onFileAccepted(candidate)
-        else if (onFilesAccepted) onFilesAccepted([candidate])
+        applySingleFileReplacementRef.current(candidate, { allowFilesFallback: true })
       }
       if (selected[0]) {
         guardAction(buildReplacePrompt(selected[0], candidate, title), applyCandidate)
@@ -1407,8 +1441,10 @@ export default function ToolShell({
       route,
       onBatchEscalate,
       title,
-      onFileAccepted,
-      onFilesAccepted,
+      clearRecoveryErrors,
+      isError,
+      job.reset,
+      onRetry,
       editorMode,
     ],
   )
@@ -1606,9 +1642,7 @@ export default function ToolShell({
                         return
                       }
                       const applyReplace = () => {
-                        setFileNotice(null)
-                        void clearHandoff(route)
-                        onFileAccepted?.(candidate)
+                        applySingleFileReplacementRef.current(candidate)
                       }
                       if (selected[0]) {
                         guardAction(buildReplacePrompt(selected[0], candidate, title), applyReplace)

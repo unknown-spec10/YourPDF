@@ -536,12 +536,16 @@ export default function EditPdfPage() {
   const [openNoteId, setOpenNoteId] = useState<string | null>(null)
   const [editingTextId, setEditingTextId] = useState<string | null>(null)
   const [validationError, setValidationError] = useState<string | null>(null)
+  const [mobileSettingsOpen, setMobileSettingsOpen] = useState<boolean>(false)
 
   const [history, dispatch] = useReducer(editHistoryReducer, undefined, createInitialEditHistory)
   const { announcement, announce } = useCanvasLiveAnnouncement(150)
 
   const inspectAbortRef = useRef<AbortController | null>(null)
   const scrollToPageRef = useRef<((pageIndex: number) => boolean) | null>(null)
+  const commitTextSelectionRef = useRef<(() => boolean) | null>(null)
+  const selectionPropertiesRef = useRef<HTMLDivElement>(null)
+  const focusSelectionPropertiesOnOpenRef = useRef(false)
   const formInputRefs = useRef<Map<string, HTMLElement>>(new Map())
   const notePinRefs = useRef<Map<string, HTMLButtonElement>>(new Map())
   const viewerContainerRef = useRef<HTMLDivElement>(null)
@@ -661,6 +665,41 @@ export default function EditPdfPage() {
   const handleRegisterScrollToPage = useCallback((fn: ((pageIndex: number) => boolean) | null) => {
     scrollToPageRef.current = fn
   }, [])
+
+  const handleRegisterCommitTextSelection = useCallback((commit: (() => boolean) | null) => {
+    commitTextSelectionRef.current = commit
+  }, [])
+
+  const handleCommitSelectedText = useCallback(() => {
+    const committed = commitTextSelectionRef.current?.() ?? false
+    if (!committed) {
+      announce('No text selected. Select text on a page first.')
+    }
+  }, [announce])
+
+  const focusSelectionPropertiesPanel = useCallback(() => {
+    const panel = selectionPropertiesRef.current
+    if (!panel) return
+    if (typeof panel.scrollIntoView === 'function') {
+      panel.scrollIntoView({ block: 'start' })
+    }
+    panel.focus()
+  }, [])
+
+  const handleOpenSelectedPropertiesMobile = useCallback(() => {
+    if (mobileSettingsOpen) {
+      focusSelectionPropertiesPanel()
+      return
+    }
+    focusSelectionPropertiesOnOpenRef.current = true
+    setMobileSettingsOpen(true)
+  }, [focusSelectionPropertiesPanel, mobileSettingsOpen])
+
+  useEffect(() => {
+    if (!mobileSettingsOpen || !focusSelectionPropertiesOnOpenRef.current) return
+    focusSelectionPropertiesOnOpenRef.current = false
+    focusSelectionPropertiesPanel()
+  }, [focusSelectionPropertiesPanel, mobileSettingsOpen])
 
   const inspectUploadedForms = useCallback(
     async (nextFile: File) => {
@@ -901,6 +940,8 @@ export default function EditPdfPage() {
       setOpenNoteId(null)
       setEditingTextId(null)
       setValidationError(null)
+      focusSelectionPropertiesOnOpenRef.current = false
+      setMobileSettingsOpen(false)
       dispatch({ type: 'reset-all' })
     },
     [cancelActiveDrag, job, revokeAllAssetUrls],
@@ -925,6 +966,8 @@ export default function EditPdfPage() {
     setEditingTextId(null)
     setValidationError(null)
     setFlattenOutput(false)
+    focusSelectionPropertiesOnOpenRef.current = false
+    setMobileSettingsOpen(false)
     dispatch({ type: 'reset-all' })
   }, [cancelActiveDrag, job, revokeAllAssetUrls])
 
@@ -2536,7 +2579,12 @@ export default function EditPdfPage() {
 
       {/* Mode-specific controls */}
       {workspaceMode === 'annotate' ? (
-        <div className="space-y-4 rounded-xl border border-border bg-surface p-3.5">
+        <div
+          ref={selectionPropertiesRef}
+          tabIndex={-1}
+          data-testid="selection-properties-panel"
+          className="space-y-4 rounded-xl border border-border bg-surface p-3.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
@@ -3157,11 +3205,6 @@ export default function EditPdfPage() {
         />
         <span>Flatten annotations and form fields into static page</span>
       </label>
-
-      {/* Polite screen-reader live region for canvas announcements */}
-      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
-        {announcement}
-      </div>
     </div>
   )
 
@@ -3230,6 +3273,63 @@ export default function EditPdfPage() {
       isActive: workspaceMode === 'annotate' && activeTool === 'textbox',
     },
   ]
+
+  const showMobileTextCommit = workspaceMode === 'annotate' && viewerMode === 'select-text'
+  const showMobileSelectionActions = workspaceMode === 'annotate' && selectedAnnotation !== null
+  const selectedAnnotationLabel = selectedAnnotation
+    ? getAnnotationLabel(selectedAnnotation)
+    : null
+  const mobileQuickBar =
+    showMobileTextCommit || showMobileSelectionActions ? (
+      <div
+        data-testid="edit-mobile-quick-bar"
+        className="overflow-hidden rounded-xl border border-card-border bg-surface shadow-sm"
+      >
+        {showMobileTextCommit && (
+          <div data-testid="edit-mobile-text-commit" className="p-2.5">
+            <button
+              type="button"
+              onClick={handleCommitSelectedText}
+              className="inline-flex min-h-9 w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-accent bg-accent/15 px-3 py-2 text-xs font-semibold text-accent-text transition-colors hover:bg-accent/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <Highlighter className="h-4 w-4" aria-hidden="true" />
+              <span>Highlight selected text</span>
+            </button>
+          </div>
+        )}
+        {showMobileSelectionActions && selectedAnnotation && selectedAnnotationLabel && (
+          <div
+            role="group"
+            aria-label={`${selectedAnnotationLabel} on page ${selectedAnnotation.page + 1} actions`}
+            data-testid="edit-mobile-selection-actions"
+            className={`flex items-center justify-between gap-2 px-3 py-2 ${
+              showMobileTextCommit ? 'border-t border-border bg-surface-2/40' : ''
+            }`}
+          >
+            <span className="min-w-0 truncate text-xs font-medium text-muted">
+              {selectedAnnotationLabel} · Page {selectedAnnotation.page + 1}
+            </span>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleOpenSelectedPropertiesMobile}
+                className="inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center rounded-full border border-border bg-surface-2 px-3 text-xs font-medium text-foreground transition-colors hover:bg-border/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                Properties
+              </button>
+              <button
+                type="button"
+                onClick={handleDeleteSelected}
+                className="inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center gap-1 rounded-full border border-danger/30 bg-danger-subtle px-3 text-xs font-medium text-danger transition-colors hover:bg-danger/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Delete</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    ) : undefined
 
   return (
     <ToolShell
@@ -3353,6 +3453,16 @@ export default function EditPdfPage() {
                       >
                         <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
+                      {Math.abs(zoom - 1) > 0.001 && (
+                        <button
+                          type="button"
+                          aria-label="Reset zoom to fit"
+                          onClick={() => setZoom(1)}
+                          className="flex h-6 items-center justify-center rounded px-1.5 text-xs font-medium text-muted hover:bg-surface-2 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                        >
+                          Fit
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -3377,6 +3487,7 @@ export default function EditPdfPage() {
                         onDocumentLoaded={setPageCount}
                         textLayerAriaLabel={editTextLayerAriaLabel}
                         registerScrollToPage={handleRegisterScrollToPage}
+                        registerCommitTextSelection={handleRegisterCommitTextSelection}
                         onFileUnlocked={handleFileAccepted}
                         onChooseAnotherFile={handleReset}
                         unlockRoute="/edit"
@@ -3401,6 +3512,10 @@ export default function EditPdfPage() {
                           onClose={() => setOpenNoteId(null)}
                         />
                       )}
+                      {/* Polite screen-reader live region for canvas announcements */}
+                      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+                        {announcement}
+                      </div>
                     </div>
                 </div>
               ),
@@ -3424,6 +3539,10 @@ export default function EditPdfPage() {
       }
       downloadLabel="Download Edited PDF"
       mobileLayout="canvas-first"
+      mobileSettingsLabel="Edit tools"
+      mobileSettingsOpen={mobileSettingsOpen}
+      onMobileSettingsOpenChange={setMobileSettingsOpen}
+      mobileQuickBar={mobileQuickBar}
       enablePdfPreview
       enableResultCompare
     />

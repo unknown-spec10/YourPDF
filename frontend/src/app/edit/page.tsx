@@ -57,6 +57,7 @@ import type {
   PdfViewerMode,
 } from '@/components/pdf/PdfCanvasViewer'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
+import MobileQuickBar, { MobileSelectionActionBar } from '@/components/tool/MobileQuickBar'
 import ToolShell from '@/components/tool/ToolShell'
 import { detailToMessage, messageForStatus, useFileJob } from '@/hooks/useFileJob'
 import { useUndoRedoShortcuts } from '@/hooks/useUndoRedoShortcuts'
@@ -3392,54 +3393,41 @@ export default function EditPdfPage() {
     : null
   const mobileQuickBar =
     showMobileTextCommit || showMobileSelectionActions ? (
-      <div
-        data-testid="edit-mobile-quick-bar"
-        className="overflow-hidden rounded-xl border border-card-border bg-surface shadow-sm"
-      >
-        {showMobileTextCommit && (
-          <div data-testid="edit-mobile-text-commit" className="p-2.5">
-            <button
-              type="button"
-              onClick={handleCommitSelectedText}
-              className="inline-flex min-h-9 w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-accent bg-accent/15 px-3 py-2 text-xs font-semibold text-accent-text transition-colors hover:bg-accent/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            >
-              <Highlighter className="h-4 w-4" aria-hidden="true" />
-              <span>Highlight selected text</span>
-            </button>
+      <MobileQuickBar
+        testId="edit-mobile-quick-bar"
+        groupLabel="Edit quick actions"
+        footer={
+          <div className="overflow-hidden rounded-xl border border-card-border bg-surface shadow-sm">
+            {showMobileTextCommit && (
+              <div data-testid="edit-mobile-text-commit" className="p-2.5">
+                <button
+                  type="button"
+                  onClick={handleCommitSelectedText}
+                  className="inline-flex min-h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-accent bg-accent/15 px-3 py-2 text-xs font-semibold text-accent-text transition-colors hover:bg-accent/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  <Highlighter className="h-4 w-4" aria-hidden="true" />
+                  <span>Highlight selected text</span>
+                </button>
+              </div>
+            )}
+            {showMobileSelectionActions && selectedAnnotation && selectedAnnotationLabel && (
+              <MobileSelectionActionBar
+                testId="edit-mobile-selection-actions"
+                ariaLabel={`${selectedAnnotationLabel} on page ${selectedAnnotation.page + 1} actions`}
+                label={`${selectedAnnotationLabel} · Page ${selectedAnnotation.page + 1}`}
+                onEdit={handleOpenSelectedPropertiesMobile}
+                editLabel="Properties"
+                onDelete={handleDeleteSelected}
+                deleteLabel="Delete"
+                embedded
+                className={
+                  showMobileTextCommit ? 'border-t border-border bg-surface-2/40' : undefined
+                }
+              />
+            )}
           </div>
-        )}
-        {showMobileSelectionActions && selectedAnnotation && selectedAnnotationLabel && (
-          <div
-            role="group"
-            aria-label={`${selectedAnnotationLabel} on page ${selectedAnnotation.page + 1} actions`}
-            data-testid="edit-mobile-selection-actions"
-            className={`flex items-center justify-between gap-2 px-3 py-2 ${
-              showMobileTextCommit ? 'border-t border-border bg-surface-2/40' : ''
-            }`}
-          >
-            <span className="min-w-0 truncate text-xs font-medium text-muted">
-              {selectedAnnotationLabel} · Page {selectedAnnotation.page + 1}
-            </span>
-            <div className="flex shrink-0 items-center gap-1.5">
-              <button
-                type="button"
-                onClick={handleOpenSelectedPropertiesMobile}
-                className="inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center rounded-full border border-border bg-surface-2 px-3 text-xs font-medium text-foreground transition-colors hover:bg-border/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-              >
-                Properties
-              </button>
-              <button
-                type="button"
-                onClick={handleDeleteSelected}
-                className="inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center gap-1 rounded-full border border-danger/30 bg-danger-subtle px-3 text-xs font-medium text-danger transition-colors hover:bg-danger/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-              >
-                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Delete</span>
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
+        }
+      />
     ) : undefined
 
   return (
@@ -3569,7 +3557,7 @@ export default function EditPdfPage() {
                           type="button"
                           aria-label="Reset zoom to fit"
                           onClick={() => setZoom(1)}
-                          className="flex h-6 items-center justify-center rounded px-1.5 text-xs font-medium text-muted hover:bg-surface-2 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                          className="inline-flex min-h-11 min-w-11 items-center justify-center rounded px-1.5 text-xs font-medium text-muted hover:bg-surface-2 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-accent sm:min-h-6 sm:min-w-0"
                         >
                           Fit
                         </button>
@@ -3624,7 +3612,13 @@ export default function EditPdfPage() {
                         />
                       )}
                       {/* Polite screen-reader live region for canvas announcements */}
-                      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+                      <div
+                        data-testid="edit-canvas-live-region"
+                        className="sr-only"
+                        role="status"
+                        aria-live="polite"
+                        aria-atomic="true"
+                      >
                         {announcement}
                       </div>
                     </div>

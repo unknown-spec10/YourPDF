@@ -13,7 +13,7 @@ export interface MobileQuickBarProps {
   groupAs?: 'div' | 'nav'
   scrollable?: boolean
   segmented?: boolean
-  children: ReactNode
+  children?: ReactNode
 }
 
 /**
@@ -29,27 +29,32 @@ export function MobileQuickBar({
     : scrollable
       ? 'flex min-w-0 flex-1 items-center gap-2 overflow-x-auto no-scrollbar py-0.5'
       : 'flex flex-wrap items-center gap-1.5'
-  const group =
-    groupAs === 'nav'
+  const hasGroup = children !== undefined && children !== null
+  const group = hasGroup
+    ? groupAs === 'nav'
       ? <nav aria-label={groupLabel} className={groupClass}>{children}</nav>
       : <div role="group" aria-label={groupLabel} className={groupClass}>{children}</div>
+    : null
+  const hasTrailing = trailing !== undefined && trailing !== null && trailing !== false
+  const hasSummary = summary !== undefined && summary !== null
+  const hasRow = hasGroup || hasSummary || hasTrailing
   const rowClass = scrollable
     ? 'flex items-center gap-2'
     : 'flex flex-wrap items-center justify-between gap-2 py-0.5'
-  const rowContent = (
+  const rowContent = hasRow ? (
     <>
       {group}
-      {summary !== undefined && summary !== null && (
+      {hasSummary && (
         <span data-testid={summaryTestId} className="font-mono text-xs tabular-nums text-muted">
           {summary}
         </span>
       )}
       {trailing}
     </>
-  )
+  ) : null
   return footer !== undefined ? (
-    <div data-testid={testId} className="flex flex-col gap-2">
-      <div className={rowClass}>{rowContent}</div>
+    <div data-testid={testId} className={hasRow ? 'flex flex-col gap-2' : undefined}>
+      {hasRow && <div className={rowClass}>{rowContent}</div>}
       {footer}
     </div>
   ) : (
@@ -147,14 +152,14 @@ export function MobileSelectionActionBar({
         <button
           type="button"
           onClick={onEdit}
-          className={`inline-flex h-9 min-w-9 cursor-pointer items-center justify-center rounded-full border border-border bg-surface-2 px-3 text-xs font-medium text-foreground transition-colors hover:bg-border/50 ${FOCUS_RING}`}
+          className={`inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center rounded-full border border-border bg-surface-2 px-3 text-xs font-medium text-foreground transition-colors hover:bg-border/50 ${FOCUS_RING}`}
         >
           {editLabel}
         </button>
         <button
           type="button"
           onClick={onDelete}
-          className={`inline-flex h-9 min-w-9 cursor-pointer items-center justify-center gap-1 rounded-full border border-danger/30 bg-danger-subtle px-3 text-xs font-medium text-danger transition-colors hover:bg-danger/15 ${FOCUS_RING}`}
+          className={`inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1 rounded-full border border-danger/30 bg-danger-subtle px-3 text-xs font-medium text-danger transition-colors hover:bg-danger/15 ${FOCUS_RING}`}
         >
           <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
           <span>{deleteLabel}</span>

@@ -91,6 +91,96 @@ export function isHiddenByCollapse(
   return false
 }
 
+export interface BookmarkRowMeta {
+  visibleIndices: number[]
+  hasChildren: boolean[]
+  canIndent: boolean[]
+  canOutdent: boolean[]
+  canMoveUp: boolean[]
+  canMoveDown: boolean[]
+}
+
+/**
+ * Compute visibility and structural eligibility for all bookmark rows in O(N) time
+ * using two passes with level stacks. Produces results identical to calling
+ * `isHiddenByCollapse`, `hasBookmarkChildren`, `canIndentBookmark`, `canOutdentBookmark`,
+ * `canMoveBookmarkUp`, and `canMoveBookmarkDown` for every index.
+ */
+export function computeBookmarkRowMeta(
+  items: readonly BookmarkItem[],
+  collapsedIds: ReadonlySet<string>,
+): BookmarkRowMeta {
+  const n = items.length
+  const visibleIndices: number[] = []
+  const hasChildren = new Array<boolean>(n)
+  const canIndent = new Array<boolean>(n)
+  const canOutdent = new Array<boolean>(n)
+  const canMoveUp = new Array<boolean>(n)
+  const canMoveDown = new Array<boolean>(n)
+
+  const checkCollapse = collapsedIds.size > 0
+  let collapsedLevel = Infinity
+  const upStack: number[] = []
+
+  // Forward pass: visibility, hasChildren, canIndent, canOutdent, canMoveUp
+  for (let i = 0; i < n; i += 1) {
+    const item = items[i]
+    const level = item.level
+
+    if (checkCollapse) {
+      if (level <= collapsedLevel) {
+        collapsedLevel = Infinity
+      }
+      if (level <= collapsedLevel) {
+        visibleIndices.push(i)
+        if (collapsedIds.has(item.id)) {
+          collapsedLevel = level
+        }
+      }
+    } else {
+      visibleIndices.push(i)
+    }
+
+    hasChildren[i] = i + 1 < n && items[i + 1].level > level
+    canIndent[i] = i > 0 && level <= items[i - 1].level
+    canOutdent[i] = level > 1
+
+    while (upStack.length > 0 && upStack[upStack.length - 1] > level) {
+      upStack.pop()
+    }
+    if (upStack.length > 0 && upStack[upStack.length - 1] === level) {
+      canMoveUp[i] = true
+    } else {
+      canMoveUp[i] = false
+      upStack.push(level)
+    }
+  }
+
+  // Backward pass: canMoveDown
+  const downStack: number[] = []
+  for (let i = n - 1; i >= 0; i -= 1) {
+    const level = items[i].level
+    while (downStack.length > 0 && downStack[downStack.length - 1] > level) {
+      downStack.pop()
+    }
+    if (downStack.length > 0 && downStack[downStack.length - 1] === level) {
+      canMoveDown[i] = true
+    } else {
+      canMoveDown[i] = false
+      downStack.push(level)
+    }
+  }
+
+  return {
+    visibleIndices,
+    hasChildren,
+    canIndent,
+    canOutdent,
+    canMoveUp,
+    canMoveDown,
+  }
+}
+
 export function canIndentBookmark(items: readonly BookmarkItem[], index: number): boolean {
   return index > 0 && index < items.length && items[index].level <= items[index - 1].level
 }
@@ -290,6 +380,91 @@ export function generatePerPageBookmarks(
   return result
 }
 
+export function validateBookmarkItem(
+  item: BookmarkItem,
+  index: number,
+  prevLevel: number,
+  numPages: number,
+): BookmarkValidationIssue[] {
+  const issues: BookmarkValidationIssue[] = []
+  const label = `Bookmark #${index + 1}`
+
+  if (index === 0 && item.level !== 1) {
+    issues.push({
+      id: item.id,
+      field: 'level',
+      message: 'The first bookmark must be at level 1.',
+    })
+  } else if (index > 0 && item.level > prevLevel + 1) {
+    issues.push({
+      id: item.id,
+      field: 'level',
+      message: `${label} jumps from level ${prevLevel} to level ${item.level}.`,
+    })
+  }
+
+  const cleanedTitle = sanitizeBookmarkTitle(item.title)
+  if (!cleanedTitle) {
+    issues.push({
+      id: item.id,
+      field: 'title',
+      message: `${label} needs a title.`,
+    })
+  } else if (cleanedTitle.length > MAX_BOOKMARK_TITLE_LENGTH) {
+    issues.push({
+      id: item.id,
+      field: 'title',
+      message: `${label} title must be ${MAX_BOOKMARK_TITLE_LENGTH} characters or fewer.`,
+    })
+  }
+
+  if (!Number.isInteger(item.page) || item.page < 1 || (numPages > 0 && item.page > numPages)) {
+    issues.push({
+      id: item.id,
+      field: 'page',
+      message:
+        numPages > 0
+          ? `${label} page must be between 1 and ${numPages}.`
+          : `${label} page must be 1 or greater.`,
+    })
+  }
+
+  return issues
+}
+
+export function updateValidationIssuesForItem(
+  prevIssues: readonly BookmarkValidationIssue[],
+  item: BookmarkItem,
+  index: number,
+  prevLevel: number,
+  numPages: number,
+): BookmarkValidationIssue[] {
+  const nextItemIssues = validateBookmarkItem(item, index, prevLevel, numPages)
+  if (prevIssues.length === 0 && nextItemIssues.length === 0) {
+    return prevIssues as BookmarkValidationIssue[]
+  }
+
+  const existingForItem: BookmarkValidationIssue[] = []
+  for (let i = 0; i < prevIssues.length; i += 1) {
+    if (prevIssues[i].id === item.id) {
+      existingForItem.push(prevIssues[i])
+    }
+  }
+
+  if (
+    existingForItem.length === nextItemIssues.length &&
+    existingForItem.every(
+      (issue, i) =>
+        issue.field === nextItemIssues[i].field && issue.message === nextItemIssues[i].message,
+    )
+  ) {
+    return prevIssues as BookmarkValidationIssue[]
+  }
+
+  const retained = prevIssues.filter((issue) => issue.id !== item.id)
+  return nextItemIssues.length > 0 ? [...retained, ...nextItemIssues] : retained
+}
+
 export function validateBookmarks(
   items: readonly BookmarkItem[],
   numPages: number,
@@ -306,48 +481,11 @@ export function validateBookmarks(
   let prevLevel = 0
   for (let i = 0; i < items.length; i += 1) {
     const item = items[i]
-    const label = `Bookmark #${i + 1}`
-
-    if (i === 0 && item.level !== 1) {
-      issues.push({
-        id: item.id,
-        field: 'level',
-        message: 'The first bookmark must be at level 1.',
-      })
-    } else if (i > 0 && item.level > prevLevel + 1) {
-      issues.push({
-        id: item.id,
-        field: 'level',
-        message: `${label} jumps from level ${prevLevel} to level ${item.level}.`,
-      })
+    const itemIssues = validateBookmarkItem(item, i, prevLevel, numPages)
+    for (let j = 0; j < itemIssues.length; j += 1) {
+      issues.push(itemIssues[j])
     }
     prevLevel = item.level
-
-    const cleanedTitle = sanitizeBookmarkTitle(item.title)
-    if (!cleanedTitle) {
-      issues.push({
-        id: item.id,
-        field: 'title',
-        message: `${label} needs a title.`,
-      })
-    } else if (cleanedTitle.length > MAX_BOOKMARK_TITLE_LENGTH) {
-      issues.push({
-        id: item.id,
-        field: 'title',
-        message: `${label} title must be ${MAX_BOOKMARK_TITLE_LENGTH} characters or fewer.`,
-      })
-    }
-
-    if (!Number.isInteger(item.page) || item.page < 1 || (numPages > 0 && item.page > numPages)) {
-      issues.push({
-        id: item.id,
-        field: 'page',
-        message:
-          numPages > 0
-            ? `${label} page must be between 1 and ${numPages}.`
-            : `${label} page must be 1 or greater.`,
-      })
-    }
   }
 
   return issues
@@ -359,6 +497,20 @@ export function serializeBookmarksForApi(items: readonly BookmarkItem[]): ApiBoo
     title: sanitizeBookmarkTitle(item.title),
     page: item.page,
   }))
+}
+
+export function areBookmarksEqual(
+  a: readonly BookmarkItem[],
+  b: readonly BookmarkItem[],
+): boolean {
+  if (a === b) return true
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i].level !== b[i].level || a[i].title !== b[i].title || a[i].page !== b[i].page) {
+      return false
+    }
+  }
+  return true
 }
 
 export function bookmarksSignature(items: readonly BookmarkItem[]): string {

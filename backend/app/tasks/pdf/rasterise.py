@@ -412,6 +412,7 @@ def _prepare_image_for_img2pdf(path: str, tmp_dir: str, rotation: int = 0) -> tu
 
             is_animated = getattr(img, "is_animated", False)
             has_transparency = img.mode in _ALPHA_MODES or "transparency" in img.info
+            icc_profile = img.info.get("icc_profile")
             if (
                 rotation == 0
                 and img.format in _DIRECT_IMG2PDF_FORMATS
@@ -469,7 +470,12 @@ def _prepare_image_for_img2pdf(path: str, tmp_dir: str, rotation: int = 0) -> tu
 
                 if reencode_as_jpeg:
                     norm_path = os.path.join(tmp_dir, f"norm_{uuid.uuid4()}.jpg")
-                    working.save(norm_path, format="JPEG", quality=_ROTATED_JPEG_QUALITY)
+                    jpeg_options: dict[str, object] = {
+                        "quality": _ROTATED_JPEG_QUALITY,
+                    }
+                    if icc_profile:
+                        jpeg_options["icc_profile"] = icc_profile
+                    working.save(norm_path, format="JPEG", **jpeg_options)
                 else:
                     norm_path = os.path.join(tmp_dir, f"norm_{uuid.uuid4()}.png")
                     working.save(norm_path, format="PNG")

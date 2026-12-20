@@ -577,6 +577,42 @@ def test_rotated_opaque_jpegs_reencode_as_jpeg_dctdecode_and_cleanup():
     assert [f for f in after_failure - before if f.startswith("norm_")] == []
 
 
+def test_rotated_jpeg_preserves_icc_profile():
+    from PIL import ImageCms
+
+    profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    buf = io.BytesIO()
+    Image.new("RGB", (160, 80), (40, 120, 200)).save(
+        buf, format="JPEG", quality=92, icc_profile=profile
+    )
+    icc_jpeg = buf.getvalue()
+
+    with tempfile.TemporaryDirectory() as src_dir:
+        path = os.path.join(src_dir, "icc.jpg")
+        with open(path, "wb") as fh:
+            fh.write(icc_jpeg)
+        captured_bytes: list[bytes] = []
+        real_convert = img2pdf.convert
+
+        def spy_convert(convert_paths, *args, **kwargs):
+            for p in convert_paths:
+                if os.path.basename(p).startswith("norm_"):
+                    with open(p, "rb") as fh:
+                        captured_bytes.append(fh.read())
+            return real_convert(convert_paths, *args, **kwargs)
+
+        with patch("app.tasks.pdf.rasterise.img2pdf.convert", side_effect=spy_convert):
+            artifact = images_to_pdf_task([path], "icc.jpg", rotations=[90])
+            pdf_bytes = Path(artifact.path).read_bytes()
+            artifact.cleanup()
+
+    assert len(captured_bytes) == 1
+    embedded = Image.open(io.BytesIO(captured_bytes[0]))
+    assert embedded.format == "JPEG"
+    assert embedded.info.get("icc_profile") == profile
+    assert b"/ICCBased" in pdf_bytes
+
+
 def test_rotated_non_jpeg_and_unrotated_jpeg_preserve_expected_paths():
     """Unrotated opaque JPEGs pass through; rotated PNG/WebP still normalize as norm_*.png."""
     with tempfile.TemporaryDirectory() as src_dir:

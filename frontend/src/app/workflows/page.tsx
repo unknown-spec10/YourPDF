@@ -601,6 +601,118 @@ function StepSelectField({
   )
 }
 
+function StepInputField({
+  label,
+  ariaLabel,
+  value,
+  onChange,
+  error,
+  hasError,
+  invalid,
+  describedBy,
+  hint,
+  layout,
+  className = 'flex flex-col gap-1 min-w-0',
+  labelClassName = 'text-[10px] text-muted',
+  hintClassName,
+  inputClassName = 'h-7 w-full px-2 text-xs text-foreground',
+  type,
+  placeholder,
+  min,
+  max,
+  step,
+  maxLength,
+}: {
+  label: string
+  ariaLabel?: string
+  value: string
+  onChange: (value: string) => void
+  error?: string
+  hasError?: boolean
+  invalid?: boolean
+  describedBy?: string
+  hint?: React.ReactNode
+  layout?: 'stack' | 'inline'
+  className?: string
+  labelClassName?: string
+  hintClassName?: string
+  inputClassName?: string
+  type?: React.HTMLInputTypeAttribute
+  placeholder?: string
+  min?: number
+  max?: number
+  step?: number | string
+  maxLength?: number
+}) {
+  return (
+    <FormField
+      label={label}
+      layout={layout}
+      hint={hint}
+      error={error}
+      invalid={invalid}
+      describedBy={describedBy}
+      className={className}
+      labelClassName={labelClassName}
+      hintClassName={hintClassName}
+      errorClassName={STEP_ERROR_CLASS}
+    >
+      {(fieldProps) => (
+        <input
+          {...fieldProps}
+          aria-label={ariaLabel}
+          type={type}
+          min={min}
+          max={max}
+          step={step}
+          maxLength={maxLength}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          placeholder={placeholder}
+          className={`${inputClassName} rounded-md border bg-background ${controlBorderClass(Boolean(error) || Boolean(hasError) || Boolean(invalid))}`}
+        />
+      )}
+    </FormField>
+  )
+}
+
+const STEP_DISCLOSURE_BUTTON_CLASS =
+  'flex w-full flex-row-reverse items-center justify-between gap-2 pt-1.5 text-left text-[11px] font-medium text-accent hover:text-foreground transition-colors cursor-pointer'
+const STEP_DISCLOSURE_PANEL_CLASS = 'mt-2 flex flex-col gap-2 border-t border-border pt-2'
+
+function StepDisclosure({
+  open,
+  onToggle,
+  label,
+  errorCount,
+  children,
+}: {
+  open: boolean
+  onToggle: () => void
+  label: React.ReactNode
+  errorCount?: number
+  children: React.ReactNode
+}) {
+  return (
+    <DisclosureSection
+      open={open}
+      onToggle={onToggle}
+      label={label}
+      errorCount={errorCount}
+      icon={
+        <ChevronDown
+          className={`h-3.5 w-3.5 shrink-0 transition-transform ${open ? 'rotate-180' : ''}`}
+          aria-hidden="true"
+        />
+      }
+      buttonClassName={STEP_DISCLOSURE_BUTTON_CLASS}
+      panelClassName={STEP_DISCLOSURE_PANEL_CLASS}
+    >
+      {children}
+    </DisclosureSection>
+  )
+}
+
 function formatStepIssuesSummary(
   steps: WorkflowStep[],
   stepErrors: Record<string, StepFieldErrors>,
@@ -659,10 +771,6 @@ function StepOptions({
   const [metaKeyError, setMetaKeyError] = useState<string | null>(null)
   const [assetError, setAssetError] = useState<string | null>(null)
 
-  const disclosureButtonClass =
-    'flex w-full flex-row-reverse items-center justify-between gap-2 pt-1.5 text-left text-[11px] font-medium text-accent hover:text-foreground transition-colors cursor-pointer'
-  const disclosurePanelClass = 'mt-2 flex flex-col gap-2 border-t border-border pt-2'
-
   if (step.tool === 'merge') {
     return (
       <p className="text-[11px] text-muted">
@@ -673,32 +781,25 @@ function StepOptions({
 
   if (step.tool === 'split_range') {
     return (
-      <FormField
+      <StepInputField
         label="Pages"
+        ariaLabel="Extract pages range"
         layout="inline"
+        value={String(step.options.pages ?? '')}
+        onChange={(val) => onChange('pages', val)}
         error={fieldErrors.pages}
-        className={fieldErrors.pages ? 'flex flex-col gap-1 min-w-0' : undefined}
+        placeholder="e.g. 1-3, 5"
         labelClassName="text-[11px] text-muted shrink-0"
-        errorClassName={STEP_ERROR_CLASS}
-      >
-        {(fieldProps) => (
-          <input
-            {...fieldProps}
-            aria-label="Extract pages range"
-            value={String(step.options.pages ?? '')}
-            onChange={(event) => onChange('pages', event.target.value)}
-            placeholder="e.g. 1-3, 5"
-            className={`h-8 w-28 rounded-md border bg-background px-2 font-mono text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.pages))}`}
-          />
-        )}
-      </FormField>
+        inputClassName="h-8 w-28 px-2 font-mono text-xs text-foreground"
+      />
     )
   }
 
   if (step.tool === 'organize') {
     return (
-      <FormField
+      <StepInputField
         label="Page order"
+        ariaLabel="Organize page order"
         layout="inline"
         hint={
           <>
@@ -706,23 +807,14 @@ function StepOptions({
             first, then 1, then page 3 to the end (or <span className="font-mono">all</span>).
           </>
         }
+        value={String(step.options.page_order ?? '')}
+        onChange={(val) => onChange('page_order', val)}
         error={fieldErrors.page_order}
-        className="flex flex-col gap-1 min-w-0"
+        placeholder="e.g. 2, 1, 3-"
         labelClassName="text-[11px] text-muted shrink-0"
         hintClassName="text-[10px] leading-relaxed text-muted"
-        errorClassName={STEP_ERROR_CLASS}
-      >
-        {(fieldProps) => (
-          <input
-            {...fieldProps}
-            aria-label="Organize page order"
-            value={String(step.options.page_order ?? '')}
-            onChange={(event) => onChange('page_order', event.target.value)}
-            placeholder="e.g. 2, 1, 3-"
-            className={`h-8 w-28 rounded-md border bg-background px-2 font-mono text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.page_order))}`}
-          />
-        )}
-      </FormField>
+        inputClassName="h-8 w-28 px-2 font-mono text-xs text-foreground"
+      />
     )
   }
 
@@ -749,26 +841,18 @@ function StepOptions({
           )}
         </FormField>
         {isTarget ? (
-          <FormField
+          <StepInputField
             label="Target (KB)"
             layout="inline"
+            type="number"
+            min={TARGET_KB_MIN}
+            max={TARGET_KB_MAX}
+            value={step.options.target_kb === undefined ? '' : String(step.options.target_kb)}
+            onChange={(val) => onChange('target_kb', val)}
             error={fieldErrors.target_kb}
-            className={fieldErrors.target_kb ? 'flex flex-col gap-1 min-w-0' : undefined}
             labelClassName="text-[11px] text-muted shrink-0"
-            errorClassName={STEP_ERROR_CLASS}
-          >
-            {(fieldProps) => (
-              <input
-                {...fieldProps}
-                type="number"
-                min={TARGET_KB_MIN}
-                max={TARGET_KB_MAX}
-                value={step.options.target_kb === undefined ? '' : String(step.options.target_kb)}
-                onChange={(event) => onChange('target_kb', event.target.value)}
-                className={`h-8 w-24 rounded-md border bg-background px-2 text-xs text-foreground tabular-nums ${controlBorderClass(Boolean(fieldErrors.target_kb))}`}
-              />
-            )}
-          </FormField>
+            inputClassName="h-8 w-24 px-2 text-xs text-foreground tabular-nums"
+          />
         ) : (
           <FormField
             label="Level"
@@ -876,7 +960,7 @@ function StepOptions({
             </select>
           )}
         </FormField>
-        <DisclosureSection
+        <StepDisclosure
           open={advancedOpen}
           onToggle={() => setAdvancedOpen((prev) => !prev)}
           label={
@@ -885,14 +969,6 @@ function StepOptions({
               : 'Per-page overrides'
           }
           errorCount={fieldErrors.page_rotations ? 1 : 0}
-          icon={
-            <ChevronDown
-              className={`h-3.5 w-3.5 shrink-0 transition-transform ${advancedOpen ? 'rotate-180' : ''}`}
-              aria-hidden="true"
-            />
-          }
-          buttonClassName={disclosureButtonClass}
-          panelClassName={disclosurePanelClass}
         >
           {overrideEntries.length > 0 && (
             <ul className="flex flex-col gap-1">
@@ -966,7 +1042,7 @@ function StepOptions({
           {fieldErrors.page_rotations && (
             <p className={STEP_ERROR_CLASS}>{fieldErrors.page_rotations}</p>
           )}
-        </DisclosureSection>
+        </StepDisclosure>
       </div>
     )
   }
@@ -1106,29 +1182,19 @@ function StepOptions({
         </div>
         <div className="grid grid-cols-2 gap-1.5">
           {marginFields.map(({ coordKey, label, value, invert, hasError }) => (
-            <FormField
+            <StepInputField
               key={coordKey}
               label={label}
-              className="flex flex-col gap-1 min-w-0"
-              labelClassName="text-[10px] text-muted"
-            >
-              {(fieldProps) => (
-                <input
-                  {...fieldProps}
-                  type="number"
-                  min={0}
-                  max={100}
-                  step={1}
-                  aria-invalid={hasError ? true : undefined}
-                  aria-describedby={hasError && cropErrorMessages.length > 0 ? cropErrorId : undefined}
-                  value={value}
-                  onChange={(event) =>
-                    onChange(coordKey, cropMarginPercentToCoord(event.target.value, invert))
-                  }
-                  className={`h-7 w-full rounded-md border bg-background px-1.5 font-mono text-xs tabular-nums ${controlBorderClass(hasError)}`}
-                />
-              )}
-            </FormField>
+              type="number"
+              min={0}
+              max={100}
+              step={1}
+              invalid={hasError}
+              describedBy={hasError && cropErrorMessages.length > 0 ? cropErrorId : undefined}
+              value={value}
+              onChange={(val) => onChange(coordKey, cropMarginPercentToCoord(val, invert))}
+              inputClassName="h-7 w-full px-1.5 font-mono text-xs tabular-nums"
+            />
           ))}
         </div>
         {cropErrorMessages.length > 0 && (
@@ -1140,25 +1206,17 @@ function StepOptions({
             ))}
           </div>
         )}
-        <FormField
+        <StepInputField
           label="Pages"
+          ariaLabel="Crop pages"
           layout="inline"
+          value={String(step.options.pages ?? 'all')}
+          onChange={(val) => onChange('pages', val)}
           error={fieldErrors.pages}
-          className={fieldErrors.pages ? 'flex flex-col gap-1 min-w-0' : undefined}
+          placeholder="all or 1-3, 5"
           labelClassName="text-[11px] text-muted shrink-0"
-          errorClassName={STEP_ERROR_CLASS}
-        >
-          {(fieldProps) => (
-            <input
-              {...fieldProps}
-              aria-label="Crop pages"
-              value={String(step.options.pages ?? 'all')}
-              onChange={(event) => onChange('pages', event.target.value)}
-              placeholder="all or 1-3, 5"
-              className={`h-7 w-28 rounded-md border bg-background px-1.5 font-mono text-xs ${controlBorderClass(Boolean(fieldErrors.pages))}`}
-            />
-          )}
-        </FormField>
+          inputClassName="h-7 w-28 px-1.5 font-mono text-xs"
+        />
       </div>
     )
   }
@@ -1265,22 +1323,15 @@ function StepOptions({
         ) : (
           <div className="flex flex-col gap-1.5">
             {primaryMetaFields.map((field) => (
-              <FormField
+              <StepInputField
                 key={field.key}
                 label={field.label}
+                value={String(standardFields[field.key] ?? '')}
+                onChange={(val) => updateStandardField(field.key, val)}
+                placeholder={`Leave blank to keep existing ${field.label.toLowerCase()}`}
                 className="flex flex-col gap-0.5 min-w-0"
-                labelClassName="text-[10px] text-muted"
-              >
-                {(fieldProps) => (
-                  <input
-                    {...fieldProps}
-                    value={String(standardFields[field.key] ?? '')}
-                    onChange={(event) => updateStandardField(field.key, event.target.value)}
-                    placeholder={`Leave blank to keep existing ${field.label.toLowerCase()}`}
-                    className="h-7 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
-                  />
-                )}
-              </FormField>
+                inputClassName="h-7 px-2 text-xs text-foreground"
+              />
             ))}
             <label className="flex items-center gap-2 text-[11px] text-foreground cursor-pointer select-none">
               <input
@@ -1291,7 +1342,7 @@ function StepOptions({
               />
               <span>Clear hidden metadata</span>
             </label>
-            <DisclosureSection
+            <StepDisclosure
               open={advancedOpen}
               onToggle={() => setAdvancedOpen((prev) => !prev)}
               label={
@@ -1300,31 +1351,16 @@ function StepOptions({
                   : 'More fields & custom keys'
               }
               errorCount={(fieldErrors.standard_fields ? 1 : 0) + (fieldErrors.custom_fields ? 1 : 0)}
-              icon={
-                <ChevronDown
-                  className={`h-3.5 w-3.5 shrink-0 transition-transform ${advancedOpen ? 'rotate-180' : ''}`}
-                  aria-hidden="true"
-                />
-              }
-              buttonClassName={disclosureButtonClass}
-              panelClassName={disclosurePanelClass}
             >
               {extraMetaFields.map((field) => (
-                <FormField
+                <StepInputField
                   key={field.key}
                   label={field.label}
+                  value={String(standardFields[field.key] ?? '')}
+                  onChange={(val) => updateStandardField(field.key, val)}
                   className="flex flex-col gap-0.5 min-w-0"
-                  labelClassName="text-[10px] text-muted"
-                >
-                  {(fieldProps) => (
-                    <input
-                      {...fieldProps}
-                      value={String(standardFields[field.key] ?? '')}
-                      onChange={(event) => updateStandardField(field.key, event.target.value)}
-                      className="h-7 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
-                    />
-                  )}
-                </FormField>
+                  inputClassName="h-7 px-2 text-xs text-foreground"
+                />
               ))}
               {customEntries.length > 0 && (
                 <ul className="flex flex-col gap-1">
@@ -1388,7 +1424,7 @@ function StepOptions({
               {fieldErrors.custom_fields && (
                 <p className={STEP_ERROR_CLASS}>{fieldErrors.custom_fields}</p>
               )}
-            </DisclosureSection>
+            </StepDisclosure>
           </div>
         )}
       </div>
@@ -1449,77 +1485,48 @@ function StepOptions({
     }
 
     const opacityField = (
-      <FormField
+      <StepInputField
         label="Opacity (%)"
+        type="number"
+        min={0}
+        max={100}
+        step={5}
+        value={decimalToPercent(step.options.opacity, '30')}
+        onChange={(val) => onChange('opacity', percentToDecimal(val))}
         error={fieldErrors.opacity}
-        className="flex flex-col gap-1 min-w-0"
-        labelClassName="text-[10px] text-muted"
-        errorClassName={STEP_ERROR_CLASS}
-      >
-        {(fieldProps) => (
-          <input
-            {...fieldProps}
-            type="number"
-            min={0}
-            max={100}
-            step={5}
-            value={decimalToPercent(step.options.opacity, '30')}
-            onChange={(event) =>
-              onChange('opacity', percentToDecimal(event.target.value))
-            }
-            className={`h-7 w-full rounded-md border bg-background px-1.5 font-mono text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors.opacity))}`}
-          />
-        )}
-      </FormField>
+        inputClassName="h-7 w-full px-1.5 font-mono text-xs tabular-nums"
+      />
     )
 
     const pagesField = (
-      <FormField
+      <StepInputField
         label="Pages"
+        value={String(step.options.pages ?? 'all')}
+        onChange={(val) => onChange('pages', val)}
         error={fieldErrors.pages}
-        className="flex flex-col gap-1 min-w-0"
-        labelClassName="text-[10px] text-muted"
-        errorClassName={STEP_ERROR_CLASS}
-      >
-        {(fieldProps) => (
-          <input
-            {...fieldProps}
-            value={String(step.options.pages ?? 'all')}
-            onChange={(event) => onChange('pages', event.target.value)}
-            placeholder="all"
-            className={`h-7 w-full rounded-md border bg-background px-1.5 font-mono text-[10px] ${controlBorderClass(Boolean(fieldErrors.pages))}`}
-          />
-        )}
-      </FormField>
+        placeholder="all"
+        inputClassName="h-7 w-full px-1.5 font-mono text-[10px]"
+      />
     )
 
     const rotationField = (
-      <FormField
+      <StepInputField
         label="Rotation (°)"
+        type="number"
+        min={WATERMARK_ROTATION_MIN}
+        max={WATERMARK_ROTATION_MAX}
+        step={1}
+        value={
+          step.options.rotation === undefined
+            ? isImageMode
+              ? '0'
+              : '45'
+            : String(step.options.rotation)
+        }
+        onChange={(val) => onChange('rotation', val)}
         error={fieldErrors.rotation}
-        className="flex flex-col gap-1 min-w-0"
-        labelClassName="text-[10px] text-muted"
-        errorClassName={STEP_ERROR_CLASS}
-      >
-        {(fieldProps) => (
-          <input
-            {...fieldProps}
-            type="number"
-            min={WATERMARK_ROTATION_MIN}
-            max={WATERMARK_ROTATION_MAX}
-            step={1}
-            value={
-              step.options.rotation === undefined
-                ? isImageMode
-                  ? '0'
-                  : '45'
-                : String(step.options.rotation)
-            }
-            onChange={(event) => onChange('rotation', event.target.value)}
-            className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors.rotation))}`}
-          />
-        )}
-      </FormField>
+        inputClassName="h-7 w-full px-1.5 text-xs tabular-nums"
+      />
     )
 
     return (
@@ -1581,28 +1588,17 @@ function StepOptions({
               <p className={STEP_ERROR_CLASS}>{assetError ?? fieldErrors.image}</p>
             )}
             <div className="grid grid-cols-3 gap-1.5">
-              <FormField
+              <StepInputField
                 label="Scale (%)"
+                type="number"
+                min={5}
+                max={100}
+                step={5}
+                value={decimalToPercent(step.options.image_scale, '25')}
+                onChange={(val) => onChange('image_scale', percentToDecimal(val))}
                 error={fieldErrors.image_scale}
-                className="flex flex-col gap-1 min-w-0"
-                labelClassName="text-[10px] text-muted"
-                errorClassName={STEP_ERROR_CLASS}
-              >
-                {(fieldProps) => (
-                  <input
-                    {...fieldProps}
-                    type="number"
-                    min={5}
-                    max={100}
-                    step={5}
-                    value={decimalToPercent(step.options.image_scale, '25')}
-                    onChange={(event) =>
-                      onChange('image_scale', percentToDecimal(event.target.value))
-                    }
-                    className={`h-7 w-full rounded-md border bg-background px-1.5 font-mono text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors.image_scale))}`}
-                  />
-                )}
-              </FormField>
+                inputClassName="h-7 w-full px-1.5 font-mono text-xs tabular-nums"
+              />
               {opacityField}
               {pagesField}
             </div>
@@ -1610,23 +1606,14 @@ function StepOptions({
           </>
         ) : (
           <>
-            <FormField
+            <StepInputField
               label="Watermark text"
+              value={String(step.options.text ?? '')}
+              onChange={(val) => onChange('text', val)}
               error={fieldErrors.text}
-              className="flex flex-col gap-1 min-w-0"
-              labelClassName="text-[10px] text-muted"
-              errorClassName={STEP_ERROR_CLASS}
-            >
-              {(fieldProps) => (
-                <input
-                  {...fieldProps}
-                  value={String(step.options.text ?? '')}
-                  onChange={(event) => onChange('text', event.target.value)}
-                  placeholder="Watermark text"
-                  className={`h-8 rounded-md border bg-background px-2 text-xs ${controlBorderClass(Boolean(fieldErrors.text))}`}
-                />
-              )}
-            </FormField>
+              placeholder="Watermark text"
+              inputClassName="h-8 px-2 text-xs"
+            />
             <div className="grid grid-cols-2 gap-1.5">
               {opacityField}
               {pagesField}
@@ -1680,44 +1667,28 @@ function StepOptions({
                   </div>
                 )}
               </FormField>
-              <FormField
+              <StepInputField
                 label="Font size (pt)"
+                type="number"
+                min={WATERMARK_FONT_SIZE_MIN}
+                max={WATERMARK_FONT_SIZE_MAX}
+                step={1}
+                value={step.options.font_size === undefined ? '48' : String(step.options.font_size)}
+                onChange={(val) => onChange('font_size', val)}
                 error={fieldErrors.font_size}
-                className="flex flex-col gap-1 min-w-0"
-                labelClassName="text-[10px] text-muted"
-                errorClassName={STEP_ERROR_CLASS}
-              >
-                {(fieldProps) => (
-                  <input
-                    {...fieldProps}
-                    type="number"
-                    min={WATERMARK_FONT_SIZE_MIN}
-                    max={WATERMARK_FONT_SIZE_MAX}
-                    step={1}
-                    value={step.options.font_size === undefined ? '48' : String(step.options.font_size)}
-                    onChange={(event) => onChange('font_size', event.target.value)}
-                    className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors.font_size))}`}
-                  />
-                )}
-              </FormField>
+                inputClassName="h-7 w-full px-1.5 text-xs tabular-nums"
+              />
             </div>
             {!isPresetColor && (
-              <FormField
+              <StepInputField
                 label="Hex color"
-                className="flex flex-col gap-1 min-w-0"
-                labelClassName="text-[10px] text-muted"
-              >
-                {(fieldProps) => (
-                  <input
-                    {...fieldProps}
-                    aria-label="Watermark hex color"
-                    value={rawColor}
-                    onChange={(event) => onChange('color', event.target.value)}
-                    placeholder="#RRGGBB"
-                    className={`h-7 w-full rounded-md border bg-background px-1.5 font-mono text-xs ${controlBorderClass(Boolean(fieldErrors.color))}`}
-                  />
-                )}
-              </FormField>
+                ariaLabel="Watermark hex color"
+                value={rawColor}
+                onChange={(val) => onChange('color', val)}
+                hasError={Boolean(fieldErrors.color)}
+                placeholder="#RRGGBB"
+                inputClassName="h-7 w-full px-1.5 font-mono text-xs"
+              />
             )}
           </>
         )}
@@ -1731,7 +1702,7 @@ function StepOptions({
             WATERMARK_LAYER_OPTIONS.find((opt) => opt.value === currentLayer)?.label ??
             'Over content'
           return (
-            <DisclosureSection
+            <StepDisclosure
               open={advancedOpen}
               onToggle={() => setAdvancedOpen((prev) => !prev)}
               label={
@@ -1740,14 +1711,6 @@ function StepOptions({
                   : `Advanced options: ${isTiled ? 'Tiled' : posLabel}, ${layerLabel}`
               }
               errorCount={watermarkAdvancedErrors}
-              icon={
-                <ChevronDown
-                  className={`h-3.5 w-3.5 shrink-0 transition-transform ${advancedOpen ? 'rotate-180' : ''}`}
-                  aria-hidden="true"
-                />
-              }
-              buttonClassName={disclosureButtonClass}
-              panelClassName={disclosurePanelClass}
             >
               <div className="grid grid-cols-2 gap-1.5">
                 <StepSelectField
@@ -1780,7 +1743,7 @@ function StepOptions({
                 <span>Tile across page (3×3 mosaic)</span>
               </label>
               {fieldErrors.tile && <p className={STEP_ERROR_CLASS}>{fieldErrors.tile}</p>}
-            </DisclosureSection>
+            </StepDisclosure>
           )
         })()}
       </div>
@@ -1821,19 +1784,11 @@ function StepOptions({
             selectClassName="h-8 px-1.5"
           />
         </div>
-        <DisclosureSection
+        <StepDisclosure
           open={advancedOpen}
           onToggle={() => setAdvancedOpen((prev) => !prev)}
           label="Advanced options"
           errorCount={nupAdvancedErrors}
-          icon={
-            <ChevronDown
-              className={`h-3.5 w-3.5 shrink-0 transition-transform ${advancedOpen ? 'rotate-180' : ''}`}
-              aria-hidden="true"
-            />
-          }
-          buttonClassName={disclosureButtonClass}
-          panelClassName={disclosurePanelClass}
         >
           <StepSelectField
             label="Page order"
@@ -1844,46 +1799,26 @@ function StepOptions({
             error={fieldErrors.order}
           />
           <div className="grid grid-cols-2 gap-1.5">
-            <FormField
+            <StepInputField
               label="Margin (pt)"
+              ariaLabel="N-up margin"
+              type="number"
+              min={0}
+              max={NUP_MAX_MARGIN_PT}
+              value={String(step.options.margin ?? 18)}
+              onChange={(val) => onChange('margin', val)}
               error={fieldErrors.margin}
-              className="flex flex-col gap-1 min-w-0"
-              labelClassName="text-[10px] text-muted"
-              errorClassName={STEP_ERROR_CLASS}
-            >
-              {(fieldProps) => (
-                <input
-                  {...fieldProps}
-                  type="number"
-                  min={0}
-                  max={NUP_MAX_MARGIN_PT}
-                  aria-label="N-up margin"
-                  value={String(step.options.margin ?? 18)}
-                  onChange={(event) => onChange('margin', event.target.value)}
-                  className={`h-7 w-full rounded-md border bg-background px-2 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.margin))}`}
-                />
-              )}
-            </FormField>
-            <FormField
+            />
+            <StepInputField
               label="Spacing (pt)"
+              ariaLabel="N-up spacing"
+              type="number"
+              min={0}
+              max={NUP_MAX_SPACING_PT}
+              value={String(step.options.spacing ?? 12)}
+              onChange={(val) => onChange('spacing', val)}
               error={fieldErrors.spacing}
-              className="flex flex-col gap-1 min-w-0"
-              labelClassName="text-[10px] text-muted"
-              errorClassName={STEP_ERROR_CLASS}
-            >
-              {(fieldProps) => (
-                <input
-                  {...fieldProps}
-                  type="number"
-                  min={0}
-                  max={NUP_MAX_SPACING_PT}
-                  aria-label="N-up spacing"
-                  value={String(step.options.spacing ?? 12)}
-                  onChange={(event) => onChange('spacing', event.target.value)}
-                  className={`h-7 w-full rounded-md border bg-background px-2 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.spacing))}`}
-                />
-              )}
-            </FormField>
+            />
           </div>
           <div className="flex items-center justify-between gap-2">
             <label className="flex items-center gap-1.5 text-[11px] text-foreground cursor-pointer">
@@ -1908,26 +1843,16 @@ function StepOptions({
               ))}
             </select>
           </div>
-          <FormField
+          <StepInputField
             label="Pages"
+            ariaLabel="N-up pages"
+            type="text"
+            value={String(step.options.pages ?? 'all')}
+            onChange={(val) => onChange('pages', val)}
             error={fieldErrors.pages}
-            className="flex flex-col gap-1 min-w-0"
-            labelClassName="text-[10px] text-muted"
-            errorClassName={STEP_ERROR_CLASS}
-          >
-            {(fieldProps) => (
-              <input
-                {...fieldProps}
-                type="text"
-                aria-label="N-up pages"
-                value={String(step.options.pages ?? 'all')}
-                onChange={(event) => onChange('pages', event.target.value)}
-                placeholder="all or 1-4, 7"
-                className={`h-7 w-full rounded-md border bg-background px-2 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.pages))}`}
-              />
-            )}
-          </FormField>
-        </DisclosureSection>
+            placeholder="all or 1-4, 7"
+          />
+        </StepDisclosure>
       </div>
     )
   }
@@ -1976,46 +1901,26 @@ function StepOptions({
         </div>
         {isCustom && (
           <div className="grid grid-cols-3 gap-1.5">
-            <FormField
+            <StepInputField
               label="Width"
+              ariaLabel="Resize custom width"
+              type="number"
+              min={0}
+              step="any"
+              value={String(step.options.width ?? 210)}
+              onChange={(val) => onChange('width', val)}
               error={fieldErrors.width}
-              className="flex flex-col gap-1 min-w-0"
-              labelClassName="text-[10px] text-muted"
-              errorClassName={STEP_ERROR_CLASS}
-            >
-              {(fieldProps) => (
-                <input
-                  {...fieldProps}
-                  type="number"
-                  min={0}
-                  step="any"
-                  aria-label="Resize custom width"
-                  value={String(step.options.width ?? 210)}
-                  onChange={(event) => onChange('width', event.target.value)}
-                  className={`h-7 w-full rounded-md border bg-background px-2 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.width))}`}
-                />
-              )}
-            </FormField>
-            <FormField
+            />
+            <StepInputField
               label="Height"
+              ariaLabel="Resize custom height"
+              type="number"
+              min={0}
+              step="any"
+              value={String(step.options.height ?? 297)}
+              onChange={(val) => onChange('height', val)}
               error={fieldErrors.height}
-              className="flex flex-col gap-1 min-w-0"
-              labelClassName="text-[10px] text-muted"
-              errorClassName={STEP_ERROR_CLASS}
-            >
-              {(fieldProps) => (
-                <input
-                  {...fieldProps}
-                  type="number"
-                  min={0}
-                  step="any"
-                  aria-label="Resize custom height"
-                  value={String(step.options.height ?? 297)}
-                  onChange={(event) => onChange('height', event.target.value)}
-                  className={`h-7 w-full rounded-md border bg-background px-2 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.height))}`}
-                />
-              )}
-            </FormField>
+            />
             <StepSelectField
               label="Units"
               ariaLabel="Resize units"
@@ -2027,62 +1932,34 @@ function StepOptions({
             />
           </div>
         )}
-        <DisclosureSection
+        <StepDisclosure
           open={advancedOpen}
           onToggle={() => setAdvancedOpen((prev) => !prev)}
           label="Advanced options"
           errorCount={resizeAdvancedErrors}
-          icon={
-            <ChevronDown
-              className={`h-3.5 w-3.5 shrink-0 transition-transform ${advancedOpen ? 'rotate-180' : ''}`}
-              aria-hidden="true"
-            />
-          }
-          buttonClassName={disclosureButtonClass}
-          panelClassName={disclosurePanelClass}
         >
           <div className="grid grid-cols-2 gap-1.5">
-            <FormField
+            <StepInputField
               label="Margin (pt)"
+              ariaLabel="Resize margin"
+              type="number"
+              min={0}
+              max={RESIZE_MAX_MARGIN_PT}
+              value={String(step.options.margin ?? 0)}
+              onChange={(val) => onChange('margin', val)}
               error={fieldErrors.margin}
-              className="flex flex-col gap-1 min-w-0"
-              labelClassName="text-[10px] text-muted"
-              errorClassName={STEP_ERROR_CLASS}
-            >
-              {(fieldProps) => (
-                <input
-                  {...fieldProps}
-                  type="number"
-                  min={0}
-                  max={RESIZE_MAX_MARGIN_PT}
-                  aria-label="Resize margin"
-                  value={String(step.options.margin ?? 0)}
-                  onChange={(event) => onChange('margin', event.target.value)}
-                  className={`h-7 w-full rounded-md border bg-background px-2 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.margin))}`}
-                />
-              )}
-            </FormField>
-            <FormField
+            />
+            <StepInputField
               label="Pages"
+              ariaLabel="Resize pages"
+              type="text"
+              value={String(step.options.pages ?? 'all')}
+              onChange={(val) => onChange('pages', val)}
               error={fieldErrors.pages}
-              className="flex flex-col gap-1 min-w-0"
-              labelClassName="text-[10px] text-muted"
-              errorClassName={STEP_ERROR_CLASS}
-            >
-              {(fieldProps) => (
-                <input
-                  {...fieldProps}
-                  type="text"
-                  aria-label="Resize pages"
-                  value={String(step.options.pages ?? 'all')}
-                  onChange={(event) => onChange('pages', event.target.value)}
-                  placeholder="all or 2-5"
-                  className={`h-7 w-full rounded-md border bg-background px-2 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.pages))}`}
-                />
-              )}
-            </FormField>
+              placeholder="all or 2-5"
+            />
           </div>
-        </DisclosureSection>
+        </StepDisclosure>
       </div>
     )
   }
@@ -2120,19 +1997,11 @@ function StepOptions({
           labelClassName="text-[11px] text-muted shrink-0"
           selectClassName="h-8 px-2"
         />
-        <DisclosureSection
+        <StepDisclosure
           open={advancedOpen}
           onToggle={() => setAdvancedOpen((prev) => !prev)}
           label="Advanced options"
           errorCount={pageNumbersAdvancedErrors}
-          icon={
-            <ChevronDown
-              className={`h-3.5 w-3.5 shrink-0 transition-transform ${advancedOpen ? 'rotate-180' : ''}`}
-              aria-hidden="true"
-            />
-          }
-          buttonClassName={disclosureButtonClass}
-          panelClassName={disclosurePanelClass}
         >
           <div className="flex flex-col gap-1">
             <span className="text-[10px] text-muted">Page mode</span>
@@ -2178,118 +2047,75 @@ function StepOptions({
             error={!showCustomFormat ? fieldErrors.format_template : undefined}
           />
           {showCustomFormat && (
-            <FormField
+            <StepInputField
               label="Custom format"
+              ariaLabel="Custom page number format"
+              maxLength={PAGE_NUMBER_FORMAT_MAX_LENGTH}
+              value={currentTemplate}
+              onChange={(val) => onChange('format_template', val)}
               error={fieldErrors.format_template}
-              className="flex flex-col gap-1 min-w-0"
-              labelClassName="text-[10px] text-muted"
-              errorClassName={STEP_ERROR_CLASS}
-            >
-              {(fieldProps) => (
-                <input
-                  {...fieldProps}
-                  aria-label="Custom page number format"
-                  maxLength={PAGE_NUMBER_FORMAT_MAX_LENGTH}
-                  value={currentTemplate}
-                  onChange={(event) => onChange('format_template', event.target.value)}
-                  placeholder="Page {n} of {total}"
-                  className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs ${controlBorderClass(Boolean(fieldErrors.format_template))}`}
-                />
-              )}
-            </FormField>
+              placeholder="Page {n} of {total}"
+              inputClassName="h-7 w-full px-1.5 text-xs"
+            />
           )}
           <div className="flex flex-col gap-1">
             <span className="text-[10px] text-muted">Header &amp; footer zones (optional)</span>
             <div className="grid grid-cols-2 gap-1.5">
               {PAGE_NUMBER_SLOT_ORDER.map((position) => (
-                <FormField
+                <StepInputField
                   key={position}
                   label={PAGE_NUMBER_POSITION_LABELS[position]}
-                  className="flex flex-col gap-1 min-w-0"
-                  labelClassName="text-[10px] text-muted"
-                >
-                  {(fieldProps) => (
-                    <input
-                      {...fieldProps}
-                      aria-label={`Page number ${PAGE_NUMBER_POSITION_LABELS[position]} zone template`}
-                      maxLength={PAGE_NUMBER_SLOT_TEMPLATE_MAX_LENGTH}
-                      value={typeof currentSlots[position] === 'string' ? String(currentSlots[position]) : ''}
-                      onChange={(event) => updateZoneSlot(position, event.target.value)}
-                      placeholder="e.g. Page {n} of {total}"
-                      className={`h-7 w-full rounded-md border bg-background px-1.5 font-mono text-[11px] text-foreground ${controlBorderClass(Boolean(fieldErrors.slots))}`}
-                    />
-                  )}
-                </FormField>
+                  ariaLabel={`Page number ${PAGE_NUMBER_POSITION_LABELS[position]} zone template`}
+                  maxLength={PAGE_NUMBER_SLOT_TEMPLATE_MAX_LENGTH}
+                  value={typeof currentSlots[position] === 'string' ? String(currentSlots[position]) : ''}
+                  onChange={(val) => updateZoneSlot(position, val)}
+                  hasError={Boolean(fieldErrors.slots)}
+                  placeholder="e.g. Page {n} of {total}"
+                  inputClassName="h-7 w-full px-1.5 font-mono text-[11px] text-foreground"
+                />
               ))}
             </div>
             {fieldErrors.slots && <p className={STEP_ERROR_CLASS}>{fieldErrors.slots}</p>}
           </div>
           <div className="grid grid-cols-2 gap-1.5">
-            <FormField
+            <StepInputField
               label="Bates prefix"
+              ariaLabel="Page number Bates prefix"
+              maxLength={PAGE_NUMBER_BATES_AFFIX_MAX_LENGTH}
+              value={String(step.options.bates_prefix ?? '')}
+              onChange={(val) => onChange('bates_prefix', val)}
               error={fieldErrors.bates_prefix}
-              className="flex flex-col gap-1 min-w-0"
-              labelClassName="text-[10px] text-muted"
-              errorClassName={STEP_ERROR_CLASS}
-            >
-              {(fieldProps) => (
-                <input
-                  {...fieldProps}
-                  aria-label="Page number Bates prefix"
-                  maxLength={PAGE_NUMBER_BATES_AFFIX_MAX_LENGTH}
-                  value={String(step.options.bates_prefix ?? '')}
-                  onChange={(event) => onChange('bates_prefix', event.target.value)}
-                  placeholder="EXH-"
-                  className={`h-7 w-full rounded-md border bg-background px-1.5 font-mono text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.bates_prefix))}`}
-                />
-              )}
-            </FormField>
-            <FormField
+              placeholder="EXH-"
+              inputClassName="h-7 w-full px-1.5 font-mono text-xs text-foreground"
+            />
+            <StepInputField
               label="Bates suffix"
+              ariaLabel="Page number Bates suffix"
+              maxLength={PAGE_NUMBER_BATES_AFFIX_MAX_LENGTH}
+              value={String(step.options.bates_suffix ?? '')}
+              onChange={(val) => onChange('bates_suffix', val)}
               error={fieldErrors.bates_suffix}
-              className="flex flex-col gap-1 min-w-0"
-              labelClassName="text-[10px] text-muted"
-              errorClassName={STEP_ERROR_CLASS}
-            >
-              {(fieldProps) => (
-                <input
-                  {...fieldProps}
-                  aria-label="Page number Bates suffix"
-                  maxLength={PAGE_NUMBER_BATES_AFFIX_MAX_LENGTH}
-                  value={String(step.options.bates_suffix ?? '')}
-                  onChange={(event) => onChange('bates_suffix', event.target.value)}
-                  placeholder="optional"
-                  className={`h-7 w-full rounded-md border bg-background px-1.5 font-mono text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.bates_suffix))}`}
-                />
-              )}
-            </FormField>
+              placeholder="optional"
+              inputClassName="h-7 w-full px-1.5 font-mono text-xs text-foreground"
+            />
           </div>
           <div className="grid grid-cols-2 gap-1.5">
-            <FormField
+            <StepInputField
               label="Bates digits"
+              ariaLabel="Page number Bates digits"
+              type="number"
+              min={PAGE_NUMBER_BATES_DIGITS_MIN}
+              max={PAGE_NUMBER_BATES_DIGITS_MAX}
+              step={1}
+              value={
+                step.options.bates_digits === undefined
+                  ? String(PAGE_NUMBER_BATES_DIGITS_DEFAULT)
+                  : String(step.options.bates_digits)
+              }
+              onChange={(val) => onChange('bates_digits', val)}
               error={fieldErrors.bates_digits}
-              className="flex flex-col gap-1 min-w-0"
-              labelClassName="text-[10px] text-muted"
-              errorClassName={STEP_ERROR_CLASS}
-            >
-              {(fieldProps) => (
-                <input
-                  {...fieldProps}
-                  aria-label="Page number Bates digits"
-                  type="number"
-                  min={PAGE_NUMBER_BATES_DIGITS_MIN}
-                  max={PAGE_NUMBER_BATES_DIGITS_MAX}
-                  step={1}
-                  value={
-                    step.options.bates_digits === undefined
-                      ? String(PAGE_NUMBER_BATES_DIGITS_DEFAULT)
-                      : String(step.options.bates_digits)
-                  }
-                  onChange={(event) => onChange('bates_digits', event.target.value)}
-                  className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors.bates_digits))}`}
-                />
-              )}
-            </FormField>
+              inputClassName="h-7 w-full px-1.5 text-xs tabular-nums"
+            />
             <StepSelectField
               label="Date format"
               ariaLabel="Page number date format"
@@ -2300,73 +2126,46 @@ function StepOptions({
             />
           </div>
           <div className="grid grid-cols-2 gap-1.5">
-            <FormField
+            <StepInputField
               label="Start number"
+              ariaLabel="Page number start"
+              type="number"
+              min={PAGE_NUMBER_START_MIN}
+              max={PAGE_NUMBER_START_MAX}
+              step={1}
+              value={
+                step.options.start_number === undefined
+                  ? '1'
+                  : String(step.options.start_number)
+              }
+              onChange={(val) => onChange('start_number', val)}
               error={fieldErrors.start_number}
-              className="flex flex-col gap-1 min-w-0"
-              labelClassName="text-[10px] text-muted"
-              errorClassName={STEP_ERROR_CLASS}
-            >
-              {(fieldProps) => (
-                <input
-                  {...fieldProps}
-                  aria-label="Page number start"
-                  type="number"
-                  min={PAGE_NUMBER_START_MIN}
-                  max={PAGE_NUMBER_START_MAX}
-                  step={1}
-                  value={
-                    step.options.start_number === undefined
-                      ? '1'
-                      : String(step.options.start_number)
-                  }
-                  onChange={(event) => onChange('start_number', event.target.value)}
-                  className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors.start_number))}`}
-                />
-              )}
-            </FormField>
-            <FormField
+              inputClassName="h-7 w-full px-1.5 text-xs tabular-nums"
+            />
+            <StepInputField
               label="Skip first"
+              ariaLabel="Page number skip first"
+              type="number"
+              min={0}
+              step={1}
+              value={
+                step.options.skip_first === undefined ? '0' : String(step.options.skip_first)
+              }
+              onChange={(val) => onChange('skip_first', val)}
               error={fieldErrors.skip_first}
-              className="flex flex-col gap-1 min-w-0"
-              labelClassName="text-[10px] text-muted"
-              errorClassName={STEP_ERROR_CLASS}
-            >
-              {(fieldProps) => (
-                <input
-                  {...fieldProps}
-                  aria-label="Page number skip first"
-                  type="number"
-                  min={0}
-                  step={1}
-                  value={
-                    step.options.skip_first === undefined ? '0' : String(step.options.skip_first)
-                  }
-                  onChange={(event) => onChange('skip_first', event.target.value)}
-                  className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors.skip_first))}`}
-                />
-              )}
-            </FormField>
+              inputClassName="h-7 w-full px-1.5 text-xs tabular-nums"
+            />
           </div>
           <div className="grid grid-cols-2 gap-1.5">
-            <FormField
+            <StepInputField
               label="Pages"
+              ariaLabel="Page number pages"
+              value={String(step.options.pages ?? 'all')}
+              onChange={(val) => onChange('pages', val)}
               error={fieldErrors.pages}
-              className="flex flex-col gap-1 min-w-0"
-              labelClassName="text-[10px] text-muted"
-              errorClassName={STEP_ERROR_CLASS}
-            >
-              {(fieldProps) => (
-                <input
-                  {...fieldProps}
-                  aria-label="Page number pages"
-                  value={String(step.options.pages ?? 'all')}
-                  onChange={(event) => onChange('pages', event.target.value)}
-                  placeholder="all"
-                  className={`h-7 w-full rounded-md border bg-background px-1.5 font-mono text-xs ${controlBorderClass(Boolean(fieldErrors.pages))}`}
-                />
-              )}
-            </FormField>
+              placeholder="all"
+              inputClassName="h-7 w-full px-1.5 font-mono text-xs"
+            />
             <StepSelectField
               label="Font"
               ariaLabel="Page number font"
@@ -2377,29 +2176,20 @@ function StepOptions({
             />
           </div>
           <div className="grid grid-cols-2 gap-1.5">
-            <FormField
+            <StepInputField
               label="Font size"
+              ariaLabel="Page number font size"
+              type="number"
+              min={PAGE_NUMBER_FONT_SIZE_MIN}
+              max={PAGE_NUMBER_FONT_SIZE_MAX}
+              step={1}
+              value={
+                step.options.font_size === undefined ? '10' : String(step.options.font_size)
+              }
+              onChange={(val) => onChange('font_size', val)}
               error={fieldErrors.font_size}
-              className="flex flex-col gap-1 min-w-0"
-              labelClassName="text-[10px] text-muted"
-              errorClassName={STEP_ERROR_CLASS}
-            >
-              {(fieldProps) => (
-                <input
-                  {...fieldProps}
-                  aria-label="Page number font size"
-                  type="number"
-                  min={PAGE_NUMBER_FONT_SIZE_MIN}
-                  max={PAGE_NUMBER_FONT_SIZE_MAX}
-                  step={1}
-                  value={
-                    step.options.font_size === undefined ? '10' : String(step.options.font_size)
-                  }
-                  onChange={(event) => onChange('font_size', event.target.value)}
-                  className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors.font_size))}`}
-                />
-              )}
-            </FormField>
+              inputClassName="h-7 w-full px-1.5 text-xs tabular-nums"
+            />
             <StepSelectField
               label="Color"
               ariaLabel="Page number color"
@@ -2410,29 +2200,20 @@ function StepOptions({
             />
           </div>
           <div className="grid grid-cols-2 gap-1.5">
-            <FormField
+            <StepInputField
               label="Margin (pt)"
+              ariaLabel="Page number margin"
+              type="number"
+              min={PAGE_NUMBER_MARGIN_MIN}
+              max={PAGE_NUMBER_MARGIN_MAX}
+              step={1}
+              value={step.options.margin === undefined ? '36' : String(step.options.margin)}
+              onChange={(val) => onChange('margin', val)}
               error={fieldErrors.margin}
-              className="flex flex-col gap-1 min-w-0"
-              labelClassName="text-[10px] text-muted"
-              errorClassName={STEP_ERROR_CLASS}
-            >
-              {(fieldProps) => (
-                <input
-                  {...fieldProps}
-                  aria-label="Page number margin"
-                  type="number"
-                  min={PAGE_NUMBER_MARGIN_MIN}
-                  max={PAGE_NUMBER_MARGIN_MAX}
-                  step={1}
-                  value={step.options.margin === undefined ? '36' : String(step.options.margin)}
-                  onChange={(event) => onChange('margin', event.target.value)}
-                  className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors.margin))}`}
-                />
-              )}
-            </FormField>
+              inputClassName="h-7 w-full px-1.5 text-xs tabular-nums"
+            />
           </div>
-        </DisclosureSection>
+        </StepDisclosure>
       </div>
     )
   }
@@ -2501,19 +2282,11 @@ function StepOptions({
             </p>
           )}
         </div>
-        <DisclosureSection
+        <StepDisclosure
           open={advancedOpen}
           onToggle={() => setAdvancedOpen((prev) => !prev)}
           label="Scan cleanup options"
           errorCount={ocrCleanupErrors}
-          icon={
-            <ChevronDown
-              className={`h-3.5 w-3.5 shrink-0 transition-transform ${advancedOpen ? 'rotate-180' : ''}`}
-              aria-hidden="true"
-            />
-          }
-          buttonClassName={disclosureButtonClass}
-          panelClassName={disclosurePanelClass}
         >
           {!preprocessEnabled && (
             <p className="text-[10px] leading-relaxed text-muted">
@@ -2573,7 +2346,7 @@ function StepOptions({
             />
             <span>Only scanned pages</span>
           </label>
-        </DisclosureSection>
+        </StepDisclosure>
       </div>
     )
   }
@@ -2615,19 +2388,11 @@ function StepOptions({
             />
           )}
         </FormField>
-        <DisclosureSection
+        <StepDisclosure
           open={advancedOpen}
           onToggle={() => setAdvancedOpen((prev) => !prev)}
           label="Permissions & owner password"
           errorCount={protectAdvancedErrors}
-          icon={
-            <ChevronDown
-              className={`h-3.5 w-3.5 shrink-0 transition-transform ${advancedOpen ? 'rotate-180' : ''}`}
-              aria-hidden="true"
-            />
-          }
-          buttonClassName={disclosureButtonClass}
-          panelClassName={disclosurePanelClass}
         >
           <FormField
             label="Permissions password (never saved or shared)"
@@ -2671,7 +2436,7 @@ function StepOptions({
           {fieldErrors.permissions_flag && (
             <p className={STEP_ERROR_CLASS}>{fieldErrors.permissions_flag}</p>
           )}
-        </DisclosureSection>
+        </StepDisclosure>
       </div>
     )
   }

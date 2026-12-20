@@ -7,8 +7,11 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { Accept } from 'react-dropzone'
 import {
   AlertTriangle,
+  FileArchive,
   FileText,
+  Loader2,
   Lock,
+  Play,
   Plus,
   RefreshCw,
   Repeat,
@@ -31,6 +34,7 @@ import MobileSettingsSheet from '@/components/tool/MobileSettingsSheet'
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
 import WorkspaceDropOverlay, { type WorkspaceDropOverlayVariant } from '@/components/tool/WorkspaceDropOverlay'
 import { dedupeFilename, useBatchJob, type BatchConfig, type BatchItem } from '@/hooks/useBatchJob'
+import { useBatchZipStem } from '@/hooks/useBatchZipStem'
 import { useDirtyGuard, type DirtyGuardPrompt, type UseDirtyGuardResult } from '@/hooks/useDirtyGuard'
 import { useEditableFileName } from '@/hooks/useEditableFileName'
 import { useAppStore } from '@/lib/store'
@@ -490,6 +494,7 @@ export default function ToolShell({
     setWindowDrag(null)
   }, [])
   const [batchChainError, setBatchChainError] = useState<string | null>(null)
+  const [batchUnlockInFlight, setBatchUnlockInFlight] = useState(false)
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
   const [uncontrolledMobileSettingsOpen, setUncontrolledMobileSettingsOpen] = useState(false)
   const isMobileSettingsControlled = controlledMobileSettingsOpen !== undefined
@@ -577,13 +582,17 @@ export default function ToolShell({
     !workspace
   const useMobileFormFirst =
     mediaResolved && isCompactViewport && mobileLayout === 'form-first' && !workspace
+  const useMobileBatchLayout = batchMode && mediaResolved && isCompactViewport
+  const canUseMobileSheet =
+    (isWorkspace && (!mediaResolved || useMobilePreviewFirst)) ||
+    (batchMode && Boolean(settings) && (!mediaResolved || isCompactViewport))
   const closeMobileSettings = useCallback(
     () => setMobileSettingsOpen(false),
     [setMobileSettingsOpen],
   )
 
   useEffect(() => {
-    const sheetBlocked = !isWorkspace || (mediaResolved && !useMobilePreviewFirst)
+    const sheetBlocked = !canUseMobileSheet
     if (!sheetBlocked) {
       // A fresh allowed-open episode: the next blocked transition must notify again,
       // even if a previous episode's close was ignored by the controlled parent.
@@ -593,7 +602,7 @@ export default function ToolShell({
     if (mobileSettingsOpen) {
       setMobileSettingsOpen(false)
     }
-  }, [mediaResolved, useMobilePreviewFirst, isWorkspace, mobileSettingsOpen, setMobileSettingsOpen])
+  }, [canUseMobileSheet, mobileSettingsOpen, setMobileSettingsOpen])
 
   const hasDoneView = isDone && Boolean(doneContent || downloadUrl)
   const canShowPdfPreview = Boolean(enablePdfPreview && isDone && !doneContent && downloadUrl)
@@ -1011,6 +1020,28 @@ export default function ToolShell({
     batchJob.items[0]?.file.name ?? 'files',
     '.zip',
   )
+  const {
+    zipStem: batchZipStem,
+    resolvedZipName: resolvedBatchZipName,
+    setZipStem: setBatchZipStem,
+  } = useBatchZipStem({
+    zipName: batchZipName,
+    fallbackStem: 'batch_files',
+  })
+  const effectiveBatchUnlockInFlight = batchMode && batchUnlockInFlight
+  const batchRunnable = batchJob.summary.queued + batchJob.summary.cancelled
+  const batchCanStart = !submitDisabled && !effectiveBatchUnlockInFlight
+  const batchActionLabel =
+    batchRunnable === 0
+      ? 'Process'
+      : `${batchJob.summary.cancelled > 0 ? 'Resume' : 'Process'} ${batchRunnable} file${
+          batchRunnable === 1 ? '' : 's'
+        }`
+  const handleMobileBatchSheetSubmit = useCallback(() => {
+    if (batchJob.isRunning || !batchCanStart || batchRunnable === 0) return
+    closeMobileSettings()
+    void batchJob.start()
+  }, [batchJob, batchCanStart, batchRunnable, closeMobileSettings])
 
   // The per-file cap in DropZone cannot see the other files, so a multi-file tool could
   // assemble 3×12 MB and only find out from the server. Refuse the files that would cross the
@@ -1349,13 +1380,28 @@ export default function ToolShell({
         return
       }
 
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's' && downloadUrl) {
-        event.preventDefault()
-        const link = document.createElement('a')
-        link.href = downloadUrl
-        link.download = resolvedFileName
-        link.click()
-        return
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 's') {
+        if (batchMode) {
+          event.preventDefault()
+          if (
+            !typing &&
+            !effectiveBatchUnlockInFlight &&
+            !isInteractiveTarget(event.target) &&
+            batchJob.summary.done > 0 &&
+            !batchJob.isZipping
+          ) {
+            void batchJob.downloadAllZip(resolvedBatchZipName)
+          }
+          return
+        }
+        if (downloadUrl) {
+          event.preventDefault()
+          const link = document.createElement('a')
+          link.href = downloadUrl
+          link.download = resolvedFileName
+          link.click()
+          return
+        }
       }
 
       if (
@@ -1367,23 +1413,51 @@ export default function ToolShell({
         !event.shiftKey &&
         !typing &&
         isActive &&
-        !batchMode &&
-        !isError &&
-        !isSubmitting &&
-        !effectiveSubmitDisabled &&
-        !isDone &&
-        !overBudget &&
-        !isInteractiveTarget(event.target) &&
-        onSubmit
+        !isInteractiveTarget(event.target)
       ) {
-        event.preventDefault()
-        onSubmit()
+        if (batchMode) {
+          if (!batchJob.isRunning && batchCanStart && batchRunnable > 0) {
+            event.preventDefault()
+            void batchJob.start()
+          }
+          return
+        }
+        if (
+          !isError &&
+          !isSubmitting &&
+          !effectiveSubmitDisabled &&
+          !isDone &&
+          !overBudget &&
+          onSubmit
+        ) {
+          event.preventDefault()
+          onSubmit()
+        }
       }
     }
 
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [isActive, batchMode, isError, isSubmitting, batchJob.isRunning, effectiveSubmitDisabled, isDone, downloadUrl, resolvedFileName, requestReset, onSubmit, overBudget, escapeClears, clearWindowDrag])
+  }, [
+    isActive,
+    batchMode,
+    isError,
+    isSubmitting,
+    batchJob,
+    batchCanStart,
+    batchRunnable,
+    effectiveBatchUnlockInFlight,
+    resolvedBatchZipName,
+    effectiveSubmitDisabled,
+    isDone,
+    downloadUrl,
+    resolvedFileName,
+    requestReset,
+    onSubmit,
+    overBudget,
+    escapeClears,
+    clearWindowDrag,
+  ])
 
   const handlePaste = useCallback(
     (pasted: File[]) => {
@@ -1686,7 +1760,7 @@ export default function ToolShell({
         {batchMode && (
           <div
             key="batch-workspace"
-            className="animate-panel-enter flex min-w-0 flex-col gap-4"
+            className="animate-panel-enter flex min-w-0 flex-col gap-4 pb-28 lg:pb-0"
           >
             <BatchWorkspace
               batchJob={batchJob}
@@ -1696,7 +1770,11 @@ export default function ToolShell({
               submitDisabled={Boolean(submitDisabled)}
               submitHint={typeof submitHint === 'string' ? submitHint : undefined}
               accept={replaceAccept}
-              zipName={batchZipName}
+              zipStem={batchZipStem}
+              onZipStemChange={setBatchZipStem}
+              resolvedZipName={resolvedBatchZipName}
+              hideSidebar={useMobileBatchLayout}
+              onUnlockInFlightChange={setBatchUnlockInFlight}
               route={route}
               inlineUnlockEnabled={!isUnlockRoute && isPdfTool}
               unlockActionVerb={resolvedUnlockActionVerb}
@@ -1959,6 +2037,145 @@ export default function ToolShell({
             </>
             )}
           </div>
+        )}
+
+        {useMobileBatchLayout && (
+          <>
+            <div
+              role="region"
+              aria-label="Mobile workspace actions"
+              data-testid="mobile-bottom-bar"
+              className="fixed inset-x-0 bottom-0 z-30 flex flex-col gap-1.5 border-t border-border bg-background/95 px-4 py-3 backdrop-blur-md lg:hidden"
+            >
+              <div className="flex items-center gap-3">
+                {settings && (
+                  <button
+                    ref={mobileSettingsTriggerRef}
+                    type="button"
+                    onClick={() => setMobileSettingsOpen(true)}
+                    aria-haspopup="dialog"
+                    aria-expanded={mobileSettingsOpen}
+                    className="inline-flex h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl border border-card-border bg-surface px-4 text-sm font-medium text-foreground transition-colors hover:bg-surface-2"
+                  >
+                    <SlidersHorizontal className="h-4 w-4 text-muted" aria-hidden="true" />
+                    <span>{mobileSettingsLabel}</span>
+                  </button>
+                )}
+
+                {batchJob.isRunning ? (
+                  <button
+                    type="button"
+                    onClick={batchJob.cancel}
+                    className="flex h-11 flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl border border-border bg-surface px-5 text-sm font-semibold text-foreground transition-colors hover:bg-surface-2"
+                  >
+                    Cancel
+                  </button>
+                ) : batchRunnable > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => void batchJob.start()}
+                    disabled={!batchCanStart}
+                    className="flex h-11 flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl bg-accent px-5 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <Play className="h-4 w-4" aria-hidden="true" />
+                    {batchActionLabel}
+                  </button>
+                ) : batchJob.summary.done > 0 ? (
+                  <>
+                    {batchJob.summary.failed > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => void batchJob.retryFailed()}
+                        className="flex h-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-border bg-surface px-3 text-sm font-medium text-foreground transition-colors hover:bg-surface-2"
+                      >
+                        <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                        Retry failed
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void batchJob.downloadAllZip(resolvedBatchZipName)}
+                      disabled={batchJob.isZipping}
+                      aria-busy={batchJob.isZipping}
+                      className="flex h-11 flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl bg-accent px-5 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {batchJob.isZipping ? (
+                        <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <FileArchive className="h-4 w-4" aria-hidden="true" />
+                      )}
+                      {batchJob.isZipping ? 'Creating ZIP...' : 'Download All (.zip)'}
+                    </button>
+                  </>
+                ) : batchJob.summary.failed > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => void batchJob.retryFailed()}
+                    className="flex h-11 flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl bg-accent px-5 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover"
+                  >
+                    <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                    Retry failed
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled
+                    className="flex h-11 flex-1 cursor-not-allowed items-center justify-center gap-2 rounded-xl bg-accent px-5 text-sm font-semibold text-accent-foreground opacity-50"
+                  >
+                    <Play className="h-4 w-4" aria-hidden="true" />
+                    {batchActionLabel}
+                  </button>
+                )}
+              </div>
+              {!batchJob.isRunning && batchRunnable > 0 && submitHint && (
+                <p className="text-center text-[11px] leading-tight text-muted">{submitHint}</p>
+              )}
+            </div>
+
+            {settings && (
+              <MobileSettingsSheet
+                open={mobileSettingsOpen}
+                onClose={closeMobileSettings}
+                title={mobileSettingsLabel}
+                returnFocusRef={mobileSettingsTriggerRef}
+                footer={
+                  <div className="flex flex-col gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleMobileBatchSheetSubmit}
+                      disabled={batchJob.isRunning || !batchCanStart || batchRunnable === 0}
+                      className="flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-accent px-5 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <Play className="h-4 w-4" aria-hidden="true" />
+                      {batchActionLabel}
+                    </button>
+                    {submitHint && (
+                      <p className="text-center text-xs text-muted">{submitHint}</p>
+                    )}
+                  </div>
+                }
+              >
+                {settings}
+                <FilePickerButton
+                  accept={replaceAccept}
+                  multiple
+                  disabled={batchJob.isRunning}
+                  className={`inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-border bg-surface px-3 text-[12px] font-semibold transition-colors ${
+                    batchJob.isRunning
+                      ? 'cursor-not-allowed opacity-50'
+                      : 'cursor-pointer hover:bg-surface-2'
+                  }`}
+                  onFilesSelected={(next) => batchJob.addFiles(next)}
+                >
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                  Add more files
+                </FilePickerButton>
+                <p className="text-center text-[10px] leading-relaxed text-muted">
+                  Settings apply to every file. {MAX_BATCH_FILES} files max, {MAX_FILE_SIZE_MB} MB each.
+                </p>
+              </MobileSettingsSheet>
+            )}
+          </>
         )}
 
         {isWorkspace && useMobileFormFirst && !isLockedWorkspace && submitLabel && (

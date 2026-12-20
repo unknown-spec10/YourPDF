@@ -215,8 +215,9 @@ def test_protect_rejects_restricted_permissions_without_owner_password():
 @pytest.mark.parametrize("bad_flag", [-1, 1, 2, 64, 99999, True])
 def test_protect_rejects_invalid_permissions_bitmask(bad_flag):
     raw = _make_pdf_bytes(pages=1)
-    with pytest.raises(ValueError, match="Permissions flag"):
+    with pytest.raises(ValueError, match="Permissions settings") as excinfo:
         protect_pdf_bytes(raw, _OPEN_SECRET, owner_password=_OWNER_PW, permissions_flag=bad_flag)
+    assert "bitmask" not in str(excinfo.value).lower()
 
 
 def test_api_protect_open_password_only_backward_compatible():
@@ -312,9 +313,9 @@ def test_api_protect_validation_errors_return_400():
             data={"owner_password": _OWNER_PW, "permissions_flag": bad_flag},
         )
         assert resp_bad.status_code == 400
-        assert "bitmask" in resp_bad.json()["detail"].lower() or (
-            "permissions flag" in resp_bad.json()["detail"].lower()
-        )
+        detail = resp_bad.json()["detail"].lower()
+        assert "permissions settings" in detail
+        assert "bitmask" not in detail
 
 
 def test_protect_rejects_already_encrypted_pdf_with_actionable_error():

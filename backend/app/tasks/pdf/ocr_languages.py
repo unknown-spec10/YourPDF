@@ -31,10 +31,10 @@ def validate_ocr_mode(value: str | None) -> str:
     if value is None or not str(value).strip():
         return DEFAULT_OCR_MODE
     if not isinstance(value, str):
-        raise InvalidRequest("ocr_mode must be skip, force, or redo.")
+        raise InvalidRequest("OCR mode must be skip, force, or redo.")
     mode = value.strip().lower()
     if mode not in OCR_MODE_FLAGS:
-        raise InvalidRequest("ocr_mode must be skip, force, or redo.")
+        raise InvalidRequest("OCR mode must be skip, force, or redo.")
     return mode
 
 
@@ -43,10 +43,10 @@ def validate_ocr_output_format(value: str | None) -> str:
     if value is None or not str(value).strip():
         return DEFAULT_OCR_OUTPUT_FORMAT
     if not isinstance(value, str):
-        raise InvalidRequest("output_format must be pdf or txt.")
+        raise InvalidRequest("Output format must be pdf or txt.")
     fmt = value.strip().lower()
     if fmt not in OCR_OUTPUT_FORMATS:
-        raise InvalidRequest("output_format must be pdf or txt.")
+        raise InvalidRequest("Output format must be pdf or txt.")
     return fmt
 
 
@@ -59,7 +59,7 @@ def validate_ocr_preprocess_mode(preprocess: bool, ocr_mode: str | None) -> None
     """
     if preprocess and validate_ocr_mode(ocr_mode) != DEFAULT_OCR_MODE:
         raise InvalidRequest(
-            "ocr_mode must be 'skip' when preprocess is enabled. "
+            "OCR mode must be 'skip' when scan cleanup is enabled. "
             "Disable scan cleanup to use Force OCR or Redo OCR."
         )
 

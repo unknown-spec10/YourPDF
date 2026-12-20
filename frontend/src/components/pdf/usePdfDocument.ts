@@ -4,7 +4,9 @@ import { useEffect, useRef, useState } from 'react'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { getBlobForObjectUrl, getObjectUrlForBlob } from '@/hooks/useObjectUrl'
 import { fetchServerPdfPageCount } from '@/lib/api'
+import { probePdfEncryptionSlice } from '@/lib/pdfEncryptionProbe'
 import { loadPdfjs, type PdfjsModule } from '@/lib/pdfjs'
+import { setCachedPdfMetadata, type PdfMetadataRecord } from '@/lib/pdfMetadataCache'
 
 /**
  * Anything PDF.js can open: a picked file, a blob, or an object URL.
@@ -20,11 +22,6 @@ export interface PdfDocumentState {
   error: string | null
   isEncrypted: boolean
   loading: boolean
-}
-
-export interface PdfMetadataRecord {
-  pageCount: number | null
-  isEncrypted: boolean
 }
 
 type NonNullPdfSource = Exclude<PdfSource, null>
@@ -51,11 +48,6 @@ interface CacheEntry {
 // unmount-and-remount reuses the in-flight load without tearing down the worker).
 const urlCache = new Map<string, CacheEntry>()
 const blobCache = new WeakMap<Blob, CacheEntry>()
-// Lightweight metadata cache keyed by Blob identity so probed page counts and
-// encryption status survive `releaseDocument` without pinning PDFDocumentProxy
-// instances or ArrayBuffer bytes. Replacement File instances (e.g. after inline
-// unlock) are distinct Blob objects and automatically miss.
-const metadataCache = new WeakMap<Blob, PdfMetadataRecord>()
 
 function resolveBlobForSource(source: NonNullPdfSource): Blob | null {
   if (typeof source === 'string') {
@@ -64,18 +56,10 @@ function resolveBlobForSource(source: NonNullPdfSource): Blob | null {
   return source
 }
 
-export function getCachedPdfMetadata(blob: Blob): PdfMetadataRecord | undefined {
-  return metadataCache.get(blob)
-}
-
-export function setCachedPdfMetadata(blob: Blob, record: PdfMetadataRecord): void {
-  metadataCache.set(blob, record)
-}
-
 function recordSourceMetadata(source: NonNullPdfSource, record: PdfMetadataRecord): void {
   const blob = resolveBlobForSource(source)
   if (blob) {
-    metadataCache.set(blob, record)
+    setCachedPdfMetadata(blob, record)
   }
 }
 
@@ -752,13 +736,153 @@ interface ActiveEncryptionRecord {
   encrypted: boolean
 }
 
+interface InFlightEncryptionProbe {
+  file: File
+  refCount: number
+  cancelled: boolean
+  started: boolean
+  cacheEntry: CacheEntry | null
+  promise: Promise<boolean>
+  resolve: (encrypted: boolean) => void
+}
+
+interface HookProbeSubscription {
+  cancelled: boolean
+  unsubscribe: () => void
+}
+
 export const ENCRYPTION_PROBE_CONCURRENCY = 2
+const encryptionResultCache = new WeakMap<File, Promise<boolean>>()
+const inFlightEncryptionProbes = new WeakMap<File, InFlightEncryptionProbe>()
+const encryptionProbeQueue: InFlightEncryptionProbe[] = []
+let activeEncryptionProbeWorkers = 0
+
+function settleEncryptionProbe(probe: InFlightEncryptionProbe, encrypted: boolean): void {
+  if (inFlightEncryptionProbes.get(probe.file) === probe) {
+    inFlightEncryptionProbes.delete(probe.file)
+  }
+  encryptionResultCache.set(probe.file, Promise.resolve(encrypted))
+  probe.resolve(encrypted)
+}
+
+async function runEncryptionProbe(probe: InFlightEncryptionProbe): Promise<void> {
+  if (probe.cancelled) return
+  const sliceOutcome = await probePdfEncryptionSlice(probe.file)
+  if (probe.cancelled) return
+  if (sliceOutcome === 'unencrypted') {
+    settleEncryptionProbe(probe, false)
+    return
+  }
+
+  const cacheEntry = acquireDocument(probe.file)
+  probe.cacheEntry = cacheEntry
+  try {
+    if (!cacheEntry.doc) await cacheEntry.promise
+    if (!probe.cancelled) {
+      settleEncryptionProbe(probe, false)
+    }
+  } catch (reason) {
+    if (!probe.cancelled) {
+      const err = reason as { name?: string } | undefined
+      settleEncryptionProbe(probe, err?.name === 'PasswordException')
+    }
+  } finally {
+    if (probe.cacheEntry === cacheEntry) {
+      probe.cacheEntry = null
+      releaseDocument(cacheEntry)
+    }
+  }
+}
+
+function pumpEncryptionProbeQueue(): void {
+  while (
+    activeEncryptionProbeWorkers < ENCRYPTION_PROBE_CONCURRENCY &&
+    encryptionProbeQueue.length > 0
+  ) {
+    const nextProbe = encryptionProbeQueue.shift()
+    if (!nextProbe || nextProbe.cancelled) continue
+    nextProbe.started = true
+    activeEncryptionProbeWorkers += 1
+    void runEncryptionProbe(nextProbe)
+      .catch(() => {
+        if (!nextProbe.cancelled) {
+          settleEncryptionProbe(nextProbe, false)
+        }
+      })
+      .finally(() => {
+        activeEncryptionProbeWorkers -= 1
+        pumpEncryptionProbeQueue()
+      })
+  }
+}
+
+function subscribeEncryptionProbe(file: File): {
+  promise: Promise<boolean>
+  unsubscribe: () => void
+} {
+  const cached = encryptionResultCache.get(file)
+  if (cached) {
+    return { promise: cached, unsubscribe: () => {} }
+  }
+
+  let probe = inFlightEncryptionProbes.get(file)
+  if (!probe || probe.cancelled) {
+    let resolveProbe!: (encrypted: boolean) => void
+    const promise = new Promise<boolean>((resolve) => {
+      resolveProbe = resolve
+    })
+    probe = {
+      file,
+      refCount: 0,
+      cancelled: false,
+      started: false,
+      cacheEntry: null,
+      promise,
+      resolve: resolveProbe,
+    }
+    inFlightEncryptionProbes.set(file, probe)
+    encryptionProbeQueue.push(probe)
+    pumpEncryptionProbeQueue()
+  }
+
+  probe.refCount += 1
+  let released = false
+  const activeProbe = probe
+  return {
+    promise: activeProbe.promise,
+    unsubscribe: () => {
+      if (released) return
+      released = true
+      activeProbe.refCount = Math.max(0, activeProbe.refCount - 1)
+      if (activeProbe.refCount > 0 || activeProbe.cancelled) {
+        return
+      }
+      activeProbe.cancelled = true
+      if (inFlightEncryptionProbes.get(activeProbe.file) === activeProbe) {
+        inFlightEncryptionProbes.delete(activeProbe.file)
+      }
+      if (!activeProbe.started) {
+        const idx = encryptionProbeQueue.indexOf(activeProbe)
+        if (idx !== -1) {
+          encryptionProbeQueue.splice(idx, 1)
+        }
+      }
+      if (activeProbe.cacheEntry) {
+        const entry = activeProbe.cacheEntry
+        activeProbe.cacheEntry = null
+        releaseDocument(entry)
+      }
+    },
+  }
+}
 
 /**
  * Shared encryption detector for multi-file workspaces (e.g. `/workflows`, batch queue).
- * Acquires documents from the shared PDF.js document cache two at a time, releases each
- * cache reference immediately after classification, and returns the set of `File`
- * instances that triggered `PasswordException`.
+ * Probes bounded head/tail PDF byte slices first to classify unencrypted PDFs without
+ * loading `pdfjs-dist`, falls back to the shared PDF.js document cache when `/Encrypt`
+ * is present or trailer/xref structure cannot be confirmed, keeps active probes alive
+ * across `files` array reference updates, and shares settled results via a module-level
+ * `WeakMap<File, Promise<boolean>>`.
  */
 function isPdfFile(file: File): boolean {
   return file.type === 'application/pdf' || /\.pdf$/i.test(file.name)
@@ -770,25 +894,35 @@ export function usePdfEncryptedFiles(
 ): ReadonlySet<File> {
   const [encryptedFiles, setEncryptedFiles] = useState<Set<File>>(() => new Set())
   const classifiedRef = useRef<Map<File, ActiveEncryptionRecord>>(new Map())
-  const activeEntriesRef = useRef<Map<File, CacheEntry>>(new Map())
+  const activeProbesRef = useRef<Map<File, HookProbeSubscription>>(new Map())
 
   useEffect(() => {
-    const activeEntries = activeEntriesRef.current
+    const classified = classifiedRef.current
+    const activeProbes = activeProbesRef.current
     const targetFiles = enabled ? new Set(files.filter(isPdfFile)) : new Set<File>()
 
-    let removedAny = false
-    for (const file of [...classifiedRef.current.keys()]) {
+    for (const [file, sub] of Array.from(activeProbes.entries())) {
       if (!targetFiles.has(file)) {
-        classifiedRef.current.delete(file)
+        sub.cancelled = true
+        sub.unsubscribe()
+        activeProbes.delete(file)
+      }
+    }
+
+    let removedAny = false
+    for (const file of Array.from(classified.keys())) {
+      if (!targetFiles.has(file)) {
+        classified.delete(file)
         removedAny = true
       }
     }
-    if (removedAny) {
+    if (removedAny || !enabled) {
       setEncryptedFiles((prev) => {
+        if (prev.size === 0) return prev
         let changed = false
         const next = new Set<File>()
         for (const file of prev) {
-          if (targetFiles.has(file) && classifiedRef.current.get(file)?.encrypted) {
+          if (targetFiles.has(file) && classified.get(file)?.encrypted) {
             next.add(file)
           } else {
             changed = true
@@ -800,58 +934,43 @@ export function usePdfEncryptedFiles(
 
     if (!enabled) return
 
-    const pending = [...targetFiles].filter((file) => !classifiedRef.current.has(file))
-    if (pending.length === 0) return
+    for (const file of targetFiles) {
+      if (classified.has(file) || activeProbes.has(file)) continue
+      const { promise, unsubscribe } = subscribeEncryptionProbe(file)
+      const subscription: HookProbeSubscription = {
+        cancelled: false,
+        unsubscribe,
+      }
+      activeProbes.set(file, subscription)
 
-    let cancelled = false
-    const probe = async (file: File) => {
-      const cacheEntry = acquireDocument(file)
-      activeEntries.set(file, cacheEntry)
-      try {
-        if (!cacheEntry.doc) await cacheEntry.promise
-        if (!cancelled) {
-          classifiedRef.current.set(file, { encrypted: false })
+      void promise.then((encrypted) => {
+        if (subscription.cancelled) return
+        if (activeProbes.get(file) === subscription) {
+          activeProbes.delete(file)
         }
-      } catch (reason) {
-        if (cancelled) return
-        const err = reason as { name?: string } | undefined
-        if (err?.name === 'PasswordException') {
-          classifiedRef.current.set(file, { encrypted: true })
+        classified.set(file, { encrypted })
+        if (encrypted) {
           setEncryptedFiles((prev) => {
             if (prev.has(file)) return prev
             const next = new Set(prev)
             next.add(file)
             return next
           })
-        } else {
-          classifiedRef.current.set(file, { encrypted: false })
         }
-      } finally {
-        if (activeEntries.get(file) === cacheEntry) {
-          activeEntries.delete(file)
-          releaseDocument(cacheEntry)
-        }
-      }
-    }
-
-    const worker = async () => {
-      while (!cancelled) {
-        const file = pending.shift()
-        if (!file) return
-        await probe(file)
-      }
-    }
-    const workerCount = Math.min(ENCRYPTION_PROBE_CONCURRENCY, pending.length)
-    void Promise.all(Array.from({ length: workerCount }, () => worker()))
-
-    return () => {
-      cancelled = true
-      for (const [file, entry] of activeEntries) {
-        activeEntries.delete(file)
-        releaseDocument(entry)
-      }
+      })
     }
   }, [enabled, files])
+
+  useEffect(() => {
+    const activeProbes = activeProbesRef.current
+    return () => {
+      for (const sub of activeProbes.values()) {
+        sub.cancelled = true
+        sub.unsubscribe()
+      }
+      activeProbes.clear()
+    }
+  }, [])
 
   return encryptedFiles
 }

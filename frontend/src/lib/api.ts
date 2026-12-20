@@ -1,4 +1,4 @@
-import { getCachedPdfMetadata, setCachedPdfMetadata } from '@/components/pdf/usePdfDocument'
+import { getCachedPdfMetadata, setCachedPdfMetadata } from '@/lib/pdfMetadataCache'
 import { loadPdfjs } from '@/lib/pdfjs'
 
 // Same-origin by default: the service serves this export and the API from one container, so an

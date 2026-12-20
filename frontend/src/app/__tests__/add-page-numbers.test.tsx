@@ -850,42 +850,51 @@ describe('/add-page-numbers workspace', () => {
     }
   })
 
-  it('reuses BatchQueuePanel pre-scanned metadata with zero additional arrayBuffer reads on batch start', async () => {
+  it('pre-scans valid PDFs with bounded slices and parses each file once on batch start', async () => {
     const fetchMock = makeBatchFetchMock()
     vi.stubGlobal('fetch', fetchMock)
 
     render(<AddPageNumbersPage />)
+    const validPdf = [
+      '%PDF-1.7',
+      '1 0 obj << /Type /Catalog >> endobj',
+      'trailer << /Size 2 /Root 1 0 R >>',
+      'startxref',
+      '42',
+      '%%EOF',
+    ].join('\n')
     const files = ['a.pdf', 'b.pdf', 'c.pdf', 'd.pdf'].map(
-      (name) => new File(['%PDF-1.4'], name, { type: 'application/pdf' }),
+      (name) => new File([validPdf], name, { type: 'application/pdf' }),
     )
     const arrayBufferSpies = files.map((f) =>
-      vi.spyOn(f, 'arrayBuffer').mockResolvedValue(new Uint8Array([37, 80, 68, 70]).buffer),
+      vi.spyOn(f, 'arrayBuffer').mockResolvedValue(new TextEncoder().encode(validPdf).buffer),
     )
+    const sliceSpies = files.map((f) => vi.spyOn(f, 'slice'))
 
     const dropzone = screen.getByRole('button', { name: /drop/i })
     fireEvent.drop(dropzone, { dataTransfer: { files, types: ['Files'] } })
     expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
 
-    // Wait for BatchQueuePanel's usePdfEncryptedFiles pre-scan to finish all 4 files.
+    // Valid unencrypted PDFs are classified from head/tail slices without parsing or full reads.
     await waitFor(() => {
-      for (const spy of arrayBufferSpies) {
+      for (const spy of sliceSpies) {
         expect(spy).toHaveBeenCalledTimes(1)
       }
     })
-    await waitFor(() => expect(mocks.getDocument).toHaveBeenCalledTimes(4))
-
-    for (const spy of arrayBufferSpies) spy.mockClear()
-    mocks.getDocument.mockClear()
+    expect(mocks.getDocument).not.toHaveBeenCalled()
+    for (const spy of arrayBufferSpies) {
+      expect(spy).not.toHaveBeenCalled()
+    }
 
     fireEvent.click(screen.getByRole('button', { name: 'Process 4 files' }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4))
     await waitFor(() => expect(screen.getAllByText('Done')).toHaveLength(4))
 
-    // Zero additional full-file reads or pdfjs parses on batch start.
+    // Batch page counts parse each file once (concurrency-bounded) rather than twice.
     for (const spy of arrayBufferSpies) {
-      expect(spy).not.toHaveBeenCalled()
+      expect(spy).toHaveBeenCalledTimes(1)
     }
-    expect(mocks.getDocument).not.toHaveBeenCalled()
+    expect(mocks.getDocument).toHaveBeenCalledTimes(4)
 
     const byName = new Map<string, FormData>()
     for (const [, init] of fetchMock.mock.calls as Array<[string, RequestInit]>) {

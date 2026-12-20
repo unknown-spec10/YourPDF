@@ -13,7 +13,7 @@ vi.mock('pdfjs-dist', () => ({
 import {
   getCachedPdfMetadata,
   setCachedPdfMetadata,
-} from '@/components/pdf/usePdfDocument'
+} from '@/lib/pdfMetadataCache'
 import {
   cancelActiveJob,
   fetchServerPdfPageCount,

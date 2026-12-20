@@ -1,9 +1,9 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react'
 import dynamic from 'next/dynamic'
-import { ChevronLeft, ChevronRight, Crop as CropIcon, Minus, Plus } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Crop as CropIcon, Minus, Plus, Redo2, Undo2 } from 'lucide-react'
 import InlinePdfUnlockCard from '@/components/pdf/InlinePdfUnlockCard'
 import type { NormalizedRect } from '@/components/pdf/PdfCanvasViewer'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
@@ -11,7 +11,17 @@ import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import SegmentedControl from '@/components/tool/SegmentedControl'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
+import { useUndoRedoShortcuts } from '@/hooks/useUndoRedoShortcuts'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
+import {
+  createHistoryState,
+  DEFAULT_MAX_HISTORY_STEPS,
+  pushHistoryState,
+  redoHistoryState,
+  resetHistoryState,
+  undoHistoryState,
+  type HistoryState,
+} from '@/lib/history'
 import { parsePageSpec } from '@/lib/pageRanges'
 
 import './crop-pdf.css'
@@ -48,12 +58,76 @@ const PDF_ACCEPT = { 'application/pdf': ['.pdf'] }
 const PT_PER_MM = 72 / 25.4
 const MIN_CROP_PT = 18
 const DEFAULT_PAGE_SIZE = { width: 595, height: 842 }
-const BASE_RENDER_SCALE = 0.7
+const PREVIEW_HORIZONTAL_PADDING = 48
 const ZOOM_MIN = 0.5
 const ZOOM_MAX = 2.0
 const ZOOM_STEP = 0.25
 
 const FULL_CROP: NormalizedRect = { x0: 0, y0: 0, x1: 1, y1: 1 }
+
+interface CropSnapshot {
+  crop: NormalizedRect
+  activePreset: number | null
+}
+
+type CropHistoryAction =
+  | {
+      type: 'commit'
+      crop: NormalizedRect | ((prev: NormalizedRect) => NormalizedRect)
+      activePreset?: number | null
+      coalesceKey?: string | null
+    }
+  | { type: 'undo' }
+  | { type: 'redo' }
+  | { type: 'clear' }
+  | { type: 'seal' }
+
+const INITIAL_CROP_SNAPSHOT: CropSnapshot = {
+  crop: FULL_CROP,
+  activePreset: null,
+}
+
+function rectsEqual(a: NormalizedRect, b: NormalizedRect): boolean {
+  return a.x0 === b.x0 && a.y0 === b.y0 && a.x1 === b.x1 && a.y1 === b.y1
+}
+
+function cropHistoryReducer(
+  state: HistoryState<CropSnapshot>,
+  action: CropHistoryAction,
+): HistoryState<CropSnapshot> {
+  switch (action.type) {
+    case 'commit': {
+      const nextCrop =
+        typeof action.crop === 'function' ? action.crop(state.present.crop) : action.crop
+      const nextSnapshot: CropSnapshot = {
+        crop: nextCrop,
+        activePreset: action.activePreset ?? null,
+      }
+      const nextCoalesceKey = action.coalesceKey ?? null
+      if (
+        rectsEqual(nextCrop, state.present.crop) &&
+        nextSnapshot.activePreset === state.present.activePreset
+      ) {
+        if (nextCoalesceKey === null && state.coalesceKey !== null) {
+          return { ...state, coalesceKey: null }
+        }
+        return state
+      }
+      return pushHistoryState(state, nextSnapshot, {
+        maxSteps: DEFAULT_MAX_HISTORY_STEPS,
+        coalesceKey: nextCoalesceKey,
+      })
+    }
+    case 'undo':
+      return undoHistoryState(state, { maxSteps: DEFAULT_MAX_HISTORY_STEPS })
+    case 'redo':
+      return redoHistoryState(state, { maxSteps: DEFAULT_MAX_HISTORY_STEPS })
+    case 'clear':
+      return resetHistoryState(INITIAL_CROP_SNAPSHOT)
+    case 'seal':
+      return state.coalesceKey === null ? state : { ...state, coalesceKey: null }
+  }
+}
 
 const PRESETS: ReadonlyArray<{ pct: number; label: string }> = [
   { pct: 5, label: '5%' },
@@ -157,9 +231,18 @@ export default function CropPdfPage() {
   const [currentPage, setCurrentPage] = useState(1)
   const [zoom, setZoom] = useState(1)
   const [pageSizePt, setPageSizePt] = useState(DEFAULT_PAGE_SIZE)
-  const [crop, setCrop] = useState<NormalizedRect>(FULL_CROP)
-  const [activePreset, setActivePreset] = useState<number | null>(null)
+  const [cropHistory, dispatchCrop] = useReducer(
+    cropHistoryReducer,
+    INITIAL_CROP_SNAPSHOT,
+    createHistoryState,
+  )
   const [emptyFields, setEmptyFields] = useState<Partial<Record<MarginSide, boolean>>>({})
+  const [scrollRegionNode, setScrollRegionNode] = useState<HTMLDivElement | null>(null)
+  const [containerWidth, setContainerWidth] = useState(0)
+
+  const { crop, activePreset } = cropHistory.present
+  const canUndo = cropHistory.past.length > 0
+  const canRedo = cropHistory.future.length > 0
 
   const { doc, pageCount, error: docError, isEncrypted, loading } = usePdfDocument(file)
   const job = useFileJob<CropPdfArgs>(cropPdfSubmitter)
@@ -233,6 +316,29 @@ export default function CropPdfPage() {
     }
   }, [doc, pageCount, safePage])
 
+  useEffect(() => {
+    const node = scrollRegionNode
+    if (!node) return
+    const apply = (rawWidth: number) => {
+      const innerWidth = Math.max(0, rawWidth - PREVIEW_HORIZONTAL_PADDING)
+      setContainerWidth((previous) =>
+        Math.abs(previous - innerWidth) < 1 ? previous : innerWidth,
+      )
+    }
+    apply(node.clientWidth)
+    if (typeof ResizeObserver === 'undefined') {
+      const measure = () => apply(node.clientWidth)
+      window.addEventListener('resize', measure)
+      return () => window.removeEventListener('resize', measure)
+    }
+    const observer = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect
+      if (rect) apply(rect.width)
+    })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [scrollRegionNode])
+
   const parsedRange = useMemo(
     () => parsePageSpec(pageRange, pageCount > 0 ? pageCount : undefined),
     [pageRange, pageCount],
@@ -246,139 +352,6 @@ export default function CropPdfPage() {
       left: crop.x0 * pageSizePt.width,
     }),
     [crop, pageSizePt],
-  )
-
-  const applyMarginPt = useCallback(
-    (side: MarginSide, nextPt: number) => {
-      const clampedPt = Math.max(0, nextPt)
-      setCrop((prev) => {
-        const next: NormalizedRect = { ...prev }
-        const minW = Math.min(1, MIN_CROP_PT / Math.max(1, pageSizePt.width))
-        const minH = Math.min(1, MIN_CROP_PT / Math.max(1, pageSizePt.height))
-        if (side === 'left') {
-          next.x0 = clamp(clampedPt / pageSizePt.width, 0, Math.max(0, prev.x1 - minW))
-        } else if (side === 'right') {
-          next.x1 = clamp(1 - clampedPt / pageSizePt.width, Math.min(1, prev.x0 + minW), 1)
-        } else if (side === 'top') {
-          next.y0 = clamp(clampedPt / pageSizePt.height, 0, Math.max(0, prev.y1 - minH))
-        } else {
-          next.y1 = clamp(1 - clampedPt / pageSizePt.height, Math.min(1, prev.y0 + minH), 1)
-        }
-        return clampCropRect(next, pageSizePt)
-      })
-      setActivePreset(null)
-      setEmptyFields({})
-    },
-    [pageSizePt],
-  )
-
-  const handleMarginInput = (side: MarginSide, raw: string) => {
-    if (raw === '') {
-      setEmptyFields((prev) => ({ ...prev, [side]: true }))
-      return
-    }
-    const parsed = Number(raw)
-    if (!Number.isFinite(parsed)) return
-    applyMarginPt(side, toPoints(parsed, unit))
-  }
-
-  const handleMarginStep = (side: MarginSide, deltaUnits: number) => {
-    const deltaPt = toPoints(deltaUnits, unit)
-    applyMarginPt(side, marginsPt[side] + deltaPt)
-  }
-
-  const handleResetCrop = () => {
-    setCrop(FULL_CROP)
-    setActivePreset(null)
-    setEmptyFields({})
-  }
-
-  const handlePresetClick = (pct: number) => {
-    const frac = pct / 100
-    setCrop(
-      clampCropRect(
-        { x0: frac, y0: frac, x1: 1 - frac, y1: 1 - frac },
-        pageSizePt,
-      ),
-    )
-    setActivePreset(pct)
-    setEmptyFields({})
-  }
-
-  const handleFileAccepted = (nextFile: File) => {
-    setFile(nextFile)
-    setCurrentPage(1)
-    setZoom(1)
-    setCrop(FULL_CROP)
-    setActivePreset(null)
-    setApplyScope('all')
-    setPageRange('1')
-    setEmptyFields({})
-    setPageSizePt(DEFAULT_PAGE_SIZE)
-    job.reset()
-  }
-
-  const handleReset = () => {
-    setFile(null)
-    setCurrentPage(1)
-    setZoom(1)
-    setCrop(FULL_CROP)
-    setActivePreset(null)
-    setApplyScope('all')
-    setPageRange('1')
-    setEmptyFields({})
-    setPageSizePt(DEFAULT_PAGE_SIZE)
-    job.reset()
-  }
-
-  const handleSubmit = async () => {
-    if (!file) return
-    const pagesParam =
-      applyScope === 'all'
-        ? 'all'
-        : applyScope === 'current'
-          ? String(safePage)
-          : pageRange.trim()
-    if (applyScope === 'range' && !parsedRange.valid) return
-
-    await job.submit({
-      file,
-      x0: crop.x0,
-      y0: crop.y0,
-      x1: crop.x1,
-      y1: crop.y1,
-      pages: pagesParam,
-    })
-  }
-
-  const handleHandleKeyDown = useCallback(
-    (handle: Exclude<HandleId, 'move'>, event: ReactKeyboardEvent<HTMLButtonElement>) => {
-      const stepPt = event.shiftKey ? 10 : 2
-      const dx = stepPt / Math.max(1, pageSizePt.width)
-      const dy = stepPt / Math.max(1, pageSizePt.height)
-      let deltaX = 0
-      let deltaY = 0
-      if (event.key === 'ArrowLeft') deltaX = -dx
-      else if (event.key === 'ArrowRight') deltaX = dx
-      else if (event.key === 'ArrowUp') deltaY = -dy
-      else if (event.key === 'ArrowDown') deltaY = dy
-      else return
-
-      event.preventDefault()
-      setCrop((prev) => {
-        const next = { ...prev }
-        const minW = Math.min(1, MIN_CROP_PT / Math.max(1, pageSizePt.width))
-        const minH = Math.min(1, MIN_CROP_PT / Math.max(1, pageSizePt.height))
-        if (handle.includes('w')) next.x0 = clamp(prev.x0 + deltaX, 0, prev.x1 - minW)
-        if (handle.includes('e')) next.x1 = clamp(prev.x1 + deltaX, prev.x0 + minW, 1)
-        if (handle.includes('n')) next.y0 = clamp(prev.y0 + deltaY, 0, prev.y1 - minH)
-        if (handle.includes('s')) next.y1 = clamp(prev.y1 + deltaY, prev.y0 + minH, 1)
-        return clampCropRect(next, pageSizePt)
-      })
-      setActivePreset(null)
-      setEmptyFields({})
-    },
-    [pageSizePt],
   )
 
   const applyDragPreview = useCallback((state: NonNullable<typeof dragRef.current>) => {
@@ -467,6 +440,167 @@ export default function CropPdfPage() {
       cancelActiveGesture()
     }
   }, [cancelActiveGesture])
+
+  const applyMarginPt = useCallback(
+    (side: MarginSide, nextPt: number, coalesceKey?: string | null) => {
+      cancelActiveGesture()
+      const clampedPt = Math.max(0, nextPt)
+      dispatchCrop({
+        type: 'commit',
+        crop: (prev) => {
+          const next: NormalizedRect = { ...prev }
+          const minW = Math.min(1, MIN_CROP_PT / Math.max(1, pageSizePt.width))
+          const minH = Math.min(1, MIN_CROP_PT / Math.max(1, pageSizePt.height))
+          if (side === 'left') {
+            next.x0 = clamp(clampedPt / pageSizePt.width, 0, Math.max(0, prev.x1 - minW))
+          } else if (side === 'right') {
+            next.x1 = clamp(1 - clampedPt / pageSizePt.width, Math.min(1, prev.x0 + minW), 1)
+          } else if (side === 'top') {
+            next.y0 = clamp(clampedPt / pageSizePt.height, 0, Math.max(0, prev.y1 - minH))
+          } else {
+            next.y1 = clamp(1 - clampedPt / pageSizePt.height, Math.min(1, prev.y0 + minH), 1)
+          }
+          return clampCropRect(next, pageSizePt)
+        },
+        activePreset: null,
+        coalesceKey: coalesceKey ?? null,
+      })
+      setEmptyFields({})
+    },
+    [cancelActiveGesture, pageSizePt],
+  )
+
+  const handleMarginInput = (side: MarginSide, raw: string) => {
+    if (raw === '') {
+      setEmptyFields((prev) => ({ ...prev, [side]: true }))
+      return
+    }
+    const parsed = Number(raw)
+    if (!Number.isFinite(parsed)) return
+    applyMarginPt(side, toPoints(parsed, unit), `margin-input:${side}`)
+  }
+
+  const handleMarginStep = (side: MarginSide, deltaUnits: number) => {
+    const deltaPt = toPoints(deltaUnits, unit)
+    applyMarginPt(side, marginsPt[side] + deltaPt, null)
+  }
+
+  const handleResetCrop = () => {
+    cancelActiveGesture()
+    dispatchCrop({ type: 'commit', crop: FULL_CROP, activePreset: null })
+    setEmptyFields({})
+  }
+
+  const handlePresetClick = (pct: number) => {
+    const frac = pct / 100
+    cancelActiveGesture()
+    dispatchCrop({
+      type: 'commit',
+      crop: clampCropRect({ x0: frac, y0: frac, x1: 1 - frac, y1: 1 - frac }, pageSizePt),
+      activePreset: pct,
+    })
+    setEmptyFields({})
+  }
+
+  const handleUndo = useCallback(() => {
+    if (!canUndo) return
+    cancelActiveGesture()
+    dispatchCrop({ type: 'undo' })
+    setEmptyFields({})
+  }, [canUndo, cancelActiveGesture])
+
+  const handleRedo = useCallback(() => {
+    if (!canRedo) return
+    cancelActiveGesture()
+    dispatchCrop({ type: 'redo' })
+    setEmptyFields({})
+  }, [canRedo, cancelActiveGesture])
+
+  useUndoRedoShortcuts({
+    onUndo: handleUndo,
+    onRedo: handleRedo,
+    enabled: Boolean(file) && !job.isDone,
+  })
+
+  const handleFileAccepted = (nextFile: File) => {
+    cancelActiveGesture()
+    setFile(nextFile)
+    setCurrentPage(1)
+    setZoom(1)
+    dispatchCrop({ type: 'clear' })
+    setApplyScope('all')
+    setPageRange('1')
+    setEmptyFields({})
+    setPageSizePt(DEFAULT_PAGE_SIZE)
+    job.reset()
+  }
+
+  const handleReset = () => {
+    cancelActiveGesture()
+    setFile(null)
+    setCurrentPage(1)
+    setZoom(1)
+    dispatchCrop({ type: 'clear' })
+    setApplyScope('all')
+    setPageRange('1')
+    setEmptyFields({})
+    setPageSizePt(DEFAULT_PAGE_SIZE)
+    job.reset()
+  }
+
+  const handleSubmit = async () => {
+    if (!file) return
+    const pagesParam =
+      applyScope === 'all'
+        ? 'all'
+        : applyScope === 'current'
+          ? String(safePage)
+          : pageRange.trim()
+    if (applyScope === 'range' && !parsedRange.valid) return
+
+    await job.submit({
+      file,
+      x0: crop.x0,
+      y0: crop.y0,
+      x1: crop.x1,
+      y1: crop.y1,
+      pages: pagesParam,
+    })
+  }
+
+  const handleHandleKeyDown = useCallback(
+    (handle: Exclude<HandleId, 'move'>, event: ReactKeyboardEvent<HTMLButtonElement>) => {
+      const stepPt = event.shiftKey ? 10 : 2
+      const dx = stepPt / Math.max(1, pageSizePt.width)
+      const dy = stepPt / Math.max(1, pageSizePt.height)
+      let deltaX = 0
+      let deltaY = 0
+      if (event.key === 'ArrowLeft') deltaX = -dx
+      else if (event.key === 'ArrowRight') deltaX = dx
+      else if (event.key === 'ArrowUp') deltaY = -dy
+      else if (event.key === 'ArrowDown') deltaY = dy
+      else return
+
+      event.preventDefault()
+      cancelActiveGesture()
+      dispatchCrop({
+        type: 'commit',
+        crop: (prev) => {
+          const next = { ...prev }
+          const minW = Math.min(1, MIN_CROP_PT / Math.max(1, pageSizePt.width))
+          const minH = Math.min(1, MIN_CROP_PT / Math.max(1, pageSizePt.height))
+          if (handle.includes('w')) next.x0 = clamp(prev.x0 + deltaX, 0, prev.x1 - minW)
+          if (handle.includes('e')) next.x1 = clamp(prev.x1 + deltaX, prev.x0 + minW, 1)
+          if (handle.includes('n')) next.y0 = clamp(prev.y0 + deltaY, 0, prev.y1 - minH)
+          if (handle.includes('s')) next.y1 = clamp(prev.y1 + deltaY, prev.y0 + minH, 1)
+          return clampCropRect(next, pageSizePt)
+        },
+        activePreset: null,
+      })
+      setEmptyFields({})
+    },
+    [cancelActiveGesture, pageSizePt],
+  )
 
   const startDrag = useCallback(
     (
@@ -585,8 +719,7 @@ export default function CropPdfPage() {
       if (!changed) return
 
       cropRef.current = state.lastCrop
-      setCrop(state.lastCrop)
-      setActivePreset(null)
+      dispatchCrop({ type: 'commit', crop: state.lastCrop, activePreset: null })
       setEmptyFields({})
     },
     [restoreDragPreview],
@@ -769,13 +902,38 @@ export default function CropPdfPage() {
               Reset
             </button>
           </div>
-          <span
-            ref={mobileDimensionsRef}
-            data-testid="crop-mobile-dimensions"
-            className="font-mono text-xs tabular-nums text-muted"
-          >
-            {dimensionReadout}
-          </span>
+          <div className="flex shrink-0 items-center gap-2">
+            <div
+              data-testid="crop-mobile-history-controls"
+              className="inline-flex shrink-0 items-center gap-1"
+            >
+              <button
+                type="button"
+                aria-label="Undo"
+                disabled={!canUndo}
+                onClick={handleUndo}
+                className="inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border bg-surface text-foreground transition-colors hover:bg-surface-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-surface"
+              >
+                <Undo2 className="h-4 w-4" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                aria-label="Redo"
+                disabled={!canRedo}
+                onClick={handleRedo}
+                className="inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border bg-surface text-foreground transition-colors hover:bg-surface-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-surface"
+              >
+                <Redo2 className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+            <span
+              ref={mobileDimensionsRef}
+              data-testid="crop-mobile-dimensions"
+              className="font-mono text-xs tabular-nums text-muted"
+            >
+              {dimensionReadout}
+            </span>
+          </div>
         </div>
       }
       errorTitle="Processing failed"
@@ -880,7 +1038,10 @@ export default function CropPdfPage() {
                         max={maxVal}
                         value={emptyFields[key] ? '' : formatUnitValue(marginsPt[key], unit)}
                         onChange={(e) => handleMarginInput(key, e.target.value)}
-                        onBlur={() => setEmptyFields((prev) => ({ ...prev, [key]: false }))}
+                        onBlur={() => {
+                          setEmptyFields((prev) => ({ ...prev, [key]: false }))
+                          dispatchCrop({ type: 'seal' })
+                        }}
                         className="crop-margin-input w-full min-w-0 bg-background text-center font-mono text-xs tabular-nums text-foreground px-1 focus:outline-none"
                       />
                       <button
@@ -977,6 +1138,29 @@ export default function CropPdfPage() {
             <div className="inline-flex items-center gap-0.5 rounded-lg border border-border bg-background p-0.5">
               <button
                 type="button"
+                aria-label="Undo"
+                title="Undo (Ctrl+Z)"
+                disabled={!canUndo}
+                onClick={handleUndo}
+                className="inline-flex h-11 w-11 sm:h-9 sm:w-9 items-center justify-center rounded-md text-muted hover:text-foreground hover:bg-surface-2 disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent cursor-pointer transition-colors"
+              >
+                <Undo2 className="h-4 w-4" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                aria-label="Redo"
+                title="Redo (Ctrl+Shift+Z)"
+                disabled={!canRedo}
+                onClick={handleRedo}
+                className="inline-flex h-11 w-11 sm:h-9 sm:w-9 items-center justify-center rounded-md text-muted hover:text-foreground hover:bg-surface-2 disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent cursor-pointer transition-colors"
+              >
+                <Redo2 className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="inline-flex items-center gap-0.5 rounded-lg border border-border bg-background p-0.5">
+              <button
+                type="button"
                 aria-label="Zoom out"
                 disabled={zoom <= ZOOM_MIN}
                 onClick={() => setZoom((z) => Math.max(ZOOM_MIN, Number((z - ZOOM_STEP).toFixed(2))))}
@@ -996,45 +1180,59 @@ export default function CropPdfPage() {
               >
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
+              {Math.abs(zoom - 1) > 0.001 && (
+                <button
+                  type="button"
+                  onClick={() => setZoom(1)}
+                  aria-label="Reset zoom to fit"
+                  className="inline-flex h-11 sm:h-9 items-center justify-center rounded-md px-2.5 text-xs font-medium text-muted hover:text-foreground hover:bg-surface-2 cursor-pointer transition-colors"
+                >
+                  Fit
+                </button>
+              )}
             </div>
           </div>
         ),
         children: (
           <ScrollableRegion
+            ref={setScrollRegionNode}
             variant="image"
             aria-label="PDF crop preview"
-            className="flex min-h-[380px] items-center justify-center rounded-lg border border-border bg-background p-6"
+            className="flex min-h-[380px] rounded-lg border border-border bg-background"
           >
-            {loading && (
-              <div className="flex min-h-[240px] items-center justify-center text-xs text-muted">
-                Loading PDF…
-              </div>
-            )}
-            {docError && isEncrypted && file ? (
-              <InlinePdfUnlockCard
-                file={file}
-                route="/crop-pdf"
-                actionVerb="cropping"
-                onUnlocked={handleFileAccepted}
-                onChooseAnotherFile={handleReset}
-              />
-            ) : (
-              docError && (
-                <div className="rounded-lg border border-danger/40 bg-danger-subtle px-3 py-3 text-xs text-danger">
-                  {docError}
+            <div data-testid="crop-preview-stage" className="m-auto p-6">
+              {loading && (
+                <div className="flex min-h-[240px] items-center justify-center text-xs text-muted">
+                  Loading PDF…
                 </div>
-              )
-            )}
-            {doc && pageCount > 0 && (
-              <PdfPageCanvas
-                key={`${file?.lastModified ?? 0}-${file?.name ?? ''}-${safePage}`}
-                doc={doc}
-                pageIndex={safePage - 1}
-                scale={BASE_RENDER_SCALE * zoom}
-                mode="idle"
-                renderOverlay={renderCropOverlay}
-              />
-            )}
+              )}
+              {docError && isEncrypted && file ? (
+                <InlinePdfUnlockCard
+                  file={file}
+                  route="/crop-pdf"
+                  actionVerb="cropping"
+                  onUnlocked={handleFileAccepted}
+                  onChooseAnotherFile={handleReset}
+                />
+              ) : (
+                docError && (
+                  <div className="rounded-lg border border-danger/40 bg-danger-subtle px-3 py-3 text-xs text-danger">
+                    {docError}
+                  </div>
+                )
+              )}
+              {doc && pageCount > 0 && (
+                <PdfPageCanvas
+                  key={`${file?.lastModified ?? 0}-${file?.name ?? ''}-${safePage}`}
+                  doc={doc}
+                  pageIndex={safePage - 1}
+                  scale={zoom}
+                  fitWidth={containerWidth > 0 ? containerWidth : undefined}
+                  mode="idle"
+                  renderOverlay={renderCropOverlay}
+                />
+              )}
+            </div>
           </ScrollableRegion>
         ),
       }}

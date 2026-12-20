@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -45,16 +45,27 @@ vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
   PdfPageCanvas: ({
     pageIndex,
     scale,
+    fitWidth,
     renderOverlay,
   }: {
     pageIndex: number
     scale: number
+    fitWidth?: number
     renderOverlay?: (pageIndex: number, width: number, height: number) => React.ReactNode
-  }) => (
-    <div data-testid="mock-pdf-page" data-page-index={pageIndex} data-scale={scale}>
-      {renderOverlay?.(pageIndex, 600 * scale, 800 * scale)}
-    </div>
-  ),
+  }) => {
+    const baseFitScale = fitWidth && fitWidth > 0 ? Math.min(1, fitWidth / 600) : 1
+    const effectiveScale = baseFitScale * scale
+    return (
+      <div
+        data-testid="mock-pdf-page"
+        data-page-index={pageIndex}
+        data-scale={scale}
+        data-fit-width={fitWidth ?? ''}
+      >
+        {renderOverlay?.(pageIndex, 600 * effectiveScale, 800 * effectiveScale)}
+      </div>
+    )
+  },
 }))
 
 vi.mock('@/components/PdfPreviewModal', () => ({
@@ -227,7 +238,7 @@ describe('CropPdfPage', () => {
     expect(handle.className).toContain('h-11')
     expect(handle.className).toContain('w-11')
 
-    for (const label of ['Previous page', 'Next page', 'Zoom out', 'Zoom in']) {
+    for (const label of ['Previous page', 'Next page', 'Undo', 'Redo', 'Zoom out', 'Zoom in']) {
       const btn = screen.getByRole('button', { name: label })
       expect(btn.className).toContain('h-11')
       expect(btn.className).toContain('w-11')
@@ -387,5 +398,290 @@ describe('CropPdfPage', () => {
       /^\s*import\s+(?!type\b)[^'"]*from\s+['"]pdfjs-dist['"]/m,
     )
     expect(viewerSource).toContain('await loadPdfjs()')
+  })
+
+  it('measures ScrollableRegion with ResizeObserver, passes fitWidth and zoom scale, and uses safe m-auto centering', async () => {
+    const originalResizeObserver = globalThis.ResizeObserver
+    let observerCallback: ResizeObserverCallback | null = null
+    let observedTarget: Element | null = null
+
+    class MockResizeObserver implements ResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        observerCallback = callback
+      }
+      observe(target: Element) {
+        if (target.getAttribute('aria-label') === 'PDF crop preview') {
+          observedTarget = target
+        }
+      }
+      unobserve() {}
+      disconnect() {}
+    }
+
+    globalThis.ResizeObserver = MockResizeObserver
+
+    try {
+      render(<CropPdfPage />)
+      await uploadPdf()
+
+      const region = screen.getByLabelText('PDF crop preview')
+      expect(region.className).not.toContain('justify-center')
+      expect(region.className).not.toContain('items-center')
+
+      const stage = screen.getByTestId('crop-preview-stage')
+      expect(stage.className).toContain('m-auto')
+
+      // Trigger ResizeObserver with a narrow mobile container width (368px -> 368 - 48 = 320px fitWidth)
+      expect(observerCallback).not.toBeNull()
+      act(() => {
+        observerCallback?.(
+          [
+            {
+              target: observedTarget ?? region,
+              contentRect: { width: 368, height: 420 } as DOMRectReadOnly,
+            } as ResizeObserverEntry,
+          ],
+          {} as ResizeObserver,
+        )
+      })
+
+      const pageCanvas = screen.getByTestId('mock-pdf-page')
+      expect(pageCanvas).toHaveAttribute('data-scale', '1')
+      expect(pageCanvas).toHaveAttribute('data-fit-width', '320')
+
+      // Zooming updates scale directly without a 0.7 multiplier
+      fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
+      expect(screen.getByTestId('mock-pdf-page')).toHaveAttribute('data-scale', '1.25')
+      expect(screen.getByTestId('mock-pdf-page')).toHaveAttribute('data-fit-width', '320')
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver
+    }
+  })
+
+  it('shows Fit zoom reset button when zoom differs from 100% and resets zoom to 1 on click', async () => {
+    render(<CropPdfPage />)
+    await uploadPdf()
+
+    expect(screen.queryByRole('button', { name: 'Reset zoom to fit' })).not.toBeInTheDocument()
+
+    // Zoom in -> 125%, Fit button appears
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
+    expect(screen.getByText('125%')).toBeInTheDocument()
+    const fitBtn = screen.getByRole('button', { name: 'Reset zoom to fit' })
+    expect(fitBtn).toHaveTextContent('Fit')
+
+    // Click Fit -> returns to 100% and hides Fit button
+    fireEvent.click(fitBtn)
+    expect(screen.getByText('100%')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Reset zoom to fit' })).not.toBeInTheDocument()
+
+    // Zoom out -> 75%, Fit button appears again
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom out' }))
+    expect(screen.getByText('75%')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Reset zoom to fit' }))
+    expect(screen.getByText('100%')).toBeInTheDocument()
+  })
+
+  it('coalesces pointer drag moves into one undo step on pointerup and reverts without history on pointercancel', async () => {
+    render(<CropPdfPage />)
+    await uploadPdf()
+
+    await waitFor(() => {
+      expect(screen.getByTestId('crop-dimensions')).toHaveTextContent('600 × 800 pt')
+    })
+
+    const undoBtn = screen.getByRole('button', { name: 'Undo' })
+    const redoBtn = screen.getByRole('button', { name: 'Redo' })
+    expect(undoBtn).toBeDisabled()
+    expect(redoBtn).toBeDisabled()
+
+    const handle = await screen.findByTestId('crop-handle-nw')
+
+    // Drag across multiple pointer moves, then release
+    fireEvent.pointerDown(handle, { pointerId: 1, clientX: 0, clientY: 0 })
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: 30, clientY: 40 })
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: 60, clientY: 80 })
+    // Live preview updates during drag
+    expect(screen.getByTestId('crop-dimensions')).toHaveTextContent('540 × 720 pt')
+    // History not recorded until release
+    expect(undoBtn).toBeDisabled()
+
+    fireEvent.pointerUp(handle, { pointerId: 1, clientX: 60, clientY: 80 })
+    expect(undoBtn).toBeEnabled()
+    expect(redoBtn).toBeDisabled()
+
+    // Single Undo reverts the entire drag gesture
+    fireEvent.click(undoBtn)
+    expect(screen.getByTestId('crop-dimensions')).toHaveTextContent('600 × 800 pt')
+    expect(undoBtn).toBeDisabled()
+    expect(redoBtn).toBeEnabled()
+
+    // Single Redo restores the dragged crop
+    fireEvent.click(redoBtn)
+    expect(screen.getByTestId('crop-dimensions')).toHaveTextContent('540 × 720 pt')
+    expect(undoBtn).toBeEnabled()
+    expect(redoBtn).toBeDisabled()
+
+    // Start another drag and cancel with pointercancel -> reverts without adding history
+    fireEvent.pointerDown(handle, { pointerId: 2, clientX: 60, clientY: 80 })
+    fireEvent.pointerMove(handle, { pointerId: 2, clientX: 120, clientY: 160 })
+    expect(screen.getByTestId('crop-dimensions')).toHaveTextContent('480 × 640 pt')
+
+    fireEvent.pointerCancel(handle, { pointerId: 2 })
+    expect(screen.getByTestId('crop-dimensions')).toHaveTextContent('540 × 720 pt')
+
+    // Undo once still goes all the way back to full crop (cancelled drag left no entry)
+    fireEvent.click(undoBtn)
+    expect(screen.getByTestId('crop-dimensions')).toHaveTextContent('600 × 800 pt')
+    expect(undoBtn).toBeDisabled()
+  })
+
+  it('supports undo and redo for presets, margins, keyboard nudges, Reset, and keyboard shortcuts while ignoring editable inputs', async () => {
+    render(<CropPdfPage />)
+    await uploadPdf()
+
+    await waitFor(() => {
+      expect(screen.getByTestId('crop-dimensions')).toHaveTextContent('600 × 800 pt')
+    })
+
+    // 1. Preset click
+    fireEvent.click(screen.getByRole('button', { name: '10%' }))
+    expect(screen.getByTestId('crop-dimensions')).toHaveTextContent('480 × 640 pt')
+
+    // 2. Margin stepper
+    fireEvent.click(screen.getByRole('button', { name: 'Increase Top margin' }))
+    expect(screen.getByLabelText('Top')).toHaveValue(82)
+
+    // 3. Reset click is undoable
+    fireEvent.click(screen.getByRole('button', { name: 'Reset' }))
+    expect(screen.getByTestId('crop-dimensions')).toHaveTextContent('600 × 800 pt')
+
+    // Ctrl+Z inside margin input does NOT trigger workspace crop undo
+    const topInput = screen.getByLabelText('Top')
+    topInput.focus()
+    fireEvent.keyDown(topInput, { key: 'z', ctrlKey: true })
+    expect(screen.getByTestId('crop-dimensions')).toHaveTextContent('600 × 800 pt')
+
+    // Ctrl+Z inside page-range input does NOT trigger workspace crop undo
+    fireEvent.click(screen.getByRole('button', { name: 'Page range' }))
+    const rangeInput = screen.getByLabelText('Pages to crop')
+    rangeInput.focus()
+    fireEvent.keyDown(rangeInput, { key: 'z', metaKey: true })
+    expect(screen.getByTestId('crop-dimensions')).toHaveTextContent('600 × 800 pt')
+
+    // Global Ctrl+Z undoes Reset -> restores Top=82
+    fireEvent.keyDown(document.body, { key: 'z', ctrlKey: true })
+    expect(screen.getByLabelText('Top')).toHaveValue(82)
+
+    // Global Ctrl+Shift+Z redoes Reset -> restores full crop
+    fireEvent.keyDown(document.body, { key: 'z', ctrlKey: true, shiftKey: true })
+    expect(screen.getByTestId('crop-dimensions')).toHaveTextContent('600 × 800 pt')
+
+    // Global Cmd+Z undoes Reset, then undoes stepper -> restores 10% preset
+    fireEvent.keyDown(document.body, { key: 'z', metaKey: true })
+    expect(screen.getByLabelText('Top')).toHaveValue(82)
+    fireEvent.keyDown(document.body, { key: 'z', metaKey: true })
+    expect(screen.getByTestId('crop-dimensions')).toHaveTextContent('480 × 640 pt')
+    expect(screen.getByRole('button', { name: '10%' })).toHaveAttribute('aria-pressed', 'true')
+
+    // Ctrl+Y redoes stepper -> Top=82
+    fireEvent.keyDown(document.body, { key: 'y', ctrlKey: true })
+    expect(screen.getByLabelText('Top')).toHaveValue(82)
+
+    // Keyboard handle nudge is also undoable
+    const nwHandle = await screen.findByTestId('crop-handle-nw')
+    fireEvent.keyDown(nwHandle, { key: 'ArrowRight', shiftKey: true })
+    expect(screen.getByLabelText('Left')).toHaveValue(70)
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(screen.getByLabelText('Left')).toHaveValue(60)
+  })
+
+  it('caps crop undo history at 50 entries', async () => {
+    render(<CropPdfPage />)
+    await uploadPdf()
+
+    await waitFor(() => {
+      expect(screen.getByTestId('crop-dimensions')).toHaveTextContent('600 × 800 pt')
+    })
+
+    const incTop = screen.getByRole('button', { name: 'Increase Top margin' })
+    for (let i = 0; i < 55; i++) {
+      fireEvent.click(incTop)
+    }
+    expect(screen.getByLabelText('Top')).toHaveValue(110)
+
+    const undoBtn = screen.getByRole('button', { name: 'Undo' })
+    const redoBtn = screen.getByRole('button', { name: 'Redo' })
+
+    let undoCount = 0
+    while (!undoBtn.hasAttribute('disabled') && undoCount < 60) {
+      fireEvent.click(undoBtn)
+      undoCount += 1
+    }
+    expect(undoCount).toBe(50)
+    expect(screen.getByLabelText('Top')).toHaveValue(10)
+    expect(redoBtn).toBeEnabled()
+  }, 15000)
+
+  it('clears undo and redo stacks when a new file is loaded', async () => {
+    render(<CropPdfPage />)
+    await uploadPdf()
+
+    await waitFor(() => {
+      expect(screen.getByTestId('crop-dimensions')).toHaveTextContent('600 × 800 pt')
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: '10%' }))
+    fireEvent.click(screen.getByRole('button', { name: '15%' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+
+    const undoBtn = screen.getByRole('button', { name: 'Undo' })
+    const redoBtn = screen.getByRole('button', { name: 'Redo' })
+    expect(undoBtn).toBeEnabled()
+    expect(redoBtn).toBeEnabled()
+
+    const replaceBtn = screen.getByRole('button', { name: 'Replace' })
+    const replaceInput = replaceBtn.nextElementSibling as HTMLInputElement
+    const nextFile = new File(['%PDF-1.4-next'], 'second.pdf', { type: 'application/pdf' })
+    fireEvent.change(replaceInput, { target: { files: [nextFile] } })
+
+    const confirmReplace = await screen.findByRole('button', { name: /discard and replace/i })
+    fireEvent.click(confirmReplace)
+
+    expect(undoBtn).toBeDisabled()
+    expect(redoBtn).toBeDisabled()
+    expect(screen.getByLabelText('Top')).toHaveValue(0)
+    expect(screen.getByLabelText('Left')).toHaveValue(0)
+  })
+
+  it('renders 44x44px Undo and Redo controls in mobileQuickBar and wires them to crop history', async () => {
+    mockMobileViewport(true)
+    render(<CropPdfPage />)
+    await uploadPdf()
+
+    const quickBar = await screen.findByTestId('crop-mobile-quick-bar')
+    const mobileUndo = within(quickBar).getByRole('button', { name: 'Undo' })
+    const mobileRedo = within(quickBar).getByRole('button', { name: 'Redo' })
+
+    expect(mobileUndo.className).toContain('h-11')
+    expect(mobileUndo.className).toContain('w-11')
+    expect(mobileRedo.className).toContain('h-11')
+    expect(mobileRedo.className).toContain('w-11')
+    expect(mobileUndo).toBeDisabled()
+    expect(mobileRedo).toBeDisabled()
+
+    fireEvent.click(within(quickBar).getByRole('button', { name: '10%' }))
+    expect(mobileUndo).toBeEnabled()
+    expect(within(quickBar).getByTestId('crop-mobile-dimensions')).toHaveTextContent('480 × 640 pt')
+
+    fireEvent.click(mobileUndo)
+    expect(mobileUndo).toBeDisabled()
+    expect(mobileRedo).toBeEnabled()
+    expect(within(quickBar).getByTestId('crop-mobile-dimensions')).toHaveTextContent('600 × 800 pt')
+
+    fireEvent.click(mobileRedo)
+    expect(mobileUndo).toBeEnabled()
+    expect(mobileRedo).toBeDisabled()
+    expect(within(quickBar).getByTestId('crop-mobile-dimensions')).toHaveTextContent('480 × 640 pt')
   })
 })

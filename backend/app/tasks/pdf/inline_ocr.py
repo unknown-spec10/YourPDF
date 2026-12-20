@@ -11,7 +11,10 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from pypdf import PdfReader
+
 from app.errors import DomainError, InvalidRequest
+from app.limits import validate_render_budget
 from app.tasks.artifacts import ArtifactResultBase
 from app.tasks.common import SUBPROCESS_TIMEOUT, FileArtifact, cleanup_paths, write_bytes
 from app.tasks.pdf import ocr as ocr_tasks
@@ -93,11 +96,16 @@ def run_inline_ocr(
     ocr_mode: str,
     preprocess: bool,
     language: str,
+    page_count: int | None = None,
+    budget_unit: str = "pages",
 ) -> Iterator[InlineOcrOutcome]:
     """Run best-effort scan cleanup + OCRmyPDF when ``should_run`` is true and clean up on exit."""
     if not should_run:
         yield InlineOcrOutcome(source_path=input_path)
         return
+
+    resolved_page_count = page_count if page_count is not None else len(PdfReader(input_path).pages)
+    validate_render_budget(resolved_page_count, unit=budget_unit)
 
     ocr_path: str | None = None
     enhanced_path: str | None = None

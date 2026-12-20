@@ -157,7 +157,7 @@ def pdf_to_pptx_task(
                     )
                     should_run_ocr = layout in ("scan", "mixed")
                     if should_run_ocr:
-                        validate_render_budget(len(scanned_local_indices), unit="slides")
+                        validate_render_budget(len(subset.selected_indices), unit="slides")
 
             with run_inline_ocr(
                 subset.source_path,
@@ -166,6 +166,8 @@ def pdf_to_pptx_task(
                 ocr_mode=resolved_ocr_mode,
                 preprocess=preprocess,
                 language=resolved_language,
+                page_count=len(subset.selected_indices),
+                budget_unit="slides",
             ) as ocr:
                 ocr_pages: list[int] | None = None
                 if ocr.ocr_applied and resolved_ocr_mode == "auto":

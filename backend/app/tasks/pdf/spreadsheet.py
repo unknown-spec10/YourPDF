@@ -13,6 +13,7 @@ from app.limits import (
     MAX_EXCEL_CELL_CHARS,
     MAX_EXCEL_COLS,
     MAX_EXCEL_ROWS,
+    validate_render_budget,
 )
 from app.tasks.common import (
     FileArtifact,
@@ -204,6 +205,8 @@ def pdf_to_xlsx_task(
             should_run_ocr = resolved_ocr_mode == "always" or (
                 resolved_ocr_mode == "auto" and layout in ("scan", "mixed")
             )
+            if should_run_ocr:
+                validate_render_budget(len(subset.selected_indices), unit="pages")
             pages_needing_ocr: set[int] = set()
             if should_run_ocr and resolved_ocr_mode == "auto":
                 pages_needing_ocr = {
@@ -236,6 +239,7 @@ def pdf_to_xlsx_task(
                     ocr_mode=resolved_ocr_mode,
                     preprocess=preprocess,
                     language=language,
+                    page_count=len(subset.selected_indices),
                 ) as ocr,
                 pdfplumber.open(ocr.source_path) as pdf,
             ):

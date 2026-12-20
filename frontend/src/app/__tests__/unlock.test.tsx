@@ -93,6 +93,8 @@ describe('unlock page', () => {
     expect(passwordInput).toHaveValue('secret')
 
     fireEvent.click(screen.getByRole('button', { name: 'Change file' }))
+    expect(await screen.findByText('Discard unsaved edits?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and remove' }))
 
     expect(await screen.findByRole('button', { name: /drop/i })).toBeInTheDocument()
     expect(screen.queryByLabelText('Enter current password')).not.toBeInTheDocument()

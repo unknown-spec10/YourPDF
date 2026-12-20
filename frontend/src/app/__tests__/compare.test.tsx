@@ -490,7 +490,9 @@ describe('Compare page', () => {
     // 2. request error banner
     mocks.submitJob.mockRejectedValueOnce(new Error('network'))
     selectFileAt(0, new File(['%PDF-1.4'], 'old.pdf', { type: 'application/pdf' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Replace file' }))
     selectFileAt(1, new File(['%PDF-1.4'], 'new.pdf', { type: 'application/pdf' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Replace file' }))
     fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
 
     const errorAlert = await screen.findByRole('alert')
@@ -1041,10 +1043,12 @@ describe('Compare page', () => {
     ).length
     expect(textCallsAfter).toBe(textCallsBefore + 1)
 
-    // Populate entry-3, then click Start over.
+    // Populate entry-3, then click Start over and confirm.
     fireEvent.click(screen.getByRole('button', { name: /Visual Diff/ }))
     await screen.findByRole('img', { name: /Visual diff of page 1 and page 1/i })
     fireEvent.click(screen.getByRole('button', { name: 'Start over' }))
+    const confirmStartOver = screen.getAllByRole('button', { name: 'Start over' })
+    fireEvent.click(confirmStartOver[confirmStartOver.length - 1])
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:entry-3')
     ;(URL.revokeObjectURL as ReturnType<typeof vi.fn>).mockClear()
 
@@ -1275,6 +1279,8 @@ describe('Compare page', () => {
     render(<ComparePage />)
     selectFileAt(0, new File(['%PDF-1.4'], 'old.pdf', { type: 'application/pdf' }))
     selectFileAt(1, new File(['%PDF-1.4'], 'new.pdf', { type: 'application/pdf' }))
+    await screen.findByText('old.pdf')
+    await screen.findByText('new.pdf')
 
     // 1. Swap files mid-request
     fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
@@ -1289,6 +1295,7 @@ describe('Compare page', () => {
     fireEvent.click(screen.getByRole('button', { name: /Compare PDFs/ }))
     expect(screen.getByRole('progressbar', { name: 'Comparing PDFs…' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Remove Original PDF' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove file' }))
 
     expect(signals[1].aborted).toBe(true)
     expect(screen.getByRole('button', { name: /Compare PDFs/ })).toBeDisabled()
@@ -1460,6 +1467,8 @@ describe('Compare page', () => {
     })
 
     fireEvent.click(screen.getByRole('button', { name: 'Start over' }))
+    const confirmButtons = screen.getAllByRole('button', { name: 'Start over' })
+    fireEvent.click(confirmButtons[confirmButtons.length - 1])
     selectFileAt(0, new File(['%PDF-1.4'], 'old2.pdf', { type: 'application/pdf' }))
     selectFileAt(1, new File(['%PDF-1.4'], 'new2.pdf', { type: 'application/pdf' }))
     fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
@@ -1626,5 +1635,50 @@ describe('Compare page', () => {
     expect(mocks.pdfPageCanvasRenders).toBe(1)
     expect(mocks.pdfPageCanvasRenderLog).toEqual([{ pageIndex: 2, kind: 'added' }])
     expect(container.querySelectorAll('[data-active-diff="true"]')).toHaveLength(1)
+  })
+
+  it('activates beforeunload and global navigation guards when files or results are loaded and guards Start over', async () => {
+    const { useAppStore } = await import('@/lib/store')
+    render(<ComparePage />)
+
+    const dispatchBeforeUnload = () => {
+      const event = new Event('beforeunload', { cancelable: true })
+      window.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+
+    expect(dispatchBeforeUnload()).toBe(false)
+    expect(useAppStore.getState().dirtyWorkspace).toBeNull()
+
+    selectFileAt(0, new File(['%PDF-1.4'], 'old.pdf', { type: 'application/pdf' }))
+    selectFileAt(1, new File(['%PDF-1.4'], 'new.pdf', { type: 'application/pdf' }))
+    await screen.findByText('old.pdf')
+    await screen.findByText('new.pdf')
+
+    expect(dispatchBeforeUnload()).toBe(true)
+    expect(useAppStore.getState().dirtyWorkspace?.route).toBe('/compare')
+
+    // Replacing Original PDF opens ConfirmDialog and cancelling preserves old.pdf
+    selectFileAt(0, new File(['%PDF-1.4'], 'replacement.pdf', { type: 'application/pdf' }))
+    expect(await screen.findByText('Replace Original PDF?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Keep current file' }))
+    expect(screen.getByText('old.pdf')).toBeInTheDocument()
+
+    // Run comparison and test guarded Start over
+    fireEvent.click(screen.getByRole('button', { name: /Compare PDFs/ }))
+    await screen.findByText('+2 added')
+    expect(useAppStore.getState().dirtyWorkspace?.description).toContain('active comparison results')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start over' }))
+    expect(await screen.findByText('Start a new comparison?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Keep comparing' }))
+    expect(screen.getByText('+2 added')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start over' }))
+    const startOverButtons = screen.getAllByRole('button', { name: 'Start over' })
+    fireEvent.click(startOverButtons[startOverButtons.length - 1])
+    expect(await screen.findByRole('button', { name: /Drop original pdf here/i })).toBeInTheDocument()
+    expect(dispatchBeforeUnload()).toBe(false)
+    expect(useAppStore.getState().dirtyWorkspace).toBeNull()
   })
 })

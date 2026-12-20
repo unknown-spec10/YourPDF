@@ -2,6 +2,7 @@
 
 import type { ReactNode } from 'react'
 import { ArrowRight, Info } from 'lucide-react'
+import { ToolShellResetButton, useToolShellGuard } from '@/components/tool/ToolShell'
 
 export interface ReturnOriginBannerProps {
   message: ReactNode
@@ -9,19 +10,19 @@ export interface ReturnOriginBannerProps {
 }
 
 export function ReturnOriginBanner({ message, onChangeFile }: ReturnOriginBannerProps) {
+  const guard = useToolShellGuard()
   return (
     <div className="w-full rounded-xl border border-card-border bg-surface px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-muted shadow-sm">
       <div className="flex items-center gap-2.5 min-w-0">
         <Info className="h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
         <span>{message}</span>
       </div>
-      <button
-        type="button"
-        onClick={onChangeFile}
+      <ToolShellResetButton
+        onClick={guard ? undefined : onChangeFile}
         className="shrink-0 self-end sm:self-center font-medium text-accent-text hover:underline cursor-pointer"
       >
         Change file
-      </button>
+      </ToolShellResetButton>
     </div>
   )
 }

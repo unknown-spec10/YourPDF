@@ -256,9 +256,16 @@ export default function ResizePdfPage() {
 
   const handleReset = () => {
     setFile(null)
+    setPaperSize('a4')
+    setCustomWidthInput('210')
+    setCustomHeightInput('297')
+    setUnit('mm')
+    setOrientation('portrait')
+    setScaleMode('fit')
+    setMarginInput('0')
+    setPagesInput('all')
     setPageSizes({})
     setCurrentPage(1)
-    setPagesInput('all')
     setFormError(null)
     job.reset()
   }
@@ -304,14 +311,12 @@ export default function ResizePdfPage() {
   }
 
   const hasUnsavedChanges =
-    Boolean(file) &&
-    !job.isDone &&
-    (paperSize !== 'a4' ||
-      orientation !== 'portrait' ||
-      scaleMode !== 'fit' ||
-      marginInput !== '0' ||
-      unit !== 'mm' ||
-      pagesTrimmed.toLowerCase() !== 'all')
+    paperSize !== 'a4' ||
+    orientation !== 'portrait' ||
+    scaleMode !== 'fit' ||
+    marginInput !== '0' ||
+    unit !== 'mm' ||
+    pagesTrimmed.toLowerCase() !== 'all'
 
   const sourceDimsText = formatPageDimensions(currentSourceSize.width, currentSourceSize.height, unit)
   const targetDimsText = geometry.valid
@@ -331,6 +336,7 @@ export default function ResizePdfPage() {
       file={file}
       onFileAccepted={(next) => {
         setFile(next)
+        setPagesInput('all')
         setPageSizes({})
         setCurrentPage(1)
         setFormError(null)

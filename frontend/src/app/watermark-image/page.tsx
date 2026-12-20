@@ -221,7 +221,7 @@ export default function WatermarkImagePage() {
   }
 
   const positionLabel = watermark.tile ? 'Mosaic (Tile)' : POSITION_LABEL[watermark.position]
-  const hasUnsavedChanges = Boolean(file) && !job.isDone && watermark.isModified
+  const hasUnsavedChanges = watermark.isModified
 
   return (
     <ToolShell

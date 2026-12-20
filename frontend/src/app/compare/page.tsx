@@ -29,7 +29,9 @@ import ProgressBar from '@/components/ProgressBar'
 import InlinePdfUnlockCard from '@/components/pdf/InlinePdfUnlockCard'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
+import { useDirtyGuard } from '@/hooks/useDirtyGuard'
 import AlertBanner from '@/components/tool/AlertBanner'
+import ConfirmDialog from '@/components/tool/ConfirmDialog'
 import MobileSettingsSheet from '@/components/tool/MobileSettingsSheet'
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
@@ -746,6 +748,24 @@ export default function ComparePage() {
     [result, fileA, fileB],
   )
 
+  const isDirty = Boolean(fileA || fileB || result || loading)
+  const {
+    guardAction,
+    dismiss: dismissDirtyGuard,
+    dialogProps: dirtyDialogProps,
+  } = useDirtyGuard({
+    isDirty,
+    route: '/compare',
+    toolTitle: 'Compare PDF',
+    fileName:
+      fileA && fileB
+        ? `${fileA.name} and ${fileB.name}`
+        : (fileA?.name ?? fileB?.name ?? null),
+    description: result
+      ? 'Leaving Compare PDF will discard the active comparison results.'
+      : undefined,
+  })
+
   const chooseFileA = useCallback(
     (file: File) => {
       setFileA(file)
@@ -762,12 +782,96 @@ export default function ComparePage() {
     [resetComparison],
   )
 
+  const requestFileA = useCallback(
+    (nextFile: File) => {
+      if (!fileA) {
+        chooseFileA(nextFile)
+        return
+      }
+      guardAction(
+        {
+          title: 'Replace Original PDF?',
+          description: `Replacing ${fileA.name} with ${nextFile.name} will clear the current comparison state in Compare PDF.`,
+          confirmLabel: 'Replace file',
+          cancelLabel: 'Keep current file',
+        },
+        () => chooseFileA(nextFile),
+      )
+    },
+    [fileA, guardAction, chooseFileA],
+  )
+
+  const requestFileB = useCallback(
+    (nextFile: File) => {
+      if (!fileB) {
+        chooseFileB(nextFile)
+        return
+      }
+      guardAction(
+        {
+          title: 'Replace Modified PDF?',
+          description: `Replacing ${fileB.name} with ${nextFile.name} will clear the current comparison state in Compare PDF.`,
+          confirmLabel: 'Replace file',
+          cancelLabel: 'Keep current file',
+        },
+        () => chooseFileB(nextFile),
+      )
+    },
+    [fileB, guardAction, chooseFileB],
+  )
+
+  const requestClearFileA = useCallback(() => {
+    if (!fileA) return
+    guardAction(
+      {
+        title: 'Remove Original PDF?',
+        description: `Removing ${fileA.name} will clear the current comparison setup in Compare PDF.`,
+        confirmLabel: 'Remove file',
+        cancelLabel: 'Keep file',
+      },
+      () => {
+        setFileA(null)
+        resetComparison()
+      },
+    )
+  }, [fileA, guardAction, resetComparison])
+
+  const requestClearFileB = useCallback(() => {
+    if (!fileB) return
+    guardAction(
+      {
+        title: 'Remove Modified PDF?',
+        description: `Removing ${fileB.name} will clear the current comparison setup in Compare PDF.`,
+        confirmLabel: 'Remove file',
+        cancelLabel: 'Keep file',
+      },
+      () => {
+        setFileB(null)
+        resetComparison()
+      },
+    )
+  }, [fileB, guardAction, resetComparison])
+
   const handleReset = useCallback(() => {
+    dismissDirtyGuard()
     setFileA(null)
     setFileB(null)
     resetComparison()
     void clearHandoff('/compare')
-  }, [resetComparison])
+  }, [dismissDirtyGuard, resetComparison])
+
+  const requestReset = useCallback(() => {
+    guardAction(
+      {
+        title: 'Start a new comparison?',
+        description:
+          'Starting over will clear the loaded PDFs and current comparison results in Compare PDF. You cannot undo this action.',
+        confirmLabel: 'Start over',
+        cancelLabel: 'Keep comparing',
+      },
+      handleReset,
+    )
+  }, [guardAction, handleReset])
 
   const runCompare = useCallback(
     async (
@@ -1146,11 +1250,8 @@ export default function ComparePage() {
               label="Original PDF"
               hint="The version before the edits"
               file={fileA}
-              onFile={chooseFileA}
-              onClear={() => {
-                setFileA(null)
-                resetComparison()
-              }}
+              onFile={requestFileA}
+              onClear={requestClearFileA}
             />
             <div className="flex justify-center sm:pt-6">
               <button
@@ -1167,11 +1268,8 @@ export default function ComparePage() {
               label="Modified PDF"
               hint="The version after the edits"
               file={fileB}
-              onFile={chooseFileB}
-              onClear={() => {
-                setFileB(null)
-                resetComparison()
-              }}
+              onFile={requestFileB}
+              onClear={requestClearFileB}
             />
           </div>
 
@@ -1492,7 +1590,7 @@ export default function ComparePage() {
 
               <button
                 type="button"
-                onClick={handleReset}
+                onClick={requestReset}
                 className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border px-2.5 text-[11px] font-semibold text-muted hover:bg-surface-2 hover:text-foreground"
               >
                 <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1838,6 +1936,7 @@ export default function ComparePage() {
           </div>
         </div>
       )}
+      <ConfirmDialog {...dirtyDialogProps} />
     </ToolPageLayout>
   )
 }

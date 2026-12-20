@@ -239,9 +239,17 @@ export default function NupPage() {
 
   const handleReset = () => {
     setFile(null)
+    setPagesPerSheet(4)
+    setPaperSize('a4')
+    setOrientation('auto')
+    setOrder('ltr')
+    setMarginInput('18')
+    setSpacingInput('12')
+    setBorder(false)
+    setBorderColor('gray')
+    setPagesInput('all')
     setCurrentSheet(1)
     setFormError(null)
-    setPagesInput('all')
     setSampleSize({ ...DEFAULT_PAGE_SIZE_PT })
     job.reset()
   }
@@ -288,17 +296,15 @@ export default function NupPage() {
   }
 
   const hasUnsavedChanges =
-    Boolean(file) &&
-    !job.isDone &&
-    (pagesPerSheet !== 4 ||
-      paperSize !== 'a4' ||
-      orientation !== 'auto' ||
-      order !== 'ltr' ||
-      marginInput !== '18' ||
-      spacingInput !== '12' ||
-      border ||
-      borderColor !== 'gray' ||
-      pagesTrimmed.toLowerCase() !== 'all')
+    pagesPerSheet !== 4 ||
+    paperSize !== 'a4' ||
+    orientation !== 'auto' ||
+    order !== 'ltr' ||
+    marginInput !== '18' ||
+    spacingInput !== '12' ||
+    border ||
+    borderColor !== 'gray' ||
+    pagesTrimmed.toLowerCase() !== 'all'
 
   const strokeHex = borderColorHex(borderColor)
 
@@ -311,6 +317,7 @@ export default function NupPage() {
       file={file}
       onFileAccepted={(next) => {
         setFile(next)
+        setPagesInput('all')
         setCurrentSheet(1)
         setFormError(null)
       }}

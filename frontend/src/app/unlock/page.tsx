@@ -99,6 +99,7 @@ export default function UnlockPage() {
         onBatchModeChange={handleBatchModeChange}
         onBatchEscalate={handleBatchEscalate}
         onRetry={job.reset}
+        hasUnsavedChanges={password.length > 0}
         fileMeta="encrypted — preview locked"
         job={job}
         onSubmit={handleSubmit}

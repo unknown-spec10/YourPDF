@@ -12,6 +12,7 @@ import io
 import logging
 import os
 import uuid
+from typing import Unpack
 
 from pypdf import PdfReader, PdfWriter
 
@@ -34,6 +35,7 @@ from app.tasks.libreoffice import convert_office_to_pdf, run_office_to_pdf_task
 from app.tasks.pdf.encrypted import require_pypdf_unlocked
 from app.tasks.pdf.inline_ocr import (
     InlineOcrResultBase,
+    InlineOcrTelemetryKwargs,
     run_inline_ocr,
     validate_doc_ocr_options,
 )
@@ -64,26 +66,12 @@ class ExtractTextResult(InlineOcrResultBase):
         pages_extracted: int = 0,
         notice: str | None = None,
         notice_code: str | None = None,
-        ocr_applied: bool = False,
-        cleanup_applied: bool = False,
-        enhance_mode: str | None = None,
-        pages_processed: int = 0,
-        pages_skipped_digital: int = 0,
-        max_deskew_deg: float = 0.0,
-        signatures_invalidated: bool = False,
-        cleanup_skipped: bool = False,
+        **telemetry: Unpack[InlineOcrTelemetryKwargs],
     ) -> None:
         super().__init__(
             data=data,
             download_name=download_name,
-            ocr_applied=ocr_applied,
-            cleanup_applied=cleanup_applied,
-            enhance_mode=enhance_mode,
-            pages_processed=pages_processed,
-            pages_skipped_digital=pages_skipped_digital,
-            max_deskew_deg=max_deskew_deg,
-            signatures_invalidated=signatures_invalidated,
-            cleanup_skipped=cleanup_skipped,
+            **telemetry,
         )
         self.text = text
         self.pages_extracted = pages_extracted
@@ -180,7 +168,11 @@ def extract_text_task(
             validate_render_budget(len(selected_indices), unit="pages")
             should_run_ocr = True
         else:
-            layout, _ = _pdf_text_layout_with_status(selected_path, validate_images=True)
+            layout, _ = _pdf_text_layout_with_status(
+                selected_path,
+                validate_images=True,
+                distinguish_ocr=False,
+            )
             should_run_ocr = layout in ("scan", "mixed")
             if should_run_ocr:
                 validate_render_budget(len(selected_indices), unit="pages")
@@ -272,30 +264,16 @@ class PdfToDocxResult(InlineOcrResultBase):
         self,
         data: bytes | FileArtifact | None = None,
         download_name: str = "",
-        ocr_applied: bool = False,
-        notice: str | None = None,
-        cleanup_applied: bool = False,
-        enhance_mode: str | None = None,
-        pages_processed: int = 0,
-        pages_skipped_digital: int = 0,
-        max_deskew_deg: float = 0.0,
-        signatures_invalidated: bool = False,
-        cleanup_skipped: bool = False,
         *,
         artifact: FileArtifact | None = None,
+        notice: str | None = None,
+        **telemetry: Unpack[InlineOcrTelemetryKwargs],
     ) -> None:
         super().__init__(
             data=data,
             download_name=download_name,
             artifact=artifact,
-            ocr_applied=ocr_applied,
-            cleanup_applied=cleanup_applied,
-            enhance_mode=enhance_mode,
-            pages_processed=pages_processed,
-            pages_skipped_digital=pages_skipped_digital,
-            max_deskew_deg=max_deskew_deg,
-            signatures_invalidated=signatures_invalidated,
-            cleanup_skipped=cleanup_skipped,
+            **telemetry,
         )
         self.notice = notice
 
@@ -313,7 +291,10 @@ _PDF_DOCX_WORKER = "app.workers.pdf_docx_worker"
 
 
 def _pdf_text_layout_with_status(
-    file_path: str, *, validate_images: bool = False
+    file_path: str,
+    *,
+    validate_images: bool = False,
+    distinguish_ocr: bool = True,
 ) -> tuple[str, bool]:
     """Classify a PDF's text layer and report whether embedded images were validated.
 
@@ -326,6 +307,7 @@ def _pdf_text_layout_with_status(
             "action": "layout",
             "input_path": file_path,
             "validate_images": validate_images,
+            "distinguish_ocr": distinguish_ocr,
         },
         timeout_sec=settings.heavy_task_timeout_sec,
         worker=run_json_worker,
@@ -335,12 +317,21 @@ def _pdf_text_layout_with_status(
         return layout, images_validated
 
 
-def _pdf_text_layout(file_path: str, *, validate_images: bool = False) -> str:
+def _pdf_text_layout(
+    file_path: str,
+    *,
+    validate_images: bool = False,
+    distinguish_ocr: bool = True,
+) -> str:
     """Classify a PDF's text layer as ``digital``, ``ocr``, ``scan`` or ``mixed``.
 
     Runs inside ``app.workers.pdf_docx_worker`` so PyMuPDF stays out of the main FastAPI process.
     """
-    layout, _ = _pdf_text_layout_with_status(file_path, validate_images=validate_images)
+    layout, _ = _pdf_text_layout_with_status(
+        file_path,
+        validate_images=validate_images,
+        distinguish_ocr=distinguish_ocr,
+    )
     return layout
 
 
@@ -348,6 +339,7 @@ def _pdf_text_layout_with_scanned_pages(
     file_path: str,
     *,
     validate_images: bool = False,
+    distinguish_ocr: bool = True,
 ) -> tuple[str, list[int]]:
     """Classify a PDF's text layer and return 0-based indices of pages without any text layer.
 
@@ -361,6 +353,7 @@ def _pdf_text_layout_with_scanned_pages(
             "input_path": file_path,
             "validate_images": validate_images,
             "include_scanned_pages": True,
+            "distinguish_ocr": distinguish_ocr,
         },
         timeout_sec=settings.heavy_task_timeout_sec,
         worker=run_json_worker,

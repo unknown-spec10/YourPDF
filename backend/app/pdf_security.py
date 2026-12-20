@@ -6,6 +6,9 @@ from pypdf import PdfReader, PdfWriter
 from pypdf.constants import UserAccessPermissions
 from pypdf.errors import WrongPasswordError
 
+from app.limits import validate_source_pages
+from app.pdf_signatures import has_digital_signature_reader
+
 
 class PdfAlreadyEncryptedError(ValueError):
     """Raised when protect receives a PDF that is already encrypted."""
@@ -27,12 +30,12 @@ _ALL_DOCUMENT_PERMISSIONS = int(UserAccessPermissions.all())
 def validate_permissions_flag(permissions_flag: int) -> UserAccessPermissions:
     """Validate an integer PDF permissions bitmask and return UserAccessPermissions."""
     if isinstance(permissions_flag, bool) or not isinstance(permissions_flag, int):
-        raise ValueError("Permissions flag must be an integer bitmask.")
+        raise ValueError("Permissions settings must be a valid whole number.")
     if permissions_flag < 0 or (
         (permissions_flag & ~ALL_PERMISSION_BITS) != 0
         and permissions_flag != _ALL_DOCUMENT_PERMISSIONS
     ):
-        raise ValueError("Permissions flag contains invalid or unsupported bits.")
+        raise ValueError("Permissions settings contain invalid or unsupported options.")
     return UserAccessPermissions(permissions_flag)
 
 
@@ -41,14 +44,17 @@ def permissions_flag_restricts(permissions_flag: int) -> bool:
     return (permissions_flag & ALL_PERMISSION_BITS) != ALL_PERMISSION_BITS
 
 
-def protect_pdf_bytes(
+def protect_pdf_bytes_with_signature_status(
     data: bytes,
     password: str = "",
     *,
     owner_password: str | None = None,
     permissions_flag: int | None = None,
-) -> bytes:
-    """Encrypt PDF bytes with AES-256, optional owner password, and permission flags.
+) -> tuple[bytes, bool]:
+    """Encrypt PDF bytes with AES-256 and report whether digital signatures were present.
+
+    Opens ``PdfReader`` once so callers can emit signature-invalidation headers without
+    re-parsing the upload bytes.
 
     AES-256 explicitly: pypdf's default is RC4-128, which PDF 2.0 removed and commodity
     tooling cracks at network speed. The protect page advertises AES-256, so the algorithm
@@ -72,6 +78,8 @@ def protect_pdf_bytes(
         raise PdfAlreadyEncryptedError(
             "This PDF is already password-protected. Unlock it first before applying new protection."
         )
+    validate_source_pages(len(reader.pages))
+    signatures_invalidated = has_digital_signature_reader(reader)
     writer = PdfWriter()
     writer.append(reader)
     writer.encrypt(
@@ -82,7 +90,29 @@ def protect_pdf_bytes(
     )
     out = io.BytesIO()
     writer.write(out)
-    return out.getvalue()
+    return out.getvalue(), signatures_invalidated
+
+
+def protect_pdf_bytes(
+    data: bytes,
+    password: str = "",
+    *,
+    owner_password: str | None = None,
+    permissions_flag: int | None = None,
+) -> bytes:
+    """Encrypt PDF bytes with AES-256, optional owner password, and permission flags.
+
+    AES-256 explicitly: pypdf's default is RC4-128, which PDF 2.0 removed and commodity
+    tooling cracks at network speed. The protect page advertises AES-256, so the algorithm
+    is pinned rather than left to the library default.
+    """
+    encrypted, _ = protect_pdf_bytes_with_signature_status(
+        data,
+        password,
+        owner_password=owner_password,
+        permissions_flag=permissions_flag,
+    )
+    return encrypted
 
 
 def unlock_pdf_bytes(data: bytes, password: str | None) -> bytes:
@@ -106,6 +136,7 @@ def unlock_pdf_bytes(data: bytes, password: str | None) -> bytes:
             raise ValueError(_wrong_password_detail(candidate)) from e
         if result == 0:
             raise ValueError(_wrong_password_detail(candidate))
+    validate_source_pages(len(reader.pages))
     writer = PdfWriter()
     writer.append(reader)
     out = io.BytesIO()

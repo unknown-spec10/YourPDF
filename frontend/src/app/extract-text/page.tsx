@@ -449,6 +449,7 @@ export default function ExtractTextPage() {
         onReset={handleReset}
         onBatchEscalate={handleBatchEscalate}
         onRetry={handleAdjustSettings}
+        hasUnsavedChanges={!isAllPages || ocr.hasChanges}
         fileMeta={fileMeta}
         job={shellJob}
         onSubmit={handleSubmit}

@@ -77,6 +77,13 @@ export default function ImageMetadataPage() {
   const handleReset = useCallback(() => {
     resetInspect()
     setFile(null)
+    setPreserveIcc(true)
+    resetJob()
+  }, [resetInspect, resetJob])
+
+  const handleBatchEscalate = useCallback(() => {
+    resetInspect()
+    setFile(null)
     resetJob()
   }, [resetInspect, resetJob])
 
@@ -122,9 +129,10 @@ export default function ImageMetadataPage() {
         concurrency: LIGHT_BATCH_CONCURRENCY,
         operation: 'scrubbed',
       }}
-      onBatchEscalate={handleReset}
+      onBatchEscalate={handleBatchEscalate}
       onReset={handleReset}
       onRetry={inspectOverlay.retry}
+      hasUnsavedChanges={!preserveIcc}
       job={inspectOverlay.job}
       onSubmit={handleSubmit}
       submitLabel="Scrub metadata"

@@ -6,8 +6,9 @@ import io
 from pathlib import Path
 
 import pymupdf
+import pytest
 
-from app.tasks.pdf.pymupdf_io import save_document, scrub_document
+from app.tasks.pdf.pymupdf_io import SAVE_PROFILES, save_document, scrub_document
 
 
 class _FakeDoc:
@@ -25,111 +26,139 @@ class _FakeDoc:
         self.scrub_calls.append(kwargs)
 
 
-def test_save_document_to_output_path_with_default_deflate_images():
+@pytest.mark.parametrize(
+    ("profile", "expected_kwargs"),
+    [
+        (
+            "light",
+            {
+                "garbage": 1,
+                "deflate": True,
+                "deflate_images": False,
+                "clean": False,
+            },
+        ),
+        (
+            "scrub",
+            {
+                "garbage": 4,
+                "deflate": True,
+                "deflate_images": False,
+                "clean": True,
+            },
+        ),
+        (
+            "redact",
+            {
+                "garbage": 4,
+                "deflate": True,
+                "deflate_images": True,
+                "clean": True,
+            },
+        ),
+    ],
+)
+def test_save_document_to_output_path_by_profile(profile, expected_kwargs):
     doc = _FakeDoc()
     result = save_document(
         doc,
         output_path="/tmp/out.pdf",
         signatures_invalidated=True,
+        profile=profile,
     )
 
     assert result == {"signatures_invalidated": True}
     assert len(doc.save_calls) == 1
     target, kwargs = doc.save_calls[0]
     assert target == "/tmp/out.pdf"
-    assert kwargs == {
-        "garbage": 4,
-        "deflate": True,
-        "deflate_images": True,
-        "clean": True,
-    }
+    assert kwargs == expected_kwargs
 
 
-def test_save_document_to_output_path_omits_deflate_images_when_none():
-    doc = _FakeDoc()
-    result = save_document(
-        doc,
-        output_path="/tmp/out.pdf",
-        signatures_invalidated=False,
-        deflate_images=None,
-    )
-
-    assert result == {"signatures_invalidated": False}
-    assert len(doc.save_calls) == 1
-    target, kwargs = doc.save_calls[0]
-    assert target == "/tmp/out.pdf"
-    assert "deflate_images" not in kwargs
-    assert kwargs == {
-        "garbage": 4,
-        "deflate": True,
-        "clean": True,
-    }
-
-
-def test_save_document_to_output_path_passes_explicit_false_and_custom_flags():
-    doc = _FakeDoc()
-    result = save_document(
-        doc,
-        output_path="/tmp/out.pdf",
-        signatures_invalidated=False,
-        garbage=1,
-        deflate=True,
-        deflate_images=False,
-        clean=False,
-    )
-
-    assert result == {"signatures_invalidated": False}
-    assert len(doc.save_calls) == 1
-    target, kwargs = doc.save_calls[0]
-    assert target == "/tmp/out.pdf"
-    assert kwargs == {
-        "garbage": 1,
-        "deflate": True,
-        "deflate_images": False,
-        "clean": False,
-    }
-
-
-def test_save_document_to_bytes_with_deflate_images_true():
+@pytest.mark.parametrize(
+    ("profile", "expected_kwargs"),
+    [
+        (
+            "light",
+            {
+                "garbage": 1,
+                "deflate": True,
+                "deflate_images": False,
+                "clean": False,
+            },
+        ),
+        (
+            "scrub",
+            {
+                "garbage": 4,
+                "deflate": True,
+                "deflate_images": False,
+                "clean": True,
+            },
+        ),
+        (
+            "redact",
+            {
+                "garbage": 4,
+                "deflate": True,
+                "deflate_images": True,
+                "clean": True,
+            },
+        ),
+    ],
+)
+def test_save_document_to_bytes_by_profile(profile, expected_kwargs):
     doc = _FakeDoc(b"%PDF-1.7\nmemory")
     result = save_document(
         doc,
         output_path=None,
-        signatures_invalidated=True,
-        deflate_images=True,
+        signatures_invalidated=False,
+        profile=profile,
     )
 
     assert result == b"%PDF-1.7\nmemory"
     assert len(doc.save_calls) == 1
     target, kwargs = doc.save_calls[0]
     assert isinstance(target, io.BytesIO)
-    assert kwargs == {
-        "garbage": 4,
-        "deflate": True,
-        "deflate_images": True,
-        "clean": True,
-    }
+    assert kwargs == expected_kwargs
 
 
-def test_save_document_to_bytes_omits_deflate_images_when_none():
-    doc = _FakeDoc(b"%PDF-1.7\nflatten")
-    result = save_document(
-        doc,
-        output_path=None,
-        signatures_invalidated=False,
-        deflate_images=None,
-    )
+def test_save_document_requires_explicit_valid_profile():
+    doc = _FakeDoc()
 
-    assert result == b"%PDF-1.7\nflatten"
-    assert len(doc.save_calls) == 1
-    target, kwargs = doc.save_calls[0]
-    assert isinstance(target, io.BytesIO)
-    assert "deflate_images" not in kwargs
-    assert kwargs == {
-        "garbage": 4,
-        "deflate": True,
-        "clean": True,
-    }
+    with pytest.raises(TypeError, match="profile"):
+        save_document(
+            doc,
+            output_path="/tmp/out.pdf",
+            signatures_invalidated=False,
+        )
+
+    with pytest.raises(TypeError):
+        save_document(
+            doc,
+            output_path="/tmp/out.pdf",
+            signatures_invalidated=False,
+            profile="light",
+            garbage=1,
+        )
+
+    for bad_profile in ("fast", "", None, 123):
+        with pytest.raises(ValueError, match="Unknown save profile"):
+            save_document(
+                doc,
+                output_path="/tmp/out.pdf",
+                signatures_invalidated=False,
+                profile=bad_profile,  # type: ignore[arg-type]
+            )
+
+    assert doc.save_calls == []
+
+
+def test_save_profiles_are_immutable():
+    assert set(SAVE_PROFILES) == {"light", "scrub", "redact"}
+    with pytest.raises(TypeError):
+        SAVE_PROFILES["custom"] = {}  # type: ignore[index]
+    with pytest.raises(TypeError):
+        SAVE_PROFILES["light"]["garbage"] = 4  # type: ignore[index]
 
 
 def test_save_document_round_trip_with_real_pymupdf_document(tmp_path):
@@ -143,7 +172,7 @@ def test_save_document_round_trip_with_real_pymupdf_document(tmp_path):
             doc,
             output_path=str(out_file),
             signatures_invalidated=False,
-            deflate_images=True,
+            profile="redact",
         )
         assert file_result == {"signatures_invalidated": False}
         assert out_file.read_bytes().startswith(b"%PDF-")
@@ -152,7 +181,7 @@ def test_save_document_round_trip_with_real_pymupdf_document(tmp_path):
             doc,
             output_path=None,
             signatures_invalidated=True,
-            deflate_images=False,
+            profile="light",
         )
         assert isinstance(mem_result, bytes)
         assert mem_result.startswith(b"%PDF-")
@@ -160,13 +189,13 @@ def test_save_document_round_trip_with_real_pymupdf_document(tmp_path):
         doc.close()
 
 
-def test_engine_callers_pass_intended_deflate_images(tmp_path, monkeypatch):
-    """Each worker engine must keep its intentional deflate_images flag (or legacy omit)."""
-    import pymupdf
-
+def test_engine_callers_pass_intended_save_profiles(tmp_path, monkeypatch):
+    """Every PyMuPDF worker engine must declare its explicit profile and emit exact save flags."""
+    from app.tasks.pdf.bookmarks import engine as bookmarks_engine
     from app.tasks.pdf.edit import engine as edit_engine
     from app.tasks.pdf.flatten import engine as flatten_engine
     from app.tasks.pdf.metadata import engine as metadata_engine
+    from app.tasks.pdf.nup import engine as nup_engine
     from app.tasks.pdf.redact import engine as redact_engine
 
     pdf_path = tmp_path / "input.pdf"
@@ -177,16 +206,48 @@ def test_engine_callers_pass_intended_deflate_images(tmp_path, monkeypatch):
 
     calls: list[dict[str, object]] = []
 
-    def spy_save_document(doc_arg, **kwargs):
-        calls.append({"doc": doc_arg, **kwargs})
-        if kwargs["output_path"] is not None:
-            Path(kwargs["output_path"]).write_bytes(b"%PDF-1.7\nsaved")
-            return {"signatures_invalidated": kwargs["signatures_invalidated"]}
-        return b"%PDF-1.7\nmemory"
+    class _SpyDocProxy:
+        def __init__(self, real_doc) -> None:
+            self._real_doc = real_doc
+            self.save_kwargs: dict[str, object] | None = None
 
-    for module in (flatten_engine, metadata_engine, redact_engine, edit_engine):
+        def save(self, target, **kwargs) -> None:
+            self.save_kwargs = dict(kwargs)
+            self._real_doc.save(target, **kwargs)
+
+    def spy_save_document(doc_arg, *, output_path, signatures_invalidated, profile):
+        proxy = _SpyDocProxy(doc_arg)
+        result = save_document(
+            proxy,
+            output_path=output_path,
+            signatures_invalidated=signatures_invalidated,
+            profile=profile,
+        )
+        calls.append(
+            {
+                "output_path": output_path,
+                "signatures_invalidated": signatures_invalidated,
+                "profile": profile,
+                "save_kwargs": proxy.save_kwargs,
+            }
+        )
+        return result
+
+    for module in (
+        bookmarks_engine,
+        edit_engine,
+        flatten_engine,
+        metadata_engine,
+        nup_engine,
+        redact_engine,
+    ):
         monkeypatch.setattr(module, "save_document", spy_save_document)
 
+    bookmarks_engine.apply_bookmarks(
+        str(pdf_path),
+        bookmarks=[{"level": 1, "title": "Chapter 1", "page": 1}],
+        output_path=str(tmp_path / "bookmarked.pdf"),
+    )
     flatten_engine.flatten_pdf(str(pdf_path), output_path=str(tmp_path / "flat.pdf"))
     metadata_engine.apply_metadata(
         str(pdf_path),
@@ -201,6 +262,11 @@ def test_engine_callers_pass_intended_deflate_images(tmp_path, monkeypatch):
         standard_fields={"title": "Edited"},
         custom_fields={},
         output_path=str(tmp_path / "edit-metadata.pdf"),
+    )
+    nup_engine.nup_pdf(
+        str(pdf_path),
+        pages_per_sheet=2,
+        output_path=str(tmp_path / "nup.pdf"),
     )
     redact_engine.apply_redactions(
         str(pdf_path),
@@ -218,17 +284,42 @@ def test_engine_callers_pass_intended_deflate_images(tmp_path, monkeypatch):
     assert saved["annotations_applied"] == 0
     assert saved["forms_updated"] == 0
 
+    light_flags = {
+        "garbage": 1,
+        "deflate": True,
+        "deflate_images": False,
+        "clean": False,
+    }
+    scrub_flags = {
+        "garbage": 4,
+        "deflate": True,
+        "deflate_images": False,
+        "clean": True,
+    }
+    redact_flags = {
+        "garbage": 4,
+        "deflate": True,
+        "deflate_images": True,
+        "clean": True,
+    }
+
+    expected = {
+        str(tmp_path / "bookmarked.pdf"): ("light", light_flags),
+        str(tmp_path / "edited.pdf"): ("light", light_flags),
+        str(tmp_path / "flat.pdf"): ("light", light_flags),
+        str(tmp_path / "edit-metadata.pdf"): ("light", light_flags),
+        str(tmp_path / "nup.pdf"): ("light", light_flags),
+        str(tmp_path / "scrub.pdf"): ("scrub", scrub_flags),
+        str(tmp_path / "redacted.pdf"): ("redact", redact_flags),
+    }
+
     by_output = {str(call["output_path"]): call for call in calls}
-    assert by_output[str(tmp_path / "flat.pdf")]["deflate_images"] is False
-    assert by_output[str(tmp_path / "scrub.pdf")]["deflate_images"] is False
-    assert by_output[str(tmp_path / "edit-metadata.pdf")]["deflate_images"] is False
-    assert by_output[str(tmp_path / "redacted.pdf")]["deflate_images"] is True
-    assert by_output[str(tmp_path / "edited.pdf")]["deflate_images"] is False
-    # Edit PDF and Flatten now intentionally use the light save flags (#291).
-    for key in (str(tmp_path / "flat.pdf"), str(tmp_path / "edited.pdf")):
-        call = by_output[key]
-        assert call["garbage"] == 1
-        assert call["clean"] is False
+    assert set(by_output) == set(expected)
+    for output_key, (expected_profile, expected_flags) in expected.items():
+        call = by_output[output_key]
+        assert call["profile"] == expected_profile
+        assert call["save_kwargs"] == expected_flags
+        assert Path(output_key).read_bytes().startswith(b"%PDF-")
 
 
 def test_scrub_document_passes_all_nine_flags():

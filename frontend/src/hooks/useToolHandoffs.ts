@@ -467,3 +467,86 @@ export function useReturnToolHandoff({
     handleReturnToTool,
   }
 }
+
+export interface UseReturnHandoffLifecycleOptions extends UseReturnToolHandoffOptions {
+  file: File | null
+  setFile: (file: File | null) => void
+  resetJob: () => void
+  onAfterFileAccepted?: (nextFile: File) => void
+  onAfterReset?: () => void
+  onBatchModeChange?: (active: boolean) => void
+}
+
+export interface UseReturnHandoffLifecycleResult extends UseReturnToolHandoffResult {
+  onFileAccepted: (nextFile: File) => void
+  onFileUnlocked: (nextFile: File) => void
+  onReset: () => void
+  onBatchModeChange: (active: boolean) => void
+  onBatchEscalate: () => void
+  onRetry: () => void
+}
+
+/**
+ * Binds `useReturnToolHandoff` to route file state and `job.reset`, returning ready-to-wire
+ * `ToolShell` lifecycle callbacks for remediation routes (`/ocr`, `/repair`, `/unlock`).
+ */
+export function useReturnHandoffLifecycle({
+  file,
+  setFile,
+  resetJob,
+  onAfterFileAccepted,
+  onAfterReset,
+  onBatchModeChange: onExtraBatchModeChange,
+  ...returnOptions
+}: UseReturnHandoffLifecycleOptions): UseReturnHandoffLifecycleResult {
+  const returnHandoff = useReturnToolHandoff(returnOptions)
+  const { clearReturnError, clearReturnTool } = returnHandoff
+
+  const onFileAccepted = (nextFile: File) => {
+    if (file) {
+      clearReturnTool()
+    }
+    setFile(nextFile)
+    onAfterFileAccepted?.(nextFile)
+  }
+
+  const onFileUnlocked = (nextFile: File) => {
+    // Inline unlock is the same logical document, so keep the return handoff context.
+    setFile(nextFile)
+  }
+
+  const onReset = () => {
+    setFile(null)
+    onAfterReset?.()
+    clearReturnTool()
+    resetJob()
+  }
+
+  const onBatchModeChange = useCallback(
+    (active: boolean) => {
+      onExtraBatchModeChange?.(active)
+      if (active) clearReturnTool()
+    },
+    [clearReturnTool, onExtraBatchModeChange],
+  )
+
+  const onBatchEscalate = () => {
+    setFile(null)
+    resetJob()
+  }
+
+  const onRetry = useCallback(() => {
+    clearReturnError()
+    resetJob()
+  }, [clearReturnError, resetJob])
+
+  return {
+    ...returnHandoff,
+    onFileAccepted,
+    onFileUnlocked,
+    onReset,
+    onBatchModeChange,
+    onBatchEscalate,
+    onRetry,
+  }
+}

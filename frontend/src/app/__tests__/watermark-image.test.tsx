@@ -307,6 +307,9 @@ describe('WatermarkImagePage', () => {
         'Center · 30%',
       )
 
+      expect(screen.queryByRole('dialog', { name: 'Watermark settings' })).not.toBeInTheDocument()
+      expect(within(bottomBar).getByRole('button', { name: 'Apply watermark' })).not.toBeDisabled()
+
       fireEvent.click(within(quickBar).getByRole('button', { name: 'Mosaic' }))
       expect(within(quickBar).getByRole('button', { name: 'Mosaic' })).toHaveAttribute(
         'aria-pressed',
@@ -316,22 +319,61 @@ describe('WatermarkImagePage', () => {
         'Mosaic · 30%',
       )
 
+      // Tapping Image with no uploaded logo switches mode and auto-opens Watermark settings
       fireEvent.click(within(quickBar).getByRole('button', { name: 'Image' }))
       expect(within(quickBar).getByRole('button', { name: 'Image' })).toHaveAttribute(
         'aria-pressed',
         'true',
       )
-
-      // Open MobileSettingsSheet and verify synced state + Escape dismissal
-      fireEvent.click(settingsBtn)
       const dialog = screen.getByRole('dialog', { name: 'Watermark settings' })
       expect(within(dialog).getByRole('button', { name: 'Image' })).toHaveAttribute(
         'aria-pressed',
         'true',
       )
 
+      // Dismissing without uploading a logo keeps submit disabled and shows image-upload hint
       fireEvent.keyDown(dialog, { key: 'Escape' })
       expect(screen.queryByRole('dialog', { name: 'Watermark settings' })).not.toBeInTheDocument()
+      expect(within(bottomBar).getByRole('button', { name: 'Apply watermark' })).toBeDisabled()
+      expect(
+        within(bottomBar).getByText('Upload a watermark image in Watermark settings.'),
+      ).toBeInTheDocument()
+
+      // Re-open settings, upload a valid logo -> hint clears and submit enables
+      fireEvent.click(settingsBtn)
+      const reopenedDialog = screen.getByRole('dialog', { name: 'Watermark settings' })
+      fireEvent.change(within(reopenedDialog).getByLabelText('Upload watermark image'), {
+        target: { files: [new File(['png'], 'brand-logo.png', { type: 'image/png' })] },
+      })
+      fireEvent.keyDown(reopenedDialog, { key: 'Escape' })
+      expect(screen.queryByRole('dialog', { name: 'Watermark settings' })).not.toBeInTheDocument()
+      expect(
+        within(bottomBar).queryByText('Upload a watermark image in Watermark settings.'),
+      ).not.toBeInTheDocument()
+      expect(within(bottomBar).getByRole('button', { name: 'Apply watermark' })).not.toBeDisabled()
+
+      // Switching to Text and back to Image after a logo is uploaded does not reopen the sheet
+      fireEvent.click(within(quickBar).getByRole('button', { name: 'Text' }))
+      expect(screen.queryByRole('dialog', { name: 'Watermark settings' })).not.toBeInTheDocument()
+      fireEvent.click(within(quickBar).getByRole('button', { name: 'Image' }))
+      expect(within(quickBar).getByRole('button', { name: 'Image' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(screen.queryByRole('dialog', { name: 'Watermark settings' })).not.toBeInTheDocument()
+
+      // Clearing watermark text in Text mode shows text-entry hint in mobile bottom bar
+      fireEvent.click(within(quickBar).getByRole('button', { name: 'Text' }))
+      fireEvent.click(settingsBtn)
+      const textDialog = screen.getByRole('dialog', { name: 'Watermark settings' })
+      fireEvent.change(within(textDialog).getByLabelText('Watermark text'), {
+        target: { value: '' },
+      })
+      fireEvent.keyDown(textDialog, { key: 'Escape' })
+      expect(within(bottomBar).getByRole('button', { name: 'Apply watermark' })).toBeDisabled()
+      expect(
+        within(bottomBar).getByText('Enter watermark text in Watermark settings.'),
+      ).toBeInTheDocument()
     } finally {
       Object.defineProperty(window, 'matchMedia', {
         writable: true,

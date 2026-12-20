@@ -6,12 +6,27 @@ const mocks = vi.hoisted(() => ({
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
   getDocument: vi.fn(),
+  forceEncryptedPageCount: false,
 }))
 
 vi.mock('pdfjs-dist', () => ({
   GlobalWorkerOptions: { workerSrc: '' },
   getDocument: mocks.getDocument,
 }))
+
+vi.mock('@/components/pdf/usePdfDocument', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/components/pdf/usePdfDocument')>()
+  return {
+    ...actual,
+    usePdfPageCount: (source: Parameters<typeof actual.usePdfPageCount>[0], file?: File | null) => {
+      const result = actual.usePdfPageCount(source, file)
+      if (mocks.forceEncryptedPageCount && source) {
+        return { ...result, pageCount: null, loading: false, isEncrypted: true }
+      }
+      return result
+    },
+  }
+})
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: mocks.push }),
@@ -96,6 +111,7 @@ function makePdfResponse(filename = 'watermarked_contract.pdf') {
 describe('WatermarkPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.forceEncryptedPageCount = false
     mocks.stashFile.mockResolvedValue(undefined)
     mocks.clearHandoff.mockResolvedValue(undefined)
     mocks.getDocument.mockImplementation(() => ({
@@ -407,7 +423,14 @@ describe('WatermarkPage', () => {
         'Center · 30%',
       )
 
-      // Toggle Mosaic and Image mode from quick bar
+      // Initial text mode with empty text shows text-entry hint and does not auto-open sheet
+      expect(screen.queryByRole('dialog', { name: 'Watermark settings' })).not.toBeInTheDocument()
+      expect(within(bottomBar).getByRole('button', { name: 'Add Watermark' })).toBeDisabled()
+      expect(
+        within(bottomBar).getByText('Enter watermark text in Watermark settings.'),
+      ).toBeInTheDocument()
+
+      // Toggle Mosaic from quick bar
       fireEvent.click(within(quickBar).getByRole('button', { name: 'Mosaic' }))
       expect(within(quickBar).getByRole('button', { name: 'Mosaic' })).toHaveAttribute(
         'aria-pressed',
@@ -417,21 +440,50 @@ describe('WatermarkPage', () => {
         'Mosaic · 30%',
       )
 
+      // Tapping Image with no uploaded logo switches mode and auto-opens Watermark settings
       fireEvent.click(within(quickBar).getByRole('button', { name: 'Image' }))
       expect(within(quickBar).getByRole('button', { name: 'Image' })).toHaveAttribute(
         'aria-pressed',
         'true',
       )
-
-      // Open MobileSettingsSheet and verify synced state + Escape dismissal
-      fireEvent.click(settingsBtn)
       const dialog = screen.getByRole('dialog', { name: 'Watermark settings' })
       expect(within(dialog).getByRole('button', { name: 'Image' })).toHaveAttribute(
         'aria-pressed',
         'true',
       )
 
+      // Dismissing without uploading a logo keeps submit disabled and shows image-upload hint
       fireEvent.keyDown(dialog, { key: 'Escape' })
+      expect(screen.queryByRole('dialog', { name: 'Watermark settings' })).not.toBeInTheDocument()
+      expect(within(bottomBar).getByRole('button', { name: 'Add Watermark' })).toBeDisabled()
+      expect(
+        within(bottomBar).getByText('Upload a watermark image in Watermark settings.'),
+      ).toBeInTheDocument()
+      expect(
+        screen.getByText(/Open Watermark settings to upload a PNG, JPG, WEBP, HEIC, HEIF, or AVIF image/i),
+      ).toBeInTheDocument()
+
+      // Re-open settings, upload a valid logo -> hint clears and submit enables
+      fireEvent.click(settingsBtn)
+      const reopenedDialog = screen.getByRole('dialog', { name: 'Watermark settings' })
+      fireEvent.change(within(reopenedDialog).getByLabelText('Upload watermark image'), {
+        target: { files: [new File(['png'], 'brand-logo.png', { type: 'image/png' })] },
+      })
+      fireEvent.keyDown(reopenedDialog, { key: 'Escape' })
+      expect(screen.queryByRole('dialog', { name: 'Watermark settings' })).not.toBeInTheDocument()
+      expect(
+        within(bottomBar).queryByText('Upload a watermark image in Watermark settings.'),
+      ).not.toBeInTheDocument()
+      expect(within(bottomBar).getByRole('button', { name: 'Add Watermark' })).not.toBeDisabled()
+
+      // Switching to Text and back to Image after a logo is uploaded does not reopen the sheet
+      fireEvent.click(within(quickBar).getByRole('button', { name: 'Text' }))
+      expect(screen.queryByRole('dialog', { name: 'Watermark settings' })).not.toBeInTheDocument()
+      fireEvent.click(within(quickBar).getByRole('button', { name: 'Image' }))
+      expect(within(quickBar).getByRole('button', { name: 'Image' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
       expect(screen.queryByRole('dialog', { name: 'Watermark settings' })).not.toBeInTheDocument()
     } finally {
       Object.defineProperty(window, 'matchMedia', {
@@ -440,5 +492,28 @@ describe('WatermarkPage', () => {
         value: originalMatchMedia,
       })
     }
+  })
+
+  it('preserves encrypted PDF unlock submitHint over missing watermark content hints', async () => {
+    mocks.forceEncryptedPageCount = true
+
+    render(<WatermarkPage />)
+    dropFiles([new File(['%PDF-1.4'], 'locked.pdf', { type: 'application/pdf' })])
+
+    expect(
+      await screen.findByText('Unlock this PDF first before adding a watermark.'),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText('Enter watermark text in Watermark settings.'),
+    ).not.toBeInTheDocument()
+
+    // Switching to Image mode with no logo still prioritizes the unlock hint
+    fireEvent.click(screen.getByRole('button', { name: 'Image' }))
+    expect(
+      screen.getByText('Unlock this PDF first before adding a watermark.'),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText('Upload a watermark image in Watermark settings.'),
+    ).not.toBeInTheDocument()
   })
 })

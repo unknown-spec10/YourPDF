@@ -1,5 +1,6 @@
 'use client'
 
+import dynamic from 'next/dynamic'
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent } from 'react'
 import {
   AlertCircle,
@@ -27,22 +28,19 @@ import {
 
 import DropZone, { type RejectedFile } from '@/components/DropZone'
 import FilePickerButton from '@/components/FilePickerButton'
-import PdfPreviewModal from '@/components/PdfPreviewModal'
 import ProgressBar from '@/components/ProgressBar'
-import InlinePdfUnlockCard from '@/components/pdf/InlinePdfUnlockCard'
 import { usePdfEncryptedFiles } from '@/components/pdf/usePdfDocument'
 import AlertBanner from '@/components/tool/AlertBanner'
-import BatchQueuePanel from '@/components/tool/BatchQueuePanel'
 import ConfirmDialog from '@/components/tool/ConfirmDialog'
 import DisclosureSection from '@/components/tool/DisclosureSection'
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import PasswordInput from '@/components/tool/PasswordInput'
-import ResultCompletionCard, { useEditableFileName } from '@/components/tool/ResultCompletionCard'
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
 import FormField from '@/components/tool/FormField'
 import { useBatchJob, type BatchItem } from '@/hooks/useBatchJob'
 import { useBatchZipStem } from '@/hooks/useBatchZipStem'
 import { useDirtyGuard } from '@/hooks/useDirtyGuard'
+import { useEditableFileName } from '@/hooks/useEditableFileName'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useJobFocus } from '@/hooks/useJobFocus'
 import { useToolHandoffs } from '@/hooks/useToolHandoffs'
@@ -70,8 +68,6 @@ import {
   RESIZE_SCALE_MODE_OPTIONS,
   RESIZE_UNIT_OPTIONS,
 } from '@/lib/resizeLayout'
-import { getBatchChainableTools } from '@/lib/tools'
-import OcrLanguagePicker from '@/components/ocr/OcrLanguagePicker'
 import {
   CLEANUP_MODE_OPTIONS,
   ENHANCE_DPI_OPTIONS,
@@ -161,6 +157,68 @@ import {
   NUP_PAGES_PER_SHEET_OPTIONS,
   NUP_PAPER_SIZE_OPTIONS,
 } from '@/lib/nupLayout'
+
+const PdfPreviewModal = dynamic(() => import('@/components/PdfPreviewModal'), {
+  ssr: false,
+  loading: () => (
+    <div
+      role="status"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+    >
+      <div className="rounded-xl border border-card-border bg-surface px-4 py-3 text-sm text-muted shadow-lg">
+        Loading PDF preview…
+      </div>
+    </div>
+  ),
+})
+
+const InlinePdfUnlockCard = dynamic(() => import('@/components/pdf/InlinePdfUnlockCard'), {
+  ssr: false,
+  loading: () => (
+    <div
+      role="status"
+      className="w-full rounded-xl border border-card-border bg-surface p-4 text-center text-xs text-muted"
+    >
+      Loading unlock form…
+    </div>
+  ),
+})
+
+const WorkflowBatchPanel = dynamic(() => import('@/components/tool/WorkflowBatchPanel'), {
+  ssr: false,
+  loading: () => (
+    <div
+      role="status"
+      className="rounded-xl border border-card-border bg-surface p-6 text-center text-sm text-muted"
+    >
+      Loading batch workspace…
+    </div>
+  ),
+})
+
+const ResultCompletionCard = dynamic(() => import('@/components/tool/ResultCompletionCard'), {
+  ssr: false,
+  loading: () => (
+    <div
+      role="status"
+      className="flex w-full flex-col items-center gap-3 py-8 text-center text-sm text-muted"
+    >
+      Loading result…
+    </div>
+  ),
+})
+
+const OcrLanguagePicker = dynamic(() => import('@/components/ocr/OcrLanguagePicker'), {
+  ssr: false,
+  loading: () => (
+    <div
+      role="status"
+      className="rounded-lg border border-border bg-background px-2.5 py-2 text-[11px] text-muted"
+    >
+      Loading OCR languages…
+    </div>
+  ),
+})
 
 /**
  * Custom workflow builder.
@@ -3377,28 +3435,6 @@ export default function WorkflowsPage() {
     guardAction,
   ])
 
-  const doneBatchItems = useMemo(
-    () => batchJob.items.filter((item) => item.status === 'done' && Boolean(item.resultBlob)),
-    [batchJob.items],
-  )
-  const batchChainTools = useMemo(() => {
-    if (
-      doneBatchItems.length === 0 ||
-      doneBatchItems.length > MAX_BATCH_FILES ||
-      doneBatchItems.some((item) => (item.resultBlob?.size ?? 0) > MAX_FILE_SIZE_BYTES)
-    ) {
-      return []
-    }
-    return getBatchChainableTools({
-      route: '/workflows',
-      files: doneBatchItems.map((item) => ({
-        mimeType: item.resultBlob?.type,
-        fileName: item.downloadName ?? item.file.name,
-      })),
-      totalBytes: doneBatchItems.reduce((sum, item) => sum + (item.resultBlob?.size ?? 0), 0),
-    }).all
-  }, [doneBatchItems])
-
   const handleBatchChain = useCallback(
     (item: BatchItem, target: string) =>
       chainResultFile({
@@ -3798,7 +3834,7 @@ export default function WorkflowsPage() {
         </div>
       </div>
 
-      <BatchQueuePanel
+      <WorkflowBatchPanel
         batchJob={batchJob}
         canStart={!batchRunError}
         disabledReason={batchRunError}
@@ -3810,9 +3846,8 @@ export default function WorkflowsPage() {
         inlineUnlockEnabled={!unlockFirst}
         unlockActionVerb="running this workflow"
         fileNotice={fileNotice}
-        chainableTools={batchChainTools}
         busyChainAllTarget={busyChainAllTarget}
-        onChainAll={(href) => void handleBatchChainAll(doneBatchItems, href)}
+        onChainAll={handleBatchChainAll}
         busyChainKey={chainBusy}
         busyRecoveryItemId={recovery.busyItemId}
         onChainItem={(batchItem, href) => void handleBatchChain(batchItem, href)}
@@ -4213,7 +4248,7 @@ export default function WorkflowsPage() {
         </div>
       </ToolPageLayout>
 
-      {job.isDone && job.downloadUrl && (
+      {job.isDone && job.downloadUrl && previewOpen && (
         <PdfPreviewModal
           isOpen={previewOpen}
           onClose={() => setPreviewOpen(false)}

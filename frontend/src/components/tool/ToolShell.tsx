@@ -7,8 +7,11 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { Accept } from 'react-dropzone'
 import {
   AlertTriangle,
+  FileArchive,
   FileText,
+  Loader2,
   Lock,
+  Play,
   Plus,
   RefreshCw,
   Repeat,
@@ -29,7 +32,9 @@ import ConfirmDialog from '@/components/tool/ConfirmDialog'
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import MobileSettingsSheet from '@/components/tool/MobileSettingsSheet'
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
+import WorkspaceDropOverlay, { type WorkspaceDropOverlayVariant } from '@/components/tool/WorkspaceDropOverlay'
 import { dedupeFilename, useBatchJob, type BatchConfig, type BatchItem } from '@/hooks/useBatchJob'
+import { useBatchZipStem } from '@/hooks/useBatchZipStem'
 import { useDirtyGuard, type DirtyGuardPrompt, type UseDirtyGuardResult } from '@/hooks/useDirtyGuard'
 import { useEditableFileName } from '@/hooks/useEditableFileName'
 import { useAppStore } from '@/lib/store'
@@ -38,10 +43,12 @@ import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { useToolHandoffs } from '@/hooks/useToolHandoffs'
 import { formatBytes } from '@/lib/format'
+import { getDragFileCount, hasDraggedFiles, isWindowDragLeave } from '@/lib/fileDrag'
 import { formatFileRejectionNotice } from '@/lib/fileRejections'
 import { outputFileName } from '@/lib/filenames'
 import { handoffResultFile, handoffResultFiles } from '@/lib/chainHandoff'
 import { clearHandoff, stashFile, takeFiles } from '@/lib/handoff'
+import { isEditableTarget } from '@/lib/keyboard'
 import { normalizeToolRoute, resolveReturnTool } from '@/lib/toolRoutes'
 import {
   MAX_BATCH_FILES,
@@ -278,11 +285,18 @@ type ToolShellBatchProps =
       batch: BatchConfig
       /** Invoked when single-file mode escalates into batch mode without calling `onReset`. */
       onBatchEscalate: () => void
+      /**
+       * Optional confirmation prompt shown before escalating from single-file mode into batch mode
+       * when per-file or per-page edits would be lost or collapsed. Omit or pass `null` when
+       * single-file settings carry cleanly into batch mode.
+       */
+      batchEscalateGuardPrompt?: DirtyGuardPrompt | null
     }
   | {
       supportsBatch?: false
       batch?: BatchConfig
       onBatchEscalate?: () => void
+      batchEscalateGuardPrompt?: DirtyGuardPrompt | null
     }
 
 export type ToolShellProps = ToolShellBaseProps & ToolShellBatchProps
@@ -367,25 +381,6 @@ function isInteractiveTarget(target: EventTarget | null): boolean {
   return target instanceof Element && Boolean(target.closest(INTERACTIVE_SELECTOR))
 }
 
-function isEditableTarget(target: EventTarget | null): boolean {
-  const element =
-    target instanceof HTMLElement
-      ? target
-      : target instanceof Node
-        ? target.parentElement
-        : null
-  if (!element) return false
-  if (
-    element.tagName === 'INPUT' ||
-    element.tagName === 'TEXTAREA' ||
-    element.tagName === 'SELECT' ||
-    element.isContentEditable
-  ) {
-    return true
-  }
-  return Boolean(element.closest('[contenteditable="true"], [contenteditable=""]'))
-}
-
 function hasBlockingShellOverlay(): boolean {
   return Boolean(
     document.querySelector('dialog[open]') ||
@@ -424,7 +419,7 @@ const ToolShellGuardContext = createContext<ToolShellGuardContextValue | null>(n
  * Access `ToolShell`'s shared dirty-state guard (`requestReset` and `guardAction`) from
  * custom `hideFileBar` or `editorMode` workspaces rendered inside `ToolShell`.
  */
-function useToolShellGuard(): ToolShellGuardContextValue | null {
+export function useToolShellGuard(): ToolShellGuardContextValue | null {
   return useContext(ToolShellGuardContext)
 }
 
@@ -451,6 +446,7 @@ export default function ToolShell({
   supportsBatch = false,
   batch,
   onBatchEscalate,
+  batchEscalateGuardPrompt,
   onBatchModeChange,
   onBatchFilesChange,
   file,
@@ -499,7 +495,14 @@ export default function ToolShell({
   const { isSubmitting, isDone, isError, submitError, downloadUrl, fileName, resultBlob, notice } = job
   const [shareStatus, setShareStatus] = useState<string | null>(null)
   const [fileNotice, setFileNotice] = useState<string | null>(null)
+  const [windowDrag, setWindowDrag] = useState<{ fileCount: number; blocked: boolean } | null>(null)
+  const windowDragActiveRef = useRef(false)
+  const clearWindowDrag = useCallback(() => {
+    windowDragActiveRef.current = false
+    setWindowDrag(null)
+  }, [])
   const [batchChainError, setBatchChainError] = useState<string | null>(null)
+  const [batchUnlockInFlight, setBatchUnlockInFlight] = useState(false)
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
   const [uncontrolledMobileSettingsOpen, setUncontrolledMobileSettingsOpen] = useState(false)
   const isMobileSettingsControlled = controlledMobileSettingsOpen !== undefined
@@ -587,13 +590,17 @@ export default function ToolShell({
     !workspace
   const useMobileFormFirst =
     mediaResolved && isCompactViewport && mobileLayout === 'form-first' && !workspace
+  const useMobileBatchLayout = batchMode && mediaResolved && isCompactViewport
+  const canUseMobileSheet =
+    (isWorkspace && (!mediaResolved || useMobilePreviewFirst)) ||
+    (batchMode && Boolean(settings) && (!mediaResolved || isCompactViewport))
   const closeMobileSettings = useCallback(
     () => setMobileSettingsOpen(false),
     [setMobileSettingsOpen],
   )
 
   useEffect(() => {
-    const sheetBlocked = !isWorkspace || (mediaResolved && !useMobilePreviewFirst)
+    const sheetBlocked = !canUseMobileSheet
     if (!sheetBlocked) {
       // A fresh allowed-open episode: the next blocked transition must notify again,
       // even if a previous episode's close was ignored by the controlled parent.
@@ -603,7 +610,7 @@ export default function ToolShell({
     if (mobileSettingsOpen) {
       setMobileSettingsOpen(false)
     }
-  }, [mediaResolved, useMobilePreviewFirst, isWorkspace, mobileSettingsOpen, setMobileSettingsOpen])
+  }, [canUseMobileSheet, mobileSettingsOpen, setMobileSettingsOpen])
 
   const hasDoneView = isDone && Boolean(doneContent || downloadUrl)
   const canShowPdfPreview = Boolean(enablePdfPreview && isDone && !doneContent && downloadUrl)
@@ -741,7 +748,37 @@ export default function ToolShell({
     () => (isMulti ? [route, fileResetKey] : [route, file, fileResetKey]),
     [route, isMulti, file, fileResetKey],
   )
-  const isDirty = (hasUnsavedChanges && !isDone) || batchJob.hasUnprotectedResults
+  const isBatchCompletedAndDownloaded =
+    batchMode &&
+    batchJob.summary.total > 0 &&
+    batchJob.summary.done === batchJob.summary.total &&
+    batchJob.undownloadedDoneCount === 0
+  const [settingsEditedAfterBatchDone, setSettingsEditedAfterBatchDone] = useState(false)
+  const completedBatchBaselineRef = useRef<{
+    settings: unknown
+    hasUnsavedChanges: boolean
+  } | null>(null)
+  useEffect(() => {
+    if (!isBatchCompletedAndDownloaded) {
+      completedBatchBaselineRef.current = null
+      setSettingsEditedAfterBatchDone((prev) => (prev ? false : prev))
+      return
+    }
+    const baseline = completedBatchBaselineRef.current
+    if (!baseline) {
+      completedBatchBaselineRef.current = { settings, hasUnsavedChanges }
+      setSettingsEditedAfterBatchDone((prev) => (prev ? false : prev))
+      return
+    }
+    if (settings !== baseline.settings || hasUnsavedChanges !== baseline.hasUnsavedChanges) {
+      setSettingsEditedAfterBatchDone((prev) => (prev ? prev : true))
+    }
+  }, [isBatchCompletedAndDownloaded, settings, hasUnsavedChanges])
+  const isDirty =
+    (hasUnsavedChanges &&
+      isActive &&
+      (isBatchCompletedAndDownloaded ? settingsEditedAfterBatchDone : !isDone)) ||
+    batchJob.hasUnprotectedResults
   const dirtyReason =
     batchJob.undownloadedDoneCount > 0
       ? 'batch-results'
@@ -845,16 +882,48 @@ export default function ToolShell({
     if (onRetry) onRetry()
     else reset()
   }, [clearRecoveryErrors, onRetry, reset])
-  const handleInlineUnlocked = useCallback(
-    (unlockedFile: File) => {
+  const applySingleFileReplacement = useCallback(
+    (
+      candidate: File,
+      options?: {
+        preferUnlockCallback?: boolean
+        allowFilesFallback?: boolean
+      },
+    ) => {
       clearRecoveryErrors()
       setFileNotice(null)
+      void clearHandoff(route)
       if (isError) {
         ;(job.reset ?? onRetry)?.()
       }
-      ;(onFileUnlocked ?? onFileAccepted)?.(unlockedFile)
+      if (options?.preferUnlockCallback && onFileUnlocked) {
+        onFileUnlocked(candidate)
+      } else if (onFileAccepted) {
+        onFileAccepted(candidate)
+      } else if (options?.allowFilesFallback && onFilesAccepted) {
+        onFilesAccepted([candidate])
+      }
     },
-    [clearRecoveryErrors, isError, job.reset, onRetry, onFileUnlocked, onFileAccepted],
+    [
+      clearRecoveryErrors,
+      route,
+      isError,
+      job.reset,
+      onRetry,
+      onFileUnlocked,
+      onFileAccepted,
+      onFilesAccepted,
+    ],
+  )
+  const applySingleFileReplacementRef = useRef(applySingleFileReplacement)
+  useEffect(() => {
+    applySingleFileReplacementRef.current = applySingleFileReplacement
+  }, [applySingleFileReplacement])
+  const handleInlineUnlocked = useCallback(
+    (unlockedFile: File) => {
+      applySingleFileReplacement(unlockedFile, { preferUnlockCallback: true })
+    },
+    [applySingleFileReplacement],
   )
   // Adjust settings must keep file+settings: default to the job's own reset,
   // never onRetry (several pages wire onRetry to file-clearing resets).
@@ -949,11 +1018,28 @@ export default function ToolShell({
         setFileNotice((prev) => (prev ? `${prev} ${duplicateMessage}` : duplicateMessage))
         return
       }
-      void clearHandoff(route)
-      batchJob.addFiles([file, ...incoming])
-      onBatchEscalate?.()
+      const applyEscalate = () => {
+        void clearHandoff(route)
+        batchJob.addFiles([file, ...incoming])
+        onBatchEscalate?.()
+      }
+      if (batchEscalateGuardPrompt) {
+        guardAction(batchEscalateGuardPrompt, applyEscalate, { force: true })
+        return
+      }
+      applyEscalate()
     },
-    [batchEnabled, isMulti, file, validateIncoming, route, batchJob, onBatchEscalate],
+    [
+      batchEnabled,
+      isMulti,
+      file,
+      validateIncoming,
+      route,
+      batchJob,
+      onBatchEscalate,
+      batchEscalateGuardPrompt,
+      guardAction,
+    ],
   )
 
   // The shell owns the batch queue so a >1 drop never reaches a single-file page hook. A
@@ -981,7 +1067,6 @@ export default function ToolShell({
       onFileAccepted,
       onFilesAccepted,
       route,
-      onBatchEscalate,
     ],
   )
 
@@ -990,6 +1075,28 @@ export default function ToolShell({
     batchJob.items[0]?.file.name ?? 'files',
     '.zip',
   )
+  const {
+    zipStem: batchZipStem,
+    resolvedZipName: resolvedBatchZipName,
+    setZipStem: setBatchZipStem,
+  } = useBatchZipStem({
+    zipName: batchZipName,
+    fallbackStem: 'batch_files',
+  })
+  const effectiveBatchUnlockInFlight = batchMode && batchUnlockInFlight
+  const batchRunnable = batchJob.summary.queued + batchJob.summary.cancelled
+  const batchCanStart = !submitDisabled && !effectiveBatchUnlockInFlight
+  const batchActionLabel =
+    batchRunnable === 0
+      ? 'Process'
+      : `${batchJob.summary.cancelled > 0 ? 'Resume' : 'Process'} ${batchRunnable} file${
+          batchRunnable === 1 ? '' : 's'
+        }`
+  const handleMobileBatchSheetSubmit = useCallback(() => {
+    if (batchJob.isRunning || !batchCanStart || batchRunnable === 0) return
+    closeMobileSettings()
+    void batchJob.start()
+  }, [batchJob, batchCanStart, batchRunnable, closeMobileSettings])
 
   // The per-file cap in DropZone cannot see the other files, so a multi-file tool could
   // assemble 3×12 MB and only find out from the server. Refuse the files that would cross the
@@ -1299,6 +1406,14 @@ export default function ToolShell({
   //   Enter      — run the tool when focus is not in a field or on an interactive control
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && windowDragActiveRef.current) {
+        clearWindowDrag()
+        if (!hasBlockingShellOverlay()) {
+          event.preventDefault()
+        }
+        return
+      }
+
       // A native <dialog> owns Escape, Ctrl/Cmd+S and Enter while it is open. This listener runs
       // in the capture phase so it sees the open dialog *before* the dialog's own bubble handler
       // closes it — checking `dialog[open]` on the bubble phase was too late (the lightbox's Escape
@@ -1320,13 +1435,28 @@ export default function ToolShell({
         return
       }
 
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's' && downloadUrl) {
-        event.preventDefault()
-        const link = document.createElement('a')
-        link.href = downloadUrl
-        link.download = resolvedFileName
-        link.click()
-        return
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 's') {
+        if (batchMode) {
+          event.preventDefault()
+          if (
+            !typing &&
+            !effectiveBatchUnlockInFlight &&
+            !isInteractiveTarget(event.target) &&
+            batchJob.summary.done > 0 &&
+            !batchJob.isZipping
+          ) {
+            void batchJob.downloadAllZip(resolvedBatchZipName)
+          }
+          return
+        }
+        if (downloadUrl) {
+          event.preventDefault()
+          const link = document.createElement('a')
+          link.href = downloadUrl
+          link.download = resolvedFileName
+          link.click()
+          return
+        }
       }
 
       if (
@@ -1338,23 +1468,51 @@ export default function ToolShell({
         !event.shiftKey &&
         !typing &&
         isActive &&
-        !batchMode &&
-        !isError &&
-        !isSubmitting &&
-        !effectiveSubmitDisabled &&
-        !isDone &&
-        !overBudget &&
-        !isInteractiveTarget(event.target) &&
-        onSubmit
+        !isInteractiveTarget(event.target)
       ) {
-        event.preventDefault()
-        onSubmit()
+        if (batchMode) {
+          if (!batchJob.isRunning && batchCanStart && batchRunnable > 0) {
+            event.preventDefault()
+            void batchJob.start()
+          }
+          return
+        }
+        if (
+          !isError &&
+          !isSubmitting &&
+          !effectiveSubmitDisabled &&
+          !isDone &&
+          !overBudget &&
+          onSubmit
+        ) {
+          event.preventDefault()
+          onSubmit()
+        }
       }
     }
 
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [isActive, batchMode, isError, isSubmitting, batchJob.isRunning, effectiveSubmitDisabled, isDone, downloadUrl, resolvedFileName, requestReset, onSubmit, overBudget, escapeClears])
+  }, [
+    isActive,
+    batchMode,
+    isError,
+    isSubmitting,
+    batchJob,
+    batchCanStart,
+    batchRunnable,
+    effectiveBatchUnlockInFlight,
+    resolvedBatchZipName,
+    effectiveSubmitDisabled,
+    isDone,
+    downloadUrl,
+    resolvedFileName,
+    requestReset,
+    onSubmit,
+    overBudget,
+    escapeClears,
+    clearWindowDrag,
+  ])
 
   const handlePaste = useCallback(
     (pasted: File[]) => {
@@ -1371,6 +1529,10 @@ export default function ToolShell({
       }
       if (batchEnabled && incoming.length > 1) {
         const applyBatch = () => {
+          clearRecoveryErrors()
+          if (isError) {
+            ;(job.reset ?? onRetry)?.()
+          }
           void clearHandoff(route)
           batchJob.addFiles(incoming)
           if (selected[0]) {
@@ -1394,9 +1556,7 @@ export default function ToolShell({
       }
       const candidate = incoming[0]
       const applyCandidate = () => {
-        void clearHandoff(route)
-        if (onFileAccepted) onFileAccepted(candidate)
-        else if (onFilesAccepted) onFilesAccepted([candidate])
+        applySingleFileReplacementRef.current(candidate, { allowFilesFallback: true })
       }
       if (selected[0]) {
         guardAction(buildReplacePrompt(selected[0], candidate, title), applyCandidate)
@@ -1426,10 +1586,10 @@ export default function ToolShell({
       route,
       onBatchEscalate,
       title,
-      route,
-      onFileAccepted,
-      onFilesAccepted,
-      onBatchEscalate,
+      clearRecoveryErrors,
+      isError,
+      job.reset,
+      onRetry,
       editorMode,
     ],
   )
@@ -1461,10 +1621,165 @@ export default function ToolShell({
     return () => window.removeEventListener('paste', onPaste)
   }, [isPasteBlocked])
 
+  // Intercept OS file drags across the entire window so dropping onto an active workspace,
+  // batch queue, or busy state never triggers browser navigation and routes through the same
+  // validation and dirty-state guards as clipboard paste.
+  useEffect(() => {
+    const updateDrag = (event: DragEvent) => {
+      const fileCount = Math.max(1, getDragFileCount(event.dataTransfer))
+      const blocked = isPasteBlocked || hasBlockingShellOverlay()
+      windowDragActiveRef.current = true
+      setWindowDrag((prev) =>
+        prev && prev.fileCount === fileCount && prev.blocked === blocked
+          ? prev
+          : { fileCount, blocked },
+      )
+      return blocked
+    }
+
+    const onWindowDragEnter = (event: DragEvent) => {
+      if (!hasDraggedFiles(event.dataTransfer)) return
+      if (event.defaultPrevented) {
+        clearWindowDrag()
+        return
+      }
+      updateDrag(event)
+    }
+
+    const onWindowDragOver = (event: DragEvent) => {
+      if (!hasDraggedFiles(event.dataTransfer)) return
+      if (event.defaultPrevented) {
+        clearWindowDrag()
+        return
+      }
+      event.preventDefault()
+      const blocked = updateDrag(event)
+      if (event.dataTransfer) {
+        try {
+          event.dataTransfer.dropEffect = blocked ? 'none' : 'copy'
+        } catch {
+          // Synthetic or read-only DataTransfer objects may disallow setting dropEffect.
+        }
+      }
+    }
+
+    const onWindowDragLeave = (event: DragEvent) => {
+      if (!windowDragActiveRef.current) return
+      if (isWindowDragLeave(event)) {
+        clearWindowDrag()
+      }
+    }
+
+    const onWindowDrop = (event: DragEvent) => {
+      if (!hasDraggedFiles(event.dataTransfer)) {
+        if (windowDragActiveRef.current) clearWindowDrag()
+        return
+      }
+      const alreadyHandled = event.defaultPrevented
+      clearWindowDrag()
+      if (alreadyHandled) return
+      event.preventDefault()
+      if (isPasteBlocked || hasBlockingShellOverlay()) return
+      const dropped = Array.from(event.dataTransfer?.files ?? [])
+      if (dropped.length === 0) return
+      handlePasteRef.current(dropped)
+    }
+
+    window.addEventListener('dragenter', onWindowDragEnter)
+    window.addEventListener('dragover', onWindowDragOver)
+    window.addEventListener('dragleave', onWindowDragLeave)
+    window.addEventListener('drop', onWindowDrop)
+    window.addEventListener('dragend', clearWindowDrag)
+    window.addEventListener('blur', clearWindowDrag)
+    return () => {
+      window.removeEventListener('dragenter', onWindowDragEnter)
+      window.removeEventListener('dragover', onWindowDragOver)
+      window.removeEventListener('dragleave', onWindowDragLeave)
+      window.removeEventListener('drop', onWindowDrop)
+      window.removeEventListener('dragend', clearWindowDrag)
+      window.removeEventListener('blur', clearWindowDrag)
+    }
+  }, [clearWindowDrag, isPasteBlocked])
+
+  const dropOverlayCopy = ((): {
+    variant: WorkspaceDropOverlayVariant
+    heading: string
+    description: string
+  } | null => {
+    if (!windowDrag) return null
+    const blocked = windowDrag.blocked || isPasteBlocked || hasBlockingShellOverlay()
+    const count = Math.max(1, windowDrag.fileCount)
+    if (blocked) {
+      const description =
+        isSubmitting || batchJob.isRunning
+          ? 'Wait for the current job to finish before dropping new files.'
+          : isLockedWorkspace
+            ? 'Unlock or remove the protected PDF before dropping new files.'
+            : isDone
+              ? 'Start over or adjust settings before dropping new files.'
+              : 'Close the active dialog before dropping new files.'
+      return {
+        variant: 'blocked',
+        heading: 'File drop unavailable right now',
+        description,
+      }
+    }
+    if (isMulti) {
+      return {
+        variant: 'add',
+        heading: count > 1 ? `Drop ${count} files to add` : 'Drop to add file',
+        description: `Valid files will be added to ${title}.`,
+      }
+    }
+    if (batchEnabled && batchMode) {
+      return {
+        variant: 'add',
+        heading: count > 1 ? `Drop ${count} files to add to batch` : 'Drop to add to batch queue',
+        description: `Valid files will be added to the ${title} batch queue.`,
+      }
+    }
+    if (batchEnabled && count > 1) {
+      return {
+        variant: 'batch-start',
+        heading: `Drop ${count} files to start a batch`,
+        description: selected[0]
+          ? `Replaces ${selected[0].name} and opens a batch queue in ${title}.`
+          : `Valid files will open in a ${title} batch queue.`,
+      }
+    }
+    if (selected[0]) {
+      return {
+        variant: 'replace',
+        heading: 'Drop to replace current file',
+        description: hasUnsavedChanges
+          ? `Replaces ${selected[0].name} in ${title}. You will be asked before discarding unsaved edits.`
+          : `Replaces ${selected[0].name} in ${title}.`,
+      }
+    }
+    if (editorMode) {
+      return {
+        variant: 'replace',
+        heading: 'Drop to load file',
+        description: hasUnsavedChanges
+          ? `Loads a file into ${title}. You will be asked before discarding unsaved edits.`
+          : `Loads a file into ${title}.`,
+      }
+    }
+    return {
+      variant: 'open',
+      heading: count > 1 && batchEnabled ? `Drop ${count} files to open` : 'Drop file to open',
+      description: `Opens directly in ${title}.`,
+    }
+  })()
+
+  const effectivePoliteStatusMessage = dropOverlayCopy
+    ? `${dropOverlayCopy.heading}. ${dropOverlayCopy.description}`
+    : politeStatusMessage
+
   return (
     <ToolPageLayout icon={icon} title={title} subtitle={subtitle} active={isActive}>
       <ToolShellGuardContext value={guardContextValue}>
-      <LiveStatusRegion politeness="polite" message={politeStatusMessage} />
+      <LiveStatusRegion politeness="polite" message={effectivePoliteStatusMessage} />
       <div ref={shellRef} className="min-w-0">
         {!isActive && !isDone && !isError && !isSubmitting && (
           <div
@@ -1500,7 +1815,7 @@ export default function ToolShell({
         {batchMode && (
           <div
             key="batch-workspace"
-            className="animate-panel-enter flex min-w-0 flex-col gap-4"
+            className="animate-panel-enter flex min-w-0 flex-col gap-4 pb-28 lg:pb-0"
           >
             <BatchWorkspace
               batchJob={batchJob}
@@ -1510,7 +1825,11 @@ export default function ToolShell({
               submitDisabled={Boolean(submitDisabled)}
               submitHint={typeof submitHint === 'string' ? submitHint : undefined}
               accept={replaceAccept}
-              zipName={batchZipName}
+              zipStem={batchZipStem}
+              onZipStemChange={setBatchZipStem}
+              resolvedZipName={resolvedBatchZipName}
+              hideSidebar={useMobileBatchLayout}
+              onUnlockInFlightChange={setBatchUnlockInFlight}
               route={route}
               inlineUnlockEnabled={!isUnlockRoute && isPdfTool}
               unlockActionVerb={resolvedUnlockActionVerb}
@@ -1627,9 +1946,7 @@ export default function ToolShell({
                         return
                       }
                       const applyReplace = () => {
-                        setFileNotice(null)
-                        void clearHandoff(route)
-                        onFileAccepted?.(candidate)
+                        applySingleFileReplacementRef.current(candidate)
                       }
                       if (selected[0]) {
                         guardAction(buildReplacePrompt(selected[0], candidate, title), applyReplace)
@@ -1775,6 +2092,145 @@ export default function ToolShell({
             </>
             )}
           </div>
+        )}
+
+        {useMobileBatchLayout && (
+          <>
+            <div
+              role="region"
+              aria-label="Mobile workspace actions"
+              data-testid="mobile-bottom-bar"
+              className="fixed inset-x-0 bottom-0 z-30 flex flex-col gap-1.5 border-t border-border bg-background/95 px-4 py-3 backdrop-blur-md lg:hidden"
+            >
+              <div className="flex items-center gap-3">
+                {settings && (
+                  <button
+                    ref={mobileSettingsTriggerRef}
+                    type="button"
+                    onClick={() => setMobileSettingsOpen(true)}
+                    aria-haspopup="dialog"
+                    aria-expanded={mobileSettingsOpen}
+                    className="inline-flex h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl border border-card-border bg-surface px-4 text-sm font-medium text-foreground transition-colors hover:bg-surface-2"
+                  >
+                    <SlidersHorizontal className="h-4 w-4 text-muted" aria-hidden="true" />
+                    <span>{mobileSettingsLabel}</span>
+                  </button>
+                )}
+
+                {batchJob.isRunning ? (
+                  <button
+                    type="button"
+                    onClick={batchJob.cancel}
+                    className="flex h-11 flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl border border-border bg-surface px-5 text-sm font-semibold text-foreground transition-colors hover:bg-surface-2"
+                  >
+                    Cancel
+                  </button>
+                ) : batchRunnable > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => void batchJob.start()}
+                    disabled={!batchCanStart}
+                    className="flex h-11 flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl bg-accent px-5 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <Play className="h-4 w-4" aria-hidden="true" />
+                    {batchActionLabel}
+                  </button>
+                ) : batchJob.summary.done > 0 ? (
+                  <>
+                    {batchJob.summary.failed > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => void batchJob.retryFailed()}
+                        className="flex h-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-border bg-surface px-3 text-sm font-medium text-foreground transition-colors hover:bg-surface-2"
+                      >
+                        <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                        Retry failed
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void batchJob.downloadAllZip(resolvedBatchZipName)}
+                      disabled={batchJob.isZipping}
+                      aria-busy={batchJob.isZipping}
+                      className="flex h-11 flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl bg-accent px-5 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {batchJob.isZipping ? (
+                        <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <FileArchive className="h-4 w-4" aria-hidden="true" />
+                      )}
+                      {batchJob.isZipping ? 'Creating ZIP...' : 'Download All (.zip)'}
+                    </button>
+                  </>
+                ) : batchJob.summary.failed > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => void batchJob.retryFailed()}
+                    className="flex h-11 flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl bg-accent px-5 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover"
+                  >
+                    <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                    Retry failed
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled
+                    className="flex h-11 flex-1 cursor-not-allowed items-center justify-center gap-2 rounded-xl bg-accent px-5 text-sm font-semibold text-accent-foreground opacity-50"
+                  >
+                    <Play className="h-4 w-4" aria-hidden="true" />
+                    {batchActionLabel}
+                  </button>
+                )}
+              </div>
+              {!batchJob.isRunning && batchRunnable > 0 && submitHint && (
+                <p className="text-center text-[11px] leading-tight text-muted">{submitHint}</p>
+              )}
+            </div>
+
+            {settings && (
+              <MobileSettingsSheet
+                open={mobileSettingsOpen}
+                onClose={closeMobileSettings}
+                title={mobileSettingsLabel}
+                returnFocusRef={mobileSettingsTriggerRef}
+                footer={
+                  <div className="flex flex-col gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleMobileBatchSheetSubmit}
+                      disabled={batchJob.isRunning || !batchCanStart || batchRunnable === 0}
+                      className="flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-accent px-5 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <Play className="h-4 w-4" aria-hidden="true" />
+                      {batchActionLabel}
+                    </button>
+                    {submitHint && (
+                      <p className="text-center text-xs text-muted">{submitHint}</p>
+                    )}
+                  </div>
+                }
+              >
+                {settings}
+                <FilePickerButton
+                  accept={replaceAccept}
+                  multiple
+                  disabled={batchJob.isRunning}
+                  className={`inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-border bg-surface px-3 text-[12px] font-semibold transition-colors ${
+                    batchJob.isRunning
+                      ? 'cursor-not-allowed opacity-50'
+                      : 'cursor-pointer hover:bg-surface-2'
+                  }`}
+                  onFilesSelected={(next) => batchJob.addFiles(next)}
+                >
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                  Add more files
+                </FilePickerButton>
+                <p className="text-center text-[10px] leading-relaxed text-muted">
+                  Settings apply to every file. {MAX_BATCH_FILES} files max, {MAX_FILE_SIZE_MB} MB each.
+                </p>
+              </MobileSettingsSheet>
+            )}
+          </>
         )}
 
         {isWorkspace && useMobileFormFirst && !isLockedWorkspace && submitLabel && (
@@ -2146,6 +2602,13 @@ export default function ToolShell({
         </div>
       </div>
       </ToolShellGuardContext>
+      {dropOverlayCopy && (
+        <WorkspaceDropOverlay
+          variant={dropOverlayCopy.variant}
+          heading={dropOverlayCopy.heading}
+          description={dropOverlayCopy.description}
+        />
+      )}
       <ConfirmDialog {...dirtyDialogProps} />
       {canShowPdfPreview && downloadUrl && isPreviewOpen && (
         <PdfPreviewModal

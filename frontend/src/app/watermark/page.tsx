@@ -324,8 +324,7 @@ export default function WatermarkPage() {
     layer,
   }
 
-  const hasUnsavedChanges =
-    Boolean(file) && !job.isDone && (watermark.isModified || layer !== 'over' || !isPagesAll)
+  const hasUnsavedChanges = watermark.isModified || layer !== 'over' || !isPagesAll
 
   return (
     <>

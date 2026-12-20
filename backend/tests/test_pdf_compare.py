@@ -27,6 +27,7 @@ from app.tasks.pdf.compare.visual import (
     _compose,
     visual_diff,
 )
+from app.tasks.pdf.encrypted import CORRUPT_PDF_MESSAGE
 from app.workers.runner import WorkerTimeout
 
 PDF = "application/pdf"
@@ -991,6 +992,56 @@ def test_compare_encrypted_endpoint_is_422(client: TestClient, tmp_path):
 
     assert response.status_code == 422
     assert response.json()["code"] == "ENCRYPTED_PDF"
+    assert response.json()["detail"] == "Unlock this PDF before processing."
+
+
+def test_compare_visual_encrypted_endpoint_is_422(client: TestClient, tmp_path):
+    source = _encrypted(tmp_path / "locked.pdf")
+    other = _pdf(tmp_path / "other.pdf", [["page"]])
+
+    response = client.post(
+        "/api/v1/compare/visual",
+        files={
+            "file_a": _upload(source, "locked.pdf"),
+            "file_b": _upload(other, "other.pdf"),
+        },
+        data={"page_a": "0", "page_b": "0"},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["code"] == "ENCRYPTED_PDF"
+    assert response.json()["detail"] == "Unlock this PDF before processing."
+
+
+def test_compare_corrupt_text_and_visual_are_422(client: TestClient, tmp_path):
+    other = _pdf(tmp_path / "other.pdf", [["page"]])
+    corrupt_bytes = b"%PDF-1.4\ntruncated-stream"
+
+    text_resp = client.post(
+        "/api/v1/compare/text",
+        files={
+            "file_a": ("broken.pdf", corrupt_bytes, PDF),
+            "file_b": _upload(other, "other.pdf"),
+        },
+        data={"page_offset": "0", "page_limit": "50"},
+    )
+
+    assert text_resp.status_code == 422
+    assert text_resp.json()["code"] == "CORRUPT_PDF"
+    assert text_resp.json()["detail"] == CORRUPT_PDF_MESSAGE
+
+    visual_resp = client.post(
+        "/api/v1/compare/visual",
+        files={
+            "file_a": ("broken.pdf", corrupt_bytes, PDF),
+            "file_b": _upload(other, "other.pdf"),
+        },
+        data={"page_a": "0", "page_b": "0"},
+    )
+
+    assert visual_resp.status_code == 422
+    assert visual_resp.json()["code"] == "CORRUPT_PDF"
+    assert visual_resp.json()["detail"] == CORRUPT_PDF_MESSAGE
 
 
 @pytest.mark.parametrize(

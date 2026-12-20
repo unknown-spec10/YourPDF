@@ -625,7 +625,7 @@ export default function MergePage() {
                                   }}
                                   onChange={(e) => handleBlockPagesChange(block.id, e.target.value)}
                                   placeholder="all, 1-3, 5"
-                                  className={`w-full min-w-0 h-9 px-2.5 rounded-lg border bg-surface text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-sm ${invalid ? 'border-danger' : 'border-input-border'}`}
+                                  className={`w-full min-w-0 h-9 px-2.5 rounded-lg border bg-surface text-foreground placeholder:text-muted focus-ring focus:border-accent transition-colors text-sm ${invalid ? 'border-danger' : 'border-input-border'}`}
                                 />
                               )}
                             </FormField>
@@ -683,7 +683,7 @@ export default function MergePage() {
                             {...fieldProps}
                             value={addFileKey || fileKeys[0] || ''}
                             onChange={(e) => setAddFileKey(e.target.value)}
-                            className="w-full h-10 px-3 rounded-lg border border-input-border bg-surface text-foreground focus:outline-none focus:border-accent transition-colors text-sm cursor-pointer"
+                            className="w-full h-10 px-3 rounded-lg border border-input-border bg-surface text-foreground focus-ring focus:border-accent transition-colors text-sm cursor-pointer"
                           >
                             {fileEntries.map(({ key, item: file }) => (
                               <option key={key} value={key}>

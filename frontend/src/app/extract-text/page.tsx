@@ -316,7 +316,7 @@ export default function ExtractTextPage() {
                       placeholder="Search within extracted text..."
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      className="w-full h-10 pl-10 pr-4 rounded-lg border border-input-border bg-background text-sm text-foreground focus:outline-none focus:border-accent transition-colors"
+                      className="w-full h-10 pl-10 pr-4 rounded-lg border border-input-border bg-background text-sm text-foreground focus-ring focus:border-accent transition-colors"
                     />
                   </div>
                 )}

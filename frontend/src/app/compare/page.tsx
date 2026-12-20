@@ -381,7 +381,7 @@ function CompareChangesSidebar({
           onChange={(event) => setChangeQuery(event.target.value)}
           aria-label="Search changes"
           placeholder="Search changes..."
-          className="h-8 w-full rounded-lg border border-input-border bg-background pr-3 pl-8 text-xs text-foreground placeholder:text-muted focus:border-accent focus:outline-none"
+          className="h-8 w-full rounded-lg border border-input-border bg-background pr-3 pl-8 text-xs text-foreground placeholder:text-muted focus:border-accent focus-ring"
         />
       </div>
 

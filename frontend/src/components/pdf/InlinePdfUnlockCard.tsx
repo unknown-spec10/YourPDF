@@ -118,7 +118,7 @@ export default function InlinePdfUnlockCard({
                 disabled={controlsDisabled}
                 aria-invalid={Boolean(error)}
                 aria-describedby={error ? errorId : undefined}
-                className="h-10 w-full rounded-lg border border-input-border bg-background pl-3 pr-10 text-sm text-foreground placeholder:text-muted/70 transition-colors focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+                className="h-10 w-full rounded-lg border border-input-border bg-background pl-3 pr-10 text-sm text-foreground placeholder:text-muted/70 transition-colors focus:border-accent focus-ring disabled:cursor-not-allowed disabled:opacity-60"
               />
               <button
                 type="button"

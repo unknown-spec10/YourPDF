@@ -1047,7 +1047,7 @@ export default function AddPageNumbersPage() {
                           max={1000000}
                           value={fileStartNumber}
                           onChange={(e) => handleFileStartNumberChange(e.target.value)}
-                          className="w-16 h-7 rounded-md border border-input-border bg-surface px-1.5 text-xs font-mono text-center text-foreground focus:outline-none focus:border-accent transition-colors"
+                          className="w-16 h-7 rounded-md border border-input-border bg-surface px-1.5 text-xs font-mono text-center text-foreground focus-ring focus:border-accent transition-colors"
                         />
                       )}
                     </FormField>
@@ -1212,7 +1212,7 @@ export default function AddPageNumbersPage() {
                   value={slots[focusedZone]}
                   onChange={(e) => handleZoneTextChange(e.target.value)}
                   placeholder="Type text or click a token chip below…"
-                  className="w-full h-9 px-2.5 rounded-lg border border-input-border bg-background text-xs font-mono text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors"
+                  className="w-full h-9 px-2.5 rounded-lg border border-input-border bg-background text-xs font-mono text-foreground placeholder:text-muted focus-ring focus:border-accent transition-colors"
                 />
               </div>
 
@@ -1270,7 +1270,7 @@ export default function AddPageNumbersPage() {
                         value={batesPrefix}
                         onChange={(e) => setBatesPrefix(e.target.value)}
                         placeholder="EXH-"
-                        className="w-full h-8 px-2 rounded-lg border border-input-border bg-background text-xs font-mono text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors"
+                        className="w-full h-8 px-2 rounded-lg border border-input-border bg-background text-xs font-mono text-foreground placeholder:text-muted focus-ring focus:border-accent transition-colors"
                       />
                     )}
                   </FormField>
@@ -1283,7 +1283,7 @@ export default function AddPageNumbersPage() {
                         value={batesSuffix}
                         onChange={(e) => setBatesSuffix(e.target.value)}
                         placeholder="optional"
-                        className="w-full h-8 px-2 rounded-lg border border-input-border bg-background text-xs font-mono text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors"
+                        className="w-full h-8 px-2 rounded-lg border border-input-border bg-background text-xs font-mono text-foreground placeholder:text-muted focus-ring focus:border-accent transition-colors"
                       />
                     )}
                   </FormField>
@@ -1296,7 +1296,7 @@ export default function AddPageNumbersPage() {
                         max={MAX_BATES_DIGITS}
                         value={batesDigits}
                         onChange={(e) => handleBatesDigitsChange(e.target.value)}
-                        className="w-full h-8 px-2 rounded-lg border border-input-border bg-background text-xs font-mono text-foreground focus:outline-none focus:border-accent transition-colors"
+                        className="w-full h-8 px-2 rounded-lg border border-input-border bg-background text-xs font-mono text-foreground focus-ring focus:border-accent transition-colors"
                       />
                     )}
                   </FormField>
@@ -1356,7 +1356,7 @@ export default function AddPageNumbersPage() {
                     max={numPages !== null ? Math.max(0, numPages) : 999}
                     value={skipFirst}
                     onChange={(e) => handleSkipFirstChange(e.target.value)}
-                    className="w-12 h-8 rounded-md border border-input-border bg-surface px-1.5 text-xs text-center text-foreground focus:outline-none focus:border-accent transition-colors"
+                    className="w-12 h-8 rounded-md border border-input-border bg-surface px-1.5 text-xs text-center text-foreground focus-ring focus:border-accent transition-colors"
                   />
                 )}
               </FormField>
@@ -1375,7 +1375,7 @@ export default function AddPageNumbersPage() {
                     value={pages}
                     onChange={(e) => setPages(e.target.value)}
                     placeholder="all or 2-5, 8"
-                    className="w-full h-9 px-2.5 rounded-lg border border-input-border bg-surface text-xs font-mono text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors"
+                    className="w-full h-9 px-2.5 rounded-lg border border-input-border bg-surface text-xs font-mono text-foreground placeholder:text-muted focus-ring focus:border-accent transition-colors"
                   />
                 )}
               </FormField>
@@ -1391,7 +1391,7 @@ export default function AddPageNumbersPage() {
                     max={PAGE_NUMBER_START_MAX}
                     value={startNumber}
                     onChange={(e) => handleStartNumberChange(e.target.value)}
-                    className="w-full h-9 px-2.5 rounded-lg border border-input-border bg-surface text-xs font-mono text-foreground focus:outline-none focus:border-accent transition-colors"
+                    className="w-full h-9 px-2.5 rounded-lg border border-input-border bg-surface text-xs font-mono text-foreground focus-ring focus:border-accent transition-colors"
                   />
                 )}
               </FormField>
@@ -1404,7 +1404,7 @@ export default function AddPageNumbersPage() {
                     {...fieldProps}
                     value={dateFormat}
                     onChange={(e) => setDateFormat(e.target.value)}
-                    className="w-full h-9 px-2.5 rounded-lg border border-input-border bg-surface text-xs font-mono text-foreground focus:outline-none focus:border-accent transition-colors"
+                    className="w-full h-9 px-2.5 rounded-lg border border-input-border bg-surface text-xs font-mono text-foreground focus-ring focus:border-accent transition-colors"
                   >
                     {DATE_FORMAT_OPTIONS.map((opt) => (
                       <option key={opt.value} value={opt.value}>
@@ -1454,7 +1454,7 @@ export default function AddPageNumbersPage() {
                           step={1}
                           value={marginInput}
                           onChange={(e) => handleMarginInputChange(e.target.value)}
-                          className="w-16 h-7 rounded-md border border-input-border bg-surface px-2 text-xs font-mono text-right text-foreground focus:outline-none focus:border-accent transition-colors"
+                          className="w-16 h-7 rounded-md border border-input-border bg-surface px-2 text-xs font-mono text-right text-foreground focus-ring focus:border-accent transition-colors"
                         />
                         <span className="text-[11px] font-mono text-muted">pt</span>
                       </div>
@@ -1491,7 +1491,7 @@ export default function AddPageNumbersPage() {
                       {...fieldProps}
                       value={fontName}
                       onChange={(e) => setFontName(e.target.value)}
-                      className="w-full h-9 px-2.5 rounded-lg border border-input-border bg-surface text-xs text-foreground focus:outline-none focus:border-accent transition-colors"
+                      className="w-full h-9 px-2.5 rounded-lg border border-input-border bg-surface text-xs text-foreground focus-ring focus:border-accent transition-colors"
                     >
                       {FONT_OPTIONS.map((opt) => (
                         <option key={opt.value} value={opt.value}>

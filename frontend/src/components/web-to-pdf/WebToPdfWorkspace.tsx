@@ -192,7 +192,7 @@ function ContentFileLoader({
       <button
         type="button"
         onClick={() => inputRef.current?.click()}
-        className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-[11px] font-semibold hover:bg-surface-2 focus-visible:outline-none!"
+        className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-[11px] font-semibold hover:bg-surface-2"
       >
         <UploadCloud className="h-3.5 w-3.5" aria-hidden="true" />
         {label}
@@ -730,7 +730,7 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
         spellCheck={false}
         autoCapitalize="off"
         autoCorrect="off"
-        className="min-h-[420px] flex-1 resize-none bg-background p-3 font-mono text-xs leading-relaxed text-foreground focus:outline-none"
+        className="min-h-[420px] flex-1 resize-none bg-background p-3 font-mono text-xs leading-relaxed text-foreground focus-ring-inset"
       />
     </div>
   )

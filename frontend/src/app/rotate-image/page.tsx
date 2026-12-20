@@ -332,7 +332,7 @@ export default function RotateImagePage() {
                     onChange={(e) => handleAngleInputChange(e.target.value)}
                     onBlur={handleAngleInputBlur}
                     aria-label="Custom angle in degrees"
-                    className="w-16 rounded-lg border border-input-border bg-background px-2 py-1 pr-5 text-right font-mono text-xs tabular-nums text-foreground focus:border-accent focus:outline-none"
+                    className="w-16 rounded-lg border border-input-border bg-background px-2 py-1 pr-5 text-right font-mono text-xs tabular-nums text-foreground focus:border-accent focus-ring"
                   />
                   <span
                     aria-hidden="true"

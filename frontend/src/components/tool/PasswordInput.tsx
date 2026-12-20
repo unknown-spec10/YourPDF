@@ -74,7 +74,7 @@ export function PasswordInput({
         value={value}
         onChange={onChange}
         placeholder={placeholder}
-        className={`w-full ${sizeClasses.input} border text-foreground placeholder:text-muted focus:outline-none transition-colors ${
+        className={`w-full ${sizeClasses.input} border text-foreground placeholder:text-muted focus-ring transition-colors ${
           isInvalid
             ? 'border-danger focus:border-danger'
             : 'border-input-border focus:border-accent'

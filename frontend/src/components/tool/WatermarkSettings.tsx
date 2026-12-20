@@ -147,7 +147,7 @@ export default function WatermarkSettings({
                 maxLength={textMaxLength}
                 onChange={(e) => setText(e.target.value)}
                 placeholder={textPlaceholder}
-                className="w-full h-10 px-3 rounded-lg border border-input-border bg-background text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-sm"
+                className="w-full h-10 px-3 rounded-lg border border-input-border bg-background text-foreground placeholder:text-muted focus-ring focus:border-accent transition-colors text-sm"
               />
             )}
           </FormField>
@@ -192,7 +192,7 @@ export default function WatermarkSettings({
                   {...fieldProps}
                   value={fontFamily}
                   onChange={(e) => setFontFamily(e.target.value as WatermarkFontFamily)}
-                  className="h-10 flex-1 min-w-0 px-3 rounded-lg border border-input-border bg-background text-foreground focus:outline-none focus:border-accent transition-colors text-sm"
+                  className="h-10 flex-1 min-w-0 px-3 rounded-lg border border-input-border bg-background text-foreground focus-ring focus:border-accent transition-colors text-sm"
                 >
                   {WATERMARK_FONT_FAMILIES.map((opt) => (
                     <option key={opt.value} value={opt.value}>
@@ -243,7 +243,7 @@ export default function WatermarkSettings({
                 onChange={(e) => setHexInput(e.target.value)}
                 placeholder="#RRGGBB (optional)"
                 aria-invalid={!isHexValid}
-                className="w-full h-10 px-3 rounded-lg border border-input-border bg-background text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-sm font-mono"
+                className="w-full h-10 px-3 rounded-lg border border-input-border bg-background text-foreground placeholder:text-muted focus-ring focus:border-accent transition-colors text-sm font-mono"
               />
             )}
           </FormField>

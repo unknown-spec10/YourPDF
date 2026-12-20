@@ -378,7 +378,7 @@ export function BatchItemRow({
                 onChange={(event) => setQuery(event.target.value)}
                 placeholder={`Search ${chainableTools.length} compatible tools...`}
                 aria-label={`Search tools for ${displayName}`}
-                className="w-full rounded-md border border-border bg-background py-1.5 pl-8 pr-2.5 text-[11px] text-foreground placeholder:text-muted focus:border-accent focus:outline-none"
+                className="w-full rounded-md border border-border bg-background py-1.5 pl-8 pr-2.5 text-[11px] text-foreground placeholder:text-muted focus:border-accent focus-ring"
               />
             </div>
           ) : null}
@@ -860,7 +860,7 @@ export function BatchToolbar({
           {summary.done > 0 ? (
             <div className="flex flex-wrap items-center gap-1.5">
               {onZipStemChange ? (
-                <div className="inline-flex h-8 items-center rounded-lg border border-border bg-background px-2.5 focus-within:border-accent/60">
+                <div className="inline-flex h-8 items-center rounded-lg border border-border bg-background px-2.5 focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-ring">
                   <Pencil className="mr-1.5 h-3 w-3 shrink-0 text-muted" aria-hidden="true" />
                   <input
                     type="text"
@@ -934,7 +934,7 @@ export function BatchToolbar({
                           value={chainQuery}
                           onChange={(event) => setChainQuery(event.target.value)}
                           placeholder="Search compatible tools..."
-                          className="h-8 w-full rounded-lg border border-border bg-background pl-8 pr-2.5 text-xs text-foreground placeholder:text-muted focus:border-accent focus:outline-none"
+                          className="h-8 w-full rounded-lg border border-border bg-background pl-8 pr-2.5 text-xs text-foreground placeholder:text-muted focus:border-accent focus-ring"
                         />
                       </div>
 

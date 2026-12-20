@@ -20,11 +20,11 @@ from app.limits import (
 from app.pdf_security import (
     PdfAlreadyEncryptedError,
     permissions_flag_restricts,
-    protect_pdf_bytes,
+    protect_pdf_bytes_with_signature_status,
     unlock_pdf_bytes,
     validate_permissions_flag,
 )
-from app.pdf_signatures import signature_headers_bytes, signature_headers_for
+from app.pdf_signatures import signature_headers_for
 from app.tasks import (
     MAX_SIGN_ASSETS,
     add_page_numbers_task,
@@ -1300,14 +1300,14 @@ def protect_pdf(
 
     try:
         if owner_pw is not None or parsed_flag is not None:
-            result = protect_pdf_bytes(
+            result, signatures_invalidated = protect_pdf_bytes_with_signature_status(
                 data,
                 user_pw,
                 owner_password=owner_pw,
                 permissions_flag=parsed_flag,
             )
         else:
-            result = protect_pdf_bytes(data, user_pw)
+            result, signatures_invalidated = protect_pdf_bytes_with_signature_status(data, user_pw)
     except PdfAlreadyEncryptedError as e:
         raise InvalidRequest(str(e), status_code=422, code="ENCRYPTED_PDF") from e
     except DomainError:
@@ -1319,9 +1319,15 @@ def protect_pdf(
         # with something actionable. `main.py` reports the request id.
         logger.exception("protect failed")
         raise InvalidRequest("Failed to protect PDF: the file could not be encrypted.")
+    finally:
+        data = b""
 
     download_name = output_filename("protected", file.filename, extension=".pdf")
-    return file_response(result, download_name, headers=signature_headers_bytes(data))
+    return file_response(
+        result,
+        download_name,
+        headers=signature_headers_for(signatures_invalidated),
+    )
 
 
 @router.post("/unlock")

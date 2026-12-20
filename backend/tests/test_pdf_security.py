@@ -14,8 +14,9 @@ import pytest
 from fastapi.testclient import TestClient
 from pypdf import PdfReader, PdfWriter
 from pypdf.constants import UserAccessPermissions
+from pypdf.generic import ArrayObject, DictionaryObject, NameObject, NumberObject
 
-from app import rate_limit
+from app import notices, rate_limit
 from app.config import settings
 from app.limits import SourceBudgetExceeded
 from app.main import app
@@ -102,9 +103,9 @@ def test_protect_and_unlock_do_not_block_health_on_event_loop(monkeypatch, endpo
     finished = threading.Event()
 
     if endpoint.endswith("/protect"):
-        orig = pdf_router.protect_pdf_bytes
+        orig = pdf_router.protect_pdf_bytes_with_signature_status
 
-        def slow_helper(data: bytes, password: str) -> bytes:
+        def slow_helper(data: bytes, password: str) -> tuple[bytes, bool]:
             entered.set()
             release.wait(timeout=2.0)
             try:
@@ -112,7 +113,7 @@ def test_protect_and_unlock_do_not_block_health_on_event_loop(monkeypatch, endpo
             finally:
                 finished.set()
 
-        monkeypatch.setattr(pdf_router, "protect_pdf_bytes", slow_helper)
+        monkeypatch.setattr(pdf_router, "protect_pdf_bytes_with_signature_status", slow_helper)
     else:
         orig = pdf_router.unlock_pdf_bytes
 
@@ -341,6 +342,26 @@ def test_protect_rejects_already_encrypted_pdf_with_actionable_error():
         assert resp.json()["code"] == "ENCRYPTED_PDF"
 
 
+def _make_acroform_signed_pdf_bytes(pages: int = 2) -> bytes:
+    writer = PdfWriter()
+    for _ in range(pages):
+        writer.add_blank_page(width=200, height=200)
+    sig_annot = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Annot"),
+            NameObject("/Subtype"): NameObject("/Widget"),
+            NameObject("/FT"): NameObject("/Sig"),
+        }
+    )
+    sig_ref = writer._add_object(sig_annot)
+    writer._root_object[NameObject("/AcroForm")] = DictionaryObject(
+        {NameObject("/Fields"): ArrayObject([sig_ref])}
+    )
+    buf = io.BytesIO()
+    writer.write(buf)
+    return buf.getvalue()
+
+
 def _make_encrypted_pdf_bytes(pages: int, password: str) -> bytes:
     writer = PdfWriter()
     for _ in range(pages):
@@ -349,6 +370,48 @@ def _make_encrypted_pdf_bytes(pages: int, password: str) -> bytes:
     buf = io.BytesIO()
     writer.write(buf)
     return buf.getvalue()
+
+
+def _make_detached_byterange_signed_pdf_bytes(pages: int = 2) -> bytes:
+    """Create a valid PDF with /Type /Sig and /ByteRange markers outside any /AcroForm."""
+    writer = PdfWriter()
+    for _ in range(pages):
+        writer.add_blank_page(width=200, height=200)
+    sig_dict = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Sig"),
+            NameObject("/ByteRange"): ArrayObject(
+                [NumberObject(0), NumberObject(10), NumberObject(20), NumberObject(30)]
+            ),
+        }
+    )
+    sig_ref = writer._add_object(sig_dict)
+    writer._root_object[NameObject("/YourPDFDetachedSig")] = sig_ref
+    buf = io.BytesIO()
+    writer.write(buf)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize(
+    "pdf_factory",
+    [_make_acroform_signed_pdf_bytes, _make_detached_byterange_signed_pdf_bytes],
+    ids=["acroform_sig", "detached_byterange_sig"],
+)
+def test_api_protect_signed_pdf_emits_signatures_invalidated_headers(pdf_factory):
+    client = TestClient(app)
+    signed_bytes = pdf_factory(pages=2)
+    resp = client.post(
+        "/api/v1/protect",
+        files={"file": ("signed.pdf", signed_bytes, "application/pdf")},
+        data={"password": _OPEN_SECRET},
+    )
+    assert resp.status_code == 200
+    assert resp.headers.get(notices.CODE_HEADER.lower()) == notices.SIGNATURES_INVALIDATED
+    assert resp.headers.get(notices.NOTICE_HEADER.lower())
+    reader = PdfReader(io.BytesIO(resp.content))
+    assert reader.is_encrypted
+    assert reader.decrypt(_OPEN_SECRET) != 0
+    assert len(reader.pages) == 2
 
 
 def test_protect_pdf_bytes_enforces_source_page_limit(monkeypatch):

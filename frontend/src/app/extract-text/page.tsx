@@ -22,7 +22,7 @@ import { usePdfPageRange } from '@/hooks/usePdfPageRange'
 import { useToolHandoffs } from '@/hooks/useToolHandoffs'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { outputFileName } from '@/lib/filenames'
-import { BATCH_CONCURRENCY } from '@/lib/limits'
+import { BATCH_CONCURRENCY, MAX_RENDER_PAGES, MAX_SOURCE_PAGES } from '@/lib/limits'
 import type { InlineOcrMode } from '@/lib/ocr'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
@@ -65,6 +65,11 @@ export default function ExtractTextPage() {
   const [pages, setPages] = useState('all')
   const [batchActive, setBatchActive] = useState(false)
   const ocr = useInlineOcrOptions({ enabled: Boolean(file) || batchActive })
+  const maxPages = ocr.ocrMode === 'always' ? MAX_RENDER_PAGES : MAX_SOURCE_PAGES
+  const pageRangeLimitHint =
+    ocr.ocrMode === 'always'
+      ? `Always OCR mode is limited to ${MAX_RENDER_PAGES} pages per job.`
+      : undefined
 
   // Text display states
   const [copied, setCopied] = useState(false)
@@ -81,6 +86,7 @@ export default function ExtractTextPage() {
     file,
     fileUrl,
     pages,
+    maxPages,
     treatNullCountAsCounting: true,
   })
 
@@ -352,8 +358,8 @@ export default function ExtractTextPage() {
             <p className="text-sm font-semibold">No text found</p>
             <p className="max-w-[40ch] text-xs leading-relaxed text-muted">
               {ocr.ocrMode === 'off'
-                ? 'This PDF has no selectable text (it may be scanned images). Retry with Auto OCR, or open it in OCR PDF.'
-                : 'This PDF has no selectable text (it may be scanned images). Try OCR to make it searchable, or try another file.'}
+                ? 'This PDF has no selectable text (it may be scanned images). Retry with Auto OCR, adjust settings, or open it in OCR PDF.'
+                : 'OCR ran on this PDF but found no readable text. Adjust settings to change the OCR language, scan cleanup, or page range, or open it in OCR PDF.'}
             </p>
             <div className="flex flex-wrap items-center justify-center gap-2">
               {ocr.ocrMode === 'off' ? (
@@ -371,17 +377,28 @@ export default function ExtractTextPage() {
               ) : null}
               <button
                 type="button"
+                onClick={handleAdjustSettings}
+                className={
+                  ocr.ocrMode === 'off'
+                    ? 'inline-flex h-10 items-center gap-1.5 rounded-lg border border-border px-4 text-sm font-semibold transition-colors hover:bg-surface-2 cursor-pointer'
+                    : 'inline-flex h-10 items-center gap-1.5 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover cursor-pointer'
+                }
+              >
+                <SlidersHorizontal
+                  className={ocr.ocrMode === 'off' ? 'h-4 w-4 text-muted' : 'h-4 w-4'}
+                  aria-hidden="true"
+                />
+                <span>Adjust settings</span>
+              </button>
+              <button
+                type="button"
                 disabled={!file || Boolean(ocrBusy)}
                 onClick={() => {
                   if (file) void handoffToOcr(file)
                 }}
-                className={
-                  ocr.ocrMode === 'off'
-                    ? 'inline-flex h-10 items-center gap-1.5 rounded-lg border border-border px-4 text-sm font-semibold transition-colors hover:bg-surface-2 disabled:opacity-50 cursor-pointer'
-                    : 'inline-flex h-10 items-center gap-1.5 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:opacity-50 cursor-pointer'
-                }
+                className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-border px-4 text-sm font-semibold transition-colors hover:bg-surface-2 disabled:opacity-50 cursor-pointer"
               >
-                <FileText className="h-4 w-4" aria-hidden="true" />
+                <FileText className="h-4 w-4 text-muted" aria-hidden="true" />
                 <span>{ocrBusy ? 'Opening OCR PDF...' : 'Run OCR first'}</span>
               </button>
               <button
@@ -454,6 +471,8 @@ export default function ExtractTextPage() {
               pageCount={pageCount}
               countingPages={countingPages}
               error={pagesError}
+              maxPages={maxPages}
+              limitHint={pageRangeLimitHint}
             />
             <InlineOcrSettings
               options={ocr}

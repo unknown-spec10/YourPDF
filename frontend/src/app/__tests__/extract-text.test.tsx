@@ -388,4 +388,133 @@ describe('Extract Text page', () => {
     expect(mocks.stashFile).not.toHaveBeenCalled()
     expect(mocks.push).not.toHaveBeenCalled()
   })
+
+  it('promotes Adjust settings as primary and explains OCR ran when zero text is returned in Auto or Always OCR mode', async () => {
+    mocks.submitJob.mockResolvedValue(
+      jsonResponse({
+        text: 'No text could be extracted from this document.',
+      }),
+    )
+
+    render(<ExtractTextPage />)
+    selectPdf('scanned-form.pdf')
+    await waitForSubmitEnabled()
+
+    // Change page range before submitting so we can verify settings are preserved on return
+    fireEvent.change(screen.getByLabelText(/Page range/i), { target: { value: '1-5' } })
+    fireEvent.click(await waitForSubmitEnabled())
+
+    await screen.findByText('No text found')
+    expect(
+      screen.getByText(/OCR ran on this PDF but found no readable text/i),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/Try OCR to make it searchable/i)).not.toBeInTheDocument()
+
+    const adjustBtn = screen.getByRole('button', { name: 'Adjust settings' })
+    const runOcrBtn = screen.getByRole('button', { name: 'Run OCR first' })
+    expect(adjustBtn.className).toContain('bg-accent')
+    expect(runOcrBtn.className).not.toContain('bg-accent')
+    expect(runOcrBtn.className).toContain('border-border')
+
+    // Clicking Adjust settings returns to the form with the same file and page range intact
+    fireEvent.click(adjustBtn)
+    await waitForSubmitEnabled()
+    expect(screen.getByText('scanned-form.pdf')).toBeInTheDocument()
+    expect(screen.getByLabelText(/Page range/i)).toHaveValue('1-5')
+
+    // Switch to Always OCR and confirm the same OCR-aware empty state
+    fireEvent.click(screen.getByRole('button', { name: 'Always OCR' }))
+    fireEvent.click(await waitForSubmitEnabled())
+    await screen.findByText('No text found')
+    expect(
+      screen.getByText(/OCR ran on this PDF but found no readable text/i),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Adjust settings' }).className).toContain('bg-accent')
+    expect(screen.getByRole('button', { name: 'Run OCR first' }).className).not.toContain(
+      'bg-accent',
+    )
+  })
+
+  it('keeps Retry with Auto OCR as primary and includes secondary Adjust settings when ocrMode is off', async () => {
+    mocks.submitJob.mockResolvedValue(
+      jsonResponse({
+        text: 'No text could be extracted from this document.',
+      }),
+    )
+
+    render(<ExtractTextPage />)
+    selectPdf('no-ocr-scan.pdf')
+    await waitForSubmitEnabled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'No OCR' }))
+    fireEvent.click(await waitForSubmitEnabled())
+
+    await screen.findByText('No text found')
+    const retryBtn = screen.getByRole('button', { name: 'Retry with Auto OCR' })
+    const adjustBtn = screen.getByRole('button', { name: 'Adjust settings' })
+    const runOcrBtn = screen.getByRole('button', { name: 'Run OCR first' })
+
+    expect(retryBtn.className).toContain('bg-accent')
+    expect(adjustBtn.className).not.toContain('bg-accent')
+    expect(runOcrBtn.className).not.toContain('bg-accent')
+
+    fireEvent.click(adjustBtn)
+    await waitForSubmitEnabled()
+    expect(screen.getByText('no-ocr-scan.pdf')).toBeInTheDocument()
+  })
+
+  it('enforces the 100-page render limit in Always OCR mode and restores 300 pages in Auto/No OCR', async () => {
+    mocks.getDocument.mockImplementation(() => ({
+      promise: Promise.resolve({
+        numPages: 150,
+        getPage: vi.fn().mockResolvedValue({
+          getViewport: () => ({ width: 200, height: 280 }),
+          render: () => ({ promise: Promise.resolve(), cancel: vi.fn() }),
+        }),
+      }),
+      destroy: vi.fn(),
+    }))
+    URL.createObjectURL = vi.fn(() => 'blob:extract-150-pages')
+
+    render(<ExtractTextPage />)
+    selectPdf('long-book.pdf')
+
+    const pagesInput = await screen.findByLabelText(/Page range/i)
+    expect(await screen.findByText('150 pages')).toBeInTheDocument()
+    const submitBtn = screen.getByRole('button', { name: 'Extract Text' })
+
+    // Default Auto OCR allows up to 300 pages
+    expect(screen.getByText(/Up to 300 pages per job\./)).toBeInTheDocument()
+    expect(submitBtn).not.toBeDisabled()
+
+    // Switching to Always OCR enforces 100-page cap immediately
+    fireEvent.click(screen.getByRole('button', { name: 'Always OCR' }))
+    expect(
+      screen.getByText(/Always OCR mode is limited to 100 pages per job\./),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText('This PDF has 150 pages. Pick a range of 100 or fewer.'),
+    ).toHaveAttribute('role', 'alert')
+    expect(pagesInput).toHaveAttribute('aria-invalid', 'true')
+    expect(submitBtn).toBeDisabled()
+
+    // Explicit 101-page range is also rejected in Always OCR
+    fireEvent.change(pagesInput, { target: { value: '1-101' } })
+    expect(
+      screen.getByText('Selected 101 pages. Pick a range of 100 or fewer.'),
+    ).toHaveAttribute('role', 'alert')
+    expect(submitBtn).toBeDisabled()
+
+    // Narrowing to 100 pages clears the error and enables submit
+    fireEvent.change(pagesInput, { target: { value: '1-100' } })
+    expect(screen.queryByText(/Pick a range of 100 or fewer/i)).not.toBeInTheDocument()
+    expect(submitBtn).not.toBeDisabled()
+
+    // Switching back to Auto restores 300-page limit
+    fireEvent.change(pagesInput, { target: { value: '1-101' } })
+    expect(submitBtn).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Auto' }))
+    expect(screen.getByText(/Up to 300 pages per job\./)).toBeInTheDocument()
+    expect(submitBtn).not.toBeDisabled()
+  })
 })

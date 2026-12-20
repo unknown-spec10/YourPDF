@@ -3847,7 +3847,7 @@ export default function WorkflowsPage() {
         unlockActionVerb="running this workflow"
         fileNotice={fileNotice}
         busyChainAllTarget={busyChainAllTarget}
-        onChainAll={(items, href) => void handleBatchChainAll(items, href)}
+        onChainAll={handleBatchChainAll}
         busyChainKey={chainBusy}
         busyRecoveryItemId={recovery.busyItemId}
         onChainItem={(batchItem, href) => void handleBatchChain(batchItem, href)}

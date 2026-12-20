@@ -547,6 +547,63 @@ def test_resize_preserves_metadata_outlines_links_annotations_and_forms(client):
         out.close()
 
 
+def test_resize_preserves_annotations_on_unrotated_page(client):
+    doc = pymupdf.open()
+    page = doc.new_page(width=400.0, height=200.0)
+    page.insert_text((60.0, 55.0), "PLAIN PAGE", fontsize=16)
+    widget = pymupdf.Widget()
+    widget.field_name = "plain_field"
+    widget.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+    widget.rect = pymupdf.Rect(40.0, 80.0, 200.0, 110.0)
+    widget.field_value = "Keep"
+    page.add_widget(widget)
+    highlight = page.add_highlight_annot(pymupdf.Rect(50.0, 20.0, 180.0, 40.0))
+    highlight.set_info(content="plain-review")
+    highlight.update()
+    page.insert_link(
+        {
+            "kind": pymupdf.LINK_URI,
+            "from": pymupdf.Rect(60.0, 140.0, 160.0, 160.0),
+            "uri": "https://example.com/plain",
+        }
+    )
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    res = client.post(
+        "/api/v1/resize-pdf",
+        files={"file": ("plain-annotated.pdf", pdf_bytes, "application/pdf")},
+        data={
+            "paper_size": "custom",
+            "width": "300",
+            "height": "150",
+            "unit": "pt",
+            "orientation": "auto",
+            "scale_mode": "fit",
+            "margin": "0",
+            "pages": "all",
+        },
+    )
+    assert res.status_code == 200, res.text
+    out = pymupdf.open(stream=res.content, filetype="pdf")
+    try:
+        annot_entries = {
+            (typ, out.xref_get_key(xref, "Contents")[1])
+            for xref, typ, _ in out[0].annot_xrefs()
+            if typ != 16
+        }
+        assert (8, "plain-review") in annot_entries
+        links = out[0].get_links()
+        assert len(links) == 1
+        assert links[0].get("uri") == "https://example.com/plain"
+        widgets = list(out[0].widgets() or [])
+        assert len(widgets) == 1
+        assert widgets[0].field_name == "plain_field"
+        assert widgets[0].field_value == "Keep"
+    finally:
+        out.close()
+
+
 def test_resize_caps_selected_page_count_not_whole_source(tmp_path, monkeypatch):
     from app.config import settings
 

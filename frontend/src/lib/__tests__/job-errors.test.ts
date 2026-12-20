@@ -9,7 +9,11 @@ import {
   networkErrorMessage,
   parseJobError,
 } from '@/lib/job-errors'
-import { buildRepairHandoffHref, buildUnlockHandoffHref, resolveReturnTool } from '@/lib/tools'
+import {
+  buildRepairHandoffHref,
+  buildUnlockHandoffHref,
+  resolveReturnTool,
+} from '@/lib/toolRoutes'
 import {
   MAX_TOTAL_UPLOAD_BYTES,
   exceedsUploadBudget,

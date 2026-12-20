@@ -58,6 +58,11 @@ describe('ToolShell bundle-split guardrails', () => {
     }
   })
 
+  it('BatchQueuePanel.tsx does not statically import lib/tools', () => {
+    const imports = extractStaticValueImports(readSource('src/components/tool/BatchQueuePanel.tsx'))
+    expect(imports).not.toContain('@/lib/tools')
+  })
+
   it('useToolHandoffs.ts does not statically import lib/tools', () => {
     const imports = extractStaticValueImports(readSource('src/hooks/useToolHandoffs.ts'))
     expect(imports).not.toContain('@/lib/tools')

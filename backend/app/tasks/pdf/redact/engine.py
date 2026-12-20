@@ -298,7 +298,7 @@ def apply_redactions(
             doc,
             output_path=output_path,
             signatures_invalidated=signatures_invalidated,
-            deflate_images=True,
+            profile="redact",
         )
     finally:
         doc.close()

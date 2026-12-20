@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import uuid
+from typing import Unpack
 
 from app import notices
 from app.errors import DomainError, InvalidRequest
@@ -24,6 +25,7 @@ from app.tasks.common import (
 from app.tasks.pdf.encrypted import classify_pdf_error, require_pypdf_unlocked
 from app.tasks.pdf.inline_ocr import (
     InlineOcrResultBase,
+    InlineOcrTelemetryKwargs,
     run_inline_ocr,
     validate_doc_ocr_options,
 )
@@ -60,27 +62,13 @@ class PdfToXlsxResult(InlineOcrResultBase):
         *,
         tables_found: int = 0,
         notice_code: str | None = None,
-        ocr_applied: bool = False,
-        cleanup_applied: bool = False,
-        enhance_mode: str | None = None,
-        pages_processed: int = 0,
-        pages_skipped_digital: int = 0,
-        max_deskew_deg: float = 0.0,
-        signatures_invalidated: bool = False,
-        cleanup_skipped: bool = False,
         notice_message: str | None = None,
+        **telemetry: Unpack[InlineOcrTelemetryKwargs],
     ) -> None:
         super().__init__(
             data=data,
             download_name=download_name,
-            ocr_applied=ocr_applied,
-            cleanup_applied=cleanup_applied,
-            enhance_mode=enhance_mode,
-            pages_processed=pages_processed,
-            pages_skipped_digital=pages_skipped_digital,
-            max_deskew_deg=max_deskew_deg,
-            signatures_invalidated=signatures_invalidated,
-            cleanup_skipped=cleanup_skipped,
+            **telemetry,
         )
         self.tables_found = tables_found
         self.notice_code = notice_code

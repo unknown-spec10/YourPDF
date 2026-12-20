@@ -322,6 +322,7 @@ def apply_bookmarks(
             doc,
             output_path=output_path,
             signatures_invalidated=signatures_invalidated,
+            profile="light",
         )
     finally:
         doc.close()

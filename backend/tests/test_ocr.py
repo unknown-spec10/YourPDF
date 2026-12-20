@@ -320,7 +320,8 @@ def test_run_ocrmypdf_raises_when_sidecar_file_missing(monkeypatch, tmp_path):
     [
         ({"ocr_mode": "turbo"}, "OCR mode", "ocr_mode"),
         ({"output_format": "docx"}, "Output format", "output_format"),
-        ({"auto_rotate": "maybe"}, "auto_rotate", None),
+        ({"auto_rotate": "maybe"}, "Auto-rotate", "auto_rotate"),
+        ({"preprocess": "maybe"}, "Scan cleanup", "preprocess"),
     ],
 )
 def test_ocr_endpoint_rejects_invalid_options(

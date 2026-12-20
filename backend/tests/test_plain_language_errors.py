@@ -62,6 +62,7 @@ SHARED_BANNED_TERMS: tuple[tuple[str, re.Pattern[str]], ...] = (
 # inspection only checks error message strings, never form field keys or comments).
 BACKEND_ONLY_BANNED_TERMS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("preprocess", re.compile(r"\bpreprocess\b", re.IGNORECASE)),
+    ("auto_rotate", re.compile(r"\b(?:ocr\.)?auto_rotate\b", re.IGNORECASE)),
     ("PATH install hint", re.compile(r"\b(?:not on|via)\s+PATH\b")),
 )
 
@@ -165,6 +166,19 @@ def find_plain_language_violations(
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             name = _call_name(node)
+            if name == "parse_bool":
+                field_nodes = [node.args[1]] if len(node.args) >= 2 else []
+                field_nodes.extend(kw.value for kw in node.keywords if kw.arg == "field")
+                field_text = " ".join(
+                    s for arg in field_nodes for s in _extract_string_literals(arg)
+                )
+                for label, pattern in BANNED_TERMS:
+                    if pattern.search(field_text):
+                        violations.append(
+                            f"{rel_path}:{node.lineno} [parse_bool] field label contains "
+                            f"banned term {label!r}: {field_text!r}"
+                        )
+                continue
             if name not in allowed_calls:
                 continue
             msg_nodes = _message_arg_nodes(node)
@@ -251,6 +265,8 @@ def test_backend_banned_terms_stay_aligned_with_frontend_copy_test():
         ('raise InvalidRequest("ocr_mode must be skip, force, or redo.")', "ocr_mode"),
         ('raise InvalidRequest("output_format must be pdf or txt.")', "output_format"),
         ('raise InvalidRequest("Disable preprocess to continue.")', "preprocess"),
+        ('parse_bool(value, "ocr.preprocess", False)', "preprocess"),
+        ('parse_bool(value, "ocr.auto_rotate", False)', "auto_rotate"),
         ('_fail("protect.permissions_flag must be an integer.")', "permissions_flag"),
         ('raise HTTPException(status_code=400, detail="Bad xref table.")', "xref"),
     ],
@@ -290,5 +306,7 @@ raise InvalidRequest(
     code="ENCRYPTED_PDF",
 )
 raise DomainError("The request timed out.", status_code=504, code="PROCESSING_TIMEOUT")
+parse_bool(value, "Scan cleanup", False)
+parse_bool(value, "OCR auto-rotate", False)
 """
     assert find_plain_language_violations(clean_source, "clean.py") == []

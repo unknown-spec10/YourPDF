@@ -9,7 +9,7 @@ import ImageConversionSettings, {
 import ImageResultGallery from '@/components/tool/ImageResultGallery'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
-import { BATCH_CONCURRENCY } from '@/lib/limits'
+import { BATCH_CONCURRENCY, MAX_RENDER_PAGES } from '@/lib/limits'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
 import { parsePageSpec } from '@/lib/pageRanges'
@@ -113,7 +113,12 @@ export default function OfficeToImagesPage({
     () => parsePageSpec(effectivePages, null, { allowOpenStart: true }),
     [effectivePages],
   )
-  const pagesError = parsedPages.valid ? null : parsedPages.error
+  const overRenderBudget = parsedPages.valid && parsedPages.count > MAX_RENDER_PAGES
+  const pagesError = !parsedPages.valid
+    ? parsedPages.error
+    : overRenderBudget
+      ? `Selected ${parsedPages.count} ${unitPluralLower}. Pick a range of ${MAX_RENDER_PAGES} or fewer.`
+      : null
 
   const handleSubmit = async () => {
     if (!file || pagesError) return

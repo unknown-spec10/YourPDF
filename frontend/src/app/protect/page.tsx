@@ -164,13 +164,11 @@ export default function ProtectPage() {
 
   const hasPermissionsProtection = hasOwnerPassword || hasRestrictions
   const hasUnsavedChanges =
-    Boolean(file) &&
-    !job.isDone &&
-    (password.length > 0 ||
-      confirmPassword.length > 0 ||
-      ownerPassword.length > 0 ||
-      confirmOwnerPassword.length > 0 ||
-      hasRestrictions)
+    password.length > 0 ||
+    confirmPassword.length > 0 ||
+    ownerPassword.length > 0 ||
+    confirmOwnerPassword.length > 0 ||
+    hasRestrictions
 
   const fileMeta = isInputEncrypted
     ? 'Already password-protected'

@@ -23,12 +23,18 @@ export interface PageSpecOptions {
 export interface ParsedPageSpec {
   /** Pages in the order the user wrote them, duplicates included. */
   pages: number[]
+  /**
+   * Number of explicitly counted pages. Equals `pages.length` when `total` is known;
+   * when `total === null` (syntax-only), counts explicit single-page and closed-range tokens
+   * (leaving `all` and open-ended ranges like `10-` uncounted).
+   */
+  count: number
   /** Empty spec or no usable parts. */
   valid: boolean
   error: string | null
 }
 
-const EMPTY: ParsedPageSpec = { pages: [], valid: false, error: null }
+const EMPTY: ParsedPageSpec = { pages: [], count: 0, valid: false, error: null }
 
 // Number()/parseInt() accept Unicode digits, a leading '+' and underscores. The backend
 // parser accepts plain ASCII digits only; keep the UI preview in lockstep with it.
@@ -43,7 +49,8 @@ function asciiNumber(text: string): number {
  * - `total === undefined` means the count is still loading; the caller should treat that as
  *   "unknown", not "invalid".
  * - `total === null` means the document has no client-side page count (e.g. DOCX/PPTX or
- *   multi-file batch mode); syntax is validated without upper-bound checks or array expansion.
+ *   multi-file batch mode); syntax is validated without upper-bound checks or array expansion,
+ *   while `count` still sums explicit single-page and closed-range tokens.
  */
 export function parsePageSpec(
   spec: string,
@@ -52,23 +59,25 @@ export function parsePageSpec(
 ): ParsedPageSpec {
   const allowDescending = options?.allowDescending ?? false
   if (total === undefined) {
-    return { pages: [], valid: false, error: 'Loading page count…' }
+    return { pages: [], count: 0, valid: false, error: 'Loading page count…' }
   }
 
   const syntaxOnly = total === null
   const trimmed = spec.trim()
   if (!trimmed) {
-    return { pages: [], valid: false, error: 'Pages must not be empty.' }
+    return { pages: [], count: 0, valid: false, error: 'Pages must not be empty.' }
   }
   if (trimmed.toLowerCase() === 'all') {
     return {
       pages: syntaxOnly ? [] : Array.from({ length: total }, (_, index) => index + 1),
+      count: syntaxOnly ? 0 : total,
       valid: true,
       error: null,
     }
   }
 
   const pages: number[] = []
+  let count = 0
   let hasPart = false
   for (const rawPart of trimmed.split(',')) {
     const part = rawPart.trim()
@@ -109,7 +118,9 @@ export function parsePageSpec(
       if (start > end && !allowDescending) {
         return fail(`Start page exceeds end page in '${part}'.`)
       }
-      if (!syntaxOnly) {
+      if (syntaxOnly) {
+        count += Math.abs(end - start) + 1
+      } else {
         if (start > total || end > total) {
           return fail(`Range '${part}' is out of range (file has ${total} pages).`)
         }
@@ -130,7 +141,9 @@ export function parsePageSpec(
     if (page < 1) {
       return fail(`Page numbers must be >= 1 (got '${part}').`)
     }
-    if (!syntaxOnly) {
+    if (syntaxOnly) {
+      count += 1
+    } else {
       if (page > total) {
         return fail(`Page ${page} is out of range (file has ${total} pages).`)
       }
@@ -140,7 +153,7 @@ export function parsePageSpec(
   }
 
   if (!hasPart) return fail('No pages selected.')
-  return { pages, valid: true, error: null }
+  return { pages, count: syntaxOnly ? count : pages.length, valid: true, error: null }
 }
 
 function fail(error: string): ParsedPageSpec {

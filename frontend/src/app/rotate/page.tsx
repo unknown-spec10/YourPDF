@@ -287,7 +287,33 @@ export default function RotatePage() {
   const canReset = isSingleFile
     ? rotatedCount > 0 || customAngleDirty
     : effectiveBatchRotation !== 90 || batchCustomAngle !== 0
-  const hasUnsavedChanges = isSingleFile && !job.isDone && (rotatedCount > 0 || customAngleDirty)
+  const hasUnsavedChanges = canReset
+
+  const hasDistinctPageRotations = useMemo(() => {
+    if (!isSingleFile || pageCount <= 1) return false
+    const distinctAngles = new Set<number>()
+    for (let p = 1; p <= pageCount; p++) {
+      distinctAngles.add(
+        normalizeAngle((pageBaseRotations[p] ?? 0) + (pageCustomRotations[p] ?? 0)),
+      )
+      if (distinctAngles.size > 1) return true
+    }
+    return false
+  }, [isSingleFile, pageCount, pageBaseRotations, pageCustomRotations])
+
+  const batchEscalateGuardPrompt = useMemo(
+    () =>
+      hasDistinctPageRotations
+        ? {
+            title: 'Switch to batch rotation?',
+            description:
+              'Batch mode applies one rotation angle to every page. Continuing will replace your per-page rotations with a single uniform angle.',
+            confirmLabel: 'Switch to batch',
+            cancelLabel: 'Keep per-page rotations',
+          }
+        : null,
+    [hasDistinctPageRotations],
+  )
 
   const totalWindows = Math.max(1, Math.ceil(pageCount / PREVIEW_TILE_LIMIT))
   const safeWindow = Math.min(windowIndex, totalWindows - 1)
@@ -437,6 +463,7 @@ export default function RotatePage() {
         }}
         onReset={handleReset}
         onBatchEscalate={handleBatchEscalate}
+        batchEscalateGuardPrompt={batchEscalateGuardPrompt}
         onRetry={job.reset}
         hasUnsavedChanges={hasUnsavedChanges}
         fileMeta={fileMeta}

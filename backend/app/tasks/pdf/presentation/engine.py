@@ -28,6 +28,7 @@ from app.tasks.pdf.image_limits import (
     check_dimensions,
     ensure_xref_within_dimension_limits,
 )
+from app.tasks.pdf.pymupdf_text import extract_text_dict
 
 logger = logging.getLogger(__name__)
 
@@ -211,13 +212,12 @@ def convert(request: dict, output_path: Path) -> dict:
             # Pages with neither text nor images fall back to full-page rasterization
             # below — count them against the render budget up front so a long scanned
             # document cannot rasterize unbounded pages in editable mode.
-            text_flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
             fallback_pages = 0
             for page in doc:
                 page_images = page.get_images(full=True)
                 text_blocks = [
                     block
-                    for block in page.get_text("dict", flags=text_flags).get("blocks", [])
+                    for block in extract_text_dict(page).get("blocks", [])
                     if block.get("type") == 0
                 ]
                 has_text = any(

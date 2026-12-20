@@ -9,7 +9,8 @@ import { BatchItemRow, BatchToolbar } from '@/components/tool/BatchParts'
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import type { BatchItem, BatchJob } from '@/hooks/useBatchJob'
 import type { RecoveryCode } from '@/hooks/useToolHandoffs'
-import { normalizeToolRoute, type Tool } from '@/lib/tools'
+import { normalizeToolRoute } from '@/lib/toolRoutes'
+import type { Tool } from '@/lib/tools'
 
 export interface BatchQueuePanelProps {
   batchJob: BatchJob

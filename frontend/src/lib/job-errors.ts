@@ -55,6 +55,7 @@ export function messageForStatus(status: number, serverDetail: string | null): s
 export interface JobError {
   message: string
   code: string | null
+  field?: string | null
 }
 
 /** Extract the backend's structured machine-readable error code (e.g. `ENCRYPTED_PDF`). */
@@ -66,22 +67,37 @@ export function errorCodeFrom(body: unknown): string | null {
   return null
 }
 
-/** Read a failed response's body once and return both user-facing message and structured error code. */
+/** Extract the backend's optional failing field attribution (e.g. `file_a` or `file_b`). */
+export function errorFieldFrom(body: unknown): string | null {
+  if (body && typeof body === 'object' && !Array.isArray(body)) {
+    const field = (body as { field?: unknown }).field
+    if (typeof field === 'string' && field.trim()) return field.trim()
+  }
+  return null
+}
+
+/** Read a failed response's body once and return user-facing message, structured code, and optional field. */
 export async function parseJobError(response: Response): Promise<JobError> {
   let detail: string | null = null
   let code: string | null = null
+  let field: string | null = null
   try {
     const body = await response.json()
     detail = detailToMessage(body)
     code = errorCodeFrom(body)
+    field = errorFieldFrom(body)
   } catch {
     // Non-JSON error body (an HTML 502 from a proxy, for instance): the status-based text is
     // the best available answer.
   }
-  return {
+  const parsed: JobError = {
     message: messageForStatus(response.status, detail),
     code,
   }
+  if (field) {
+    parsed.field = field
+  }
+  return parsed
 }
 
 /** Plain recovery copy shown when a network/transport exception prevents reaching the server. */

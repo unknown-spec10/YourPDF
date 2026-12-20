@@ -329,18 +329,14 @@ def apply_metadata(
                 doc,
                 output_path=output_path,
                 signatures_invalidated=signatures_invalidated,
-                garbage=4,
-                deflate_images=False,
-                clean=True,
+                profile="scrub",
             )
 
         return save_document(
             doc,
             output_path=output_path,
             signatures_invalidated=signatures_invalidated,
-            garbage=1,
-            deflate_images=False,
-            clean=False,
+            profile="light",
         )
     finally:
         doc.close()

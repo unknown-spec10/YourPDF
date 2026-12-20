@@ -15,7 +15,7 @@ import pymupdf
 from PIL import Image
 
 from app.errors import DomainError
-from app.tasks.pdf.compare.engine import EncryptedPdf, _open_unlocked
+from app.tasks.pdf.encrypted import EncryptedPdf, open_unlocked
 
 DPI = 150
 CHANGE_THRESHOLD = 25
@@ -106,8 +106,12 @@ def visual_diff(
     page_b: int,
 ) -> tuple[bytes, float]:
     """Render one page pair, return ``(png_bytes, changed_percent)``."""
-    doc_a = _open_unlocked(input_a)
-    doc_b = _open_unlocked(input_b)
+    doc_a = open_unlocked(input_a, field="file_a", label="Original PDF")
+    try:
+        doc_b = open_unlocked(input_b, field="file_b", label="Modified PDF")
+    except Exception:
+        doc_a.close()
+        raise
     try:
         for label, document, index in (
             ("Original", doc_a, page_a),

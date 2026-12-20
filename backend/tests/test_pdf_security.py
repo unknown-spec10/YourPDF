@@ -15,6 +15,9 @@ from fastapi.testclient import TestClient
 from pypdf import PdfReader, PdfWriter
 from pypdf.constants import UserAccessPermissions
 
+from app import rate_limit
+from app.config import settings
+from app.limits import SourceBudgetExceeded
 from app.main import app
 from app.pdf_security import PdfAlreadyEncryptedError, protect_pdf_bytes, unlock_pdf_bytes
 from app.routers import pdf as pdf_router
@@ -335,3 +338,118 @@ def test_protect_rejects_already_encrypted_pdf_with_actionable_error():
         assert resp.status_code == 422
         assert resp.json()["detail"] == expected_msg
         assert resp.json()["code"] == "ENCRYPTED_PDF"
+
+
+def _make_encrypted_pdf_bytes(pages: int, password: str) -> bytes:
+    writer = PdfWriter()
+    for _ in range(pages):
+        writer.add_blank_page(width=200, height=200)
+    writer.encrypt(password, algorithm="AES-256")
+    buf = io.BytesIO()
+    writer.write(buf)
+    return buf.getvalue()
+
+
+def test_protect_pdf_bytes_enforces_source_page_limit(monkeypatch):
+    monkeypatch.setattr(settings, "max_source_pages", 3)
+
+    at_limit = protect_pdf_bytes(_make_pdf_bytes(pages=3), _OPEN_PW)
+    assert PdfReader(io.BytesIO(at_limit)).is_encrypted
+
+    with pytest.raises(SourceBudgetExceeded) as excinfo:
+        protect_pdf_bytes(_make_pdf_bytes(pages=4), _OPEN_PW)
+    assert excinfo.value.http_status == 400
+    assert excinfo.value.code == "SOURCE_BUDGET_EXCEEDED"
+
+
+def test_unlock_pdf_bytes_enforces_source_page_limit(monkeypatch):
+    monkeypatch.setattr(settings, "max_source_pages", 3)
+
+    at_limit_locked = _make_encrypted_pdf_bytes(pages=3, password=_OPEN_PW)
+    unlocked = unlock_pdf_bytes(at_limit_locked, _OPEN_PW)
+    assert len(PdfReader(io.BytesIO(unlocked)).pages) == 3
+
+    over_limit_locked = _make_encrypted_pdf_bytes(pages=4, password=_OPEN_PW)
+    with pytest.raises(SourceBudgetExceeded) as excinfo:
+        unlock_pdf_bytes(over_limit_locked, _OPEN_PW)
+    assert excinfo.value.http_status == 400
+    assert excinfo.value.code == "SOURCE_BUDGET_EXCEEDED"
+
+    # Wrong password is checked before page count.
+    with pytest.raises(ValueError, match="Incorrect password"):
+        unlock_pdf_bytes(over_limit_locked, "wrong-password")
+
+
+def test_protect_and_unlock_disable_source_page_limit_when_zero(monkeypatch):
+    monkeypatch.setattr(settings, "max_source_pages", 0)
+
+    raw = _make_pdf_bytes(pages=5)
+    protected = protect_pdf_bytes(raw, _OPEN_PW)
+    unlocked = unlock_pdf_bytes(protected, _OPEN_PW)
+    assert len(PdfReader(io.BytesIO(unlocked)).pages) == 5
+
+
+@pytest.mark.parametrize("endpoint", ["/api/protect", "/api/v1/protect"])
+def test_api_protect_enforces_source_page_limit(monkeypatch, endpoint):
+    monkeypatch.setattr(settings, "max_source_pages", 3)
+    client = TestClient(app)
+
+    ok_resp = client.post(
+        endpoint,
+        files={"file": ("ok.pdf", _make_pdf_bytes(pages=3), "application/pdf")},
+        data={"password": _OPEN_PW},
+    )
+    assert ok_resp.status_code == 200
+
+    over_resp = client.post(
+        endpoint,
+        files={"file": ("over.pdf", _make_pdf_bytes(pages=4), "application/pdf")},
+        data={"password": _OPEN_PW},
+    )
+    assert over_resp.status_code == 400
+    assert over_resp.json()["code"] == "SOURCE_BUDGET_EXCEEDED"
+
+
+@pytest.mark.parametrize("endpoint", ["/api/unlock", "/api/v1/unlock"])
+def test_api_unlock_enforces_source_page_limit_without_rate_limiting(monkeypatch, endpoint):
+    monkeypatch.setattr(settings, "max_source_pages", 3)
+    rate_limit.reset()
+    client = TestClient(app)
+
+    at_limit_locked = _make_encrypted_pdf_bytes(pages=3, password=_OPEN_PW)
+    ok_resp = client.post(
+        endpoint,
+        files={"file": ("ok.pdf", at_limit_locked, "application/pdf")},
+        data={"password": _OPEN_PW},
+    )
+    assert ok_resp.status_code == 200
+
+    over_limit_locked = _make_encrypted_pdf_bytes(pages=4, password=_OPEN_PW)
+    recorded_failures: list[str] = []
+    orig_record_failure = rate_limit.record_failure
+
+    def spy_record_failure(key: str) -> None:
+        recorded_failures.append(key)
+        orig_record_failure(key)
+
+    monkeypatch.setattr(rate_limit, "record_failure", spy_record_failure)
+
+    over_resp = client.post(
+        endpoint,
+        files={"file": ("over.pdf", over_limit_locked, "application/pdf")},
+        data={"password": _OPEN_PW},
+    )
+    assert over_resp.status_code == 400
+    assert over_resp.json()["code"] == "SOURCE_BUDGET_EXCEEDED"
+    assert recorded_failures == []
+
+    # Wrong password on an over-limit PDF still fails with 400 and records a failure.
+    wrong_resp = client.post(
+        endpoint,
+        files={"file": ("over.pdf", over_limit_locked, "application/pdf")},
+        data={"password": "wrong-password"},
+    )
+    assert wrong_resp.status_code == 400
+    assert "Incorrect password" in wrong_resp.json()["detail"]
+    assert len(recorded_failures) == 1
+    rate_limit.reset()

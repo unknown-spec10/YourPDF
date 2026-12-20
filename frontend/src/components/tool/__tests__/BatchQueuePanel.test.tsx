@@ -976,4 +976,74 @@ describe('BatchQueuePanel', () => {
     expect(onClear).toHaveBeenCalledTimes(1)
     expect(removeFile).not.toHaveBeenCalled()
   })
+
+  it('reuses the queueFiles array reference across status-only batchJob.items updates and updates when files change', () => {
+    const fileA = new File(['%PDF-1.7'], 'alpha.pdf', { type: 'application/pdf' })
+    const fileB = new File(['%PDF-1.7'], 'beta.pdf', { type: 'application/pdf' })
+    const makeJob = (statusA: BatchItem['status'], statusB: BatchItem['status'], secondFile = fileB) =>
+      createBatchJob({
+        items: [
+          { id: 'item-1', file: fileA, status: statusA },
+          { id: 'item-2', file: secondFile, status: statusB },
+        ],
+        isRunning: statusA === 'processing' || statusB === 'processing',
+      })
+
+    const { rerender } = render(
+      <BatchQueuePanel
+        batchJob={makeJob('queued', 'queued')}
+        canStart
+        zipStem="compress_batch"
+        onZipStemChange={vi.fn()}
+        resolvedZipName="compress_batch.zip"
+        onClear={vi.fn()}
+        route="/compress"
+        inlineUnlockEnabled
+      />,
+    )
+
+    const initialFilesRef = panelMocks.usePdfEncryptedFilesSpy.mock.calls.at(-1)?.[0]
+    expect(initialFilesRef).toEqual([fileA, fileB])
+
+    const transitions: Array<[BatchItem['status'], BatchItem['status']]> = [
+      ['processing', 'queued'],
+      ['done', 'queued'],
+      ['done', 'processing'],
+      ['done', 'done'],
+    ]
+    for (const [statusA, statusB] of transitions) {
+      rerender(
+        <BatchQueuePanel
+          batchJob={makeJob(statusA, statusB)}
+          canStart
+          zipStem="compress_batch"
+          onZipStemChange={vi.fn()}
+          resolvedZipName="compress_batch.zip"
+          onClear={vi.fn()}
+          route="/compress"
+          inlineUnlockEnabled
+        />,
+      )
+      const latestFilesRef = panelMocks.usePdfEncryptedFilesSpy.mock.calls.at(-1)?.[0]
+      expect(latestFilesRef).toBe(initialFilesRef)
+    }
+
+    // Replacing a File instance (e.g. inline unlock) produces a new array reference.
+    const unlockedFileB = new File(['%PDF-1.7 unlocked'], 'beta.pdf', { type: 'application/pdf' })
+    rerender(
+      <BatchQueuePanel
+        batchJob={makeJob('done', 'queued', unlockedFileB)}
+        canStart
+        zipStem="compress_batch"
+        onZipStemChange={vi.fn()}
+        resolvedZipName="compress_batch.zip"
+        onClear={vi.fn()}
+        route="/compress"
+        inlineUnlockEnabled
+      />,
+    )
+    const replacedFilesRef = panelMocks.usePdfEncryptedFilesSpy.mock.calls.at(-1)?.[0]
+    expect(replacedFilesRef).not.toBe(initialFilesRef)
+    expect(replacedFilesRef).toEqual([fileA, unlockedFileB])
+  })
 })

@@ -91,6 +91,23 @@ const BANNED_TERMS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
   { label: 'synchronous request', pattern: /\bsynchronous request\b/i },
   { label: 'one request per file', pattern: /\bone request per file\b/i },
   { label: 'Concurrency:', pattern: /\b(?:Concurrency:|concurrency:\s*(?:\{|\d))/ },
+  { label: 'CropBox', pattern: /\bcropbox\b/i },
+  { label: 'MediaBox', pattern: /\bmediabox\b/i },
+  { label: 'bitmask', pattern: /\bbitmask\b/i },
+  { label: 'gswin64c', pattern: /\bgswin64c\b/i },
+  { label: 'gswin32c', pattern: /\bgswin32c\b/i },
+  {
+    label: 'permissions_flag',
+    pattern: /\b(?:protect\.)?permissions_flag\s+(?:must|is|cannot|should|contains|requires)\b/i,
+  },
+  {
+    label: 'ocr_mode',
+    pattern: /\b(?:ocr\.)?ocr_mode\s+(?:must|is|cannot|should|contains|requires)\b/i,
+  },
+  {
+    label: 'output_format',
+    pattern: /\b(?:ocr\.)?output_format\s+(?:must|is|cannot|should|contains|requires)\b/i,
+  },
 ]
 
 const BANNED_UI_DIRECTIONAL: ReadonlyArray<{ label: string; pattern: RegExp }> = [

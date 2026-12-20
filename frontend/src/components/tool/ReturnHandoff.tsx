@@ -2,6 +2,9 @@
 
 import type { ReactNode } from 'react'
 import { ArrowRight, Info } from 'lucide-react'
+import { ToolShellResetButton, useToolShellGuard } from '@/components/tool/ToolShell'
+
+import type { UseReturnHandoffLifecycleResult } from '@/hooks/useToolHandoffs'
 
 export interface ReturnOriginBannerProps {
   message: ReactNode
@@ -9,19 +12,19 @@ export interface ReturnOriginBannerProps {
 }
 
 export function ReturnOriginBanner({ message, onChangeFile }: ReturnOriginBannerProps) {
+  const guard = useToolShellGuard()
   return (
     <div className="w-full rounded-xl border border-card-border bg-surface px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-muted shadow-sm">
       <div className="flex items-center gap-2.5 min-w-0">
         <Info className="h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
         <span>{message}</span>
       </div>
-      <button
-        type="button"
-        onClick={onChangeFile}
+      <ToolShellResetButton
+        onClick={guard ? undefined : onChangeFile}
         className="shrink-0 self-end sm:self-center font-medium text-accent-text hover:underline cursor-pointer"
       >
         Change file
-      </button>
+      </ToolShellResetButton>
     </div>
   )
 }
@@ -61,4 +64,66 @@ export function ReturnContinueButton({
       <ArrowRight className="h-4 w-4" aria-hidden="true" />
     </button>
   )
+}
+
+export interface BuildReturnHandoffShellPropsOptions {
+  handoff: Pick<
+    UseReturnHandoffLifecycleResult,
+    'returnTool' | 'isReturning' | 'returnError' | 'onReset' | 'handleReturnToTool'
+  >
+  hasResultBlob: boolean
+  /** When false, suppresses return handoff doneBody/doneActions (e.g. OCR plain-text output). Defaults to true. */
+  returnActionEnabled?: boolean
+  originBannerMessage: (toolName: string) => ReactNode
+  returnDoneMessage: (toolName: string) => ReactNode
+  standaloneDoneBody: ReactNode
+}
+
+export interface ReturnHandoffShellProps {
+  contextBanner: ReactNode
+  doneBody: ReactNode
+  doneActions: ReactNode
+}
+
+/**
+ * Produces `ToolShell`'s `contextBanner`, `doneBody`, and `doneActions` props from a
+ * `useReturnHandoffLifecycle` result using `ReturnOriginBanner`, `ReturnHandoffError`,
+ * and `ReturnContinueButton`.
+ */
+export function buildReturnHandoffShellProps({
+  handoff,
+  hasResultBlob,
+  returnActionEnabled = true,
+  originBannerMessage,
+  returnDoneMessage,
+  standaloneDoneBody,
+}: BuildReturnHandoffShellPropsOptions): ReturnHandoffShellProps {
+  const { returnTool, isReturning, returnError, onReset, handleReturnToTool } = handoff
+  const showReturnAction = Boolean(returnTool && returnActionEnabled)
+
+  return {
+    contextBanner: returnTool ? (
+      <ReturnOriginBanner
+        message={originBannerMessage(returnTool.name)}
+        onChangeFile={onReset}
+      />
+    ) : null,
+    doneBody:
+      showReturnAction && returnTool ? (
+        <>
+          {returnDoneMessage(returnTool.name)}
+          <ReturnHandoffError error={returnError} />
+        </>
+      ) : (
+        standaloneDoneBody
+      ),
+    doneActions:
+      showReturnAction && returnTool && hasResultBlob ? (
+        <ReturnContinueButton
+          toolName={returnTool.name}
+          isReturning={isReturning}
+          onContinue={() => void handleReturnToTool()}
+        />
+      ) : undefined,
+  }
 }

@@ -1,17 +1,13 @@
 'use client'
 
-import { useCallback, useState } from 'react'
+import { useState } from 'react'
 import { ChevronDown, ChevronUp, Eye } from 'lucide-react'
 import OcrLanguagePicker from '@/components/ocr/OcrLanguagePicker'
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
-import {
-  ReturnContinueButton,
-  ReturnHandoffError,
-  ReturnOriginBanner,
-} from '@/components/tool/ReturnHandoff'
+import { buildReturnHandoffShellProps } from '@/components/tool/ReturnHandoff'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
-import { useReturnToolHandoff } from '@/hooks/useToolHandoffs'
+import { useReturnHandoffLifecycle } from '@/hooks/useToolHandoffs'
 import { outputFileName } from '@/lib/filenames'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
 import { BATCH_CONCURRENCY } from '@/lib/limits'
@@ -113,25 +109,37 @@ export default function OcrPage() {
   const activeOcrMode =
     OCR_MODE_OPTIONS.find((option) => option.value === ocrMode) ?? OCR_MODE_OPTIONS[0]
 
-  const {
-    returnTool,
-    isReturning,
-    returnError,
-    clearReturnError,
-    clearReturnTool,
-    handleReturnToTool,
-  } = useReturnToolHandoff({
+  const returnHandoff = useReturnHandoffLifecycle({
     excludeRoute: '/ocr',
     resultBlob: job.resultBlob,
     fileName: job.fileName,
     fallbackFileName: downloadFileName,
     resultLabel: 'searchable PDF',
     enabled: !isTextOutput,
+    file,
+    setFile,
+    resetJob: job.reset,
+    onAfterReset: () => {
+      setBatchActive(false)
+      setSelectedLanguages(['eng'])
+      setOcrMode('skip')
+      setOutputFormat('pdf')
+      setPreprocess(true)
+      setAutoSwitchNotice(null)
+      setScanOptionsOpen(false)
+      setCleanupMode('ocr_clean')
+      setAutoRotate(false)
+      setDeskew(true)
+      setRemoveShadows(true)
+      setOnlyScannedPages(true)
+      setDpi(300)
+    },
+    onBatchModeChange: setBatchActive,
   })
 
   const handleSubmit = async () => {
     if (!file || selectedLanguages.length === 0) return
-    clearReturnError()
+    returnHandoff.clearReturnError()
     await job.submit({
       file,
       language: languageCode,
@@ -161,54 +169,18 @@ export default function OcrPage() {
     setAutoSwitchNotice(next.notice)
   }
 
-  const handleRetry = () => {
-    clearReturnError()
-    job.reset()
-  }
-
-  const handleFileAccepted = (nextFile: File) => {
-    if (file) {
-      clearReturnTool()
-    }
-    setFile(nextFile)
-  }
-
-  const handleFileUnlocked = (nextFile: File) => {
-    // Inline unlock is the same logical document, so keep the return handoff context.
-    setFile(nextFile)
-  }
-
-  const handleReset = () => {
-    setFile(null)
-    setBatchActive(false)
-    setSelectedLanguages(['eng'])
-    setOcrMode('skip')
-    setOutputFormat('pdf')
-    setPreprocess(true)
-    setAutoSwitchNotice(null)
-    setScanOptionsOpen(false)
-    setCleanupMode('ocr_clean')
-    setAutoRotate(false)
-    setDeskew(true)
-    setRemoveShadows(true)
-    setOnlyScannedPages(true)
-    setDpi(300)
-    clearReturnTool()
-    job.reset()
-  }
-
-  const handleBatchModeChange = useCallback(
-    (active: boolean) => {
-      setBatchActive(active)
-      if (active) clearReturnTool()
-    },
-    [clearReturnTool],
-  )
-
-  const handleBatchEscalate = () => {
-    setFile(null)
-    job.reset()
-  }
+  const returnShellProps = buildReturnHandoffShellProps({
+    handoff: returnHandoff,
+    hasResultBlob: Boolean(job.resultBlob),
+    returnActionEnabled: !isTextOutput,
+    originBannerMessage: (toolName) =>
+      `Sent from ${toolName} to add a searchable text layer. Once OCR finishes, you can continue directly in ${toolName}.`,
+    returnDoneMessage: (toolName) =>
+      `Your document now has a copy-pasteable searchable text layer. Continue in ${toolName} or download it below.`,
+    standaloneDoneBody: isTextOutput
+      ? 'Your document text has been extracted as UTF-8 plain text. Click below to download.'
+      : 'Your document now has a copy-pasteable searchable text layer. Click below to download.',
+  })
   const hasUnsavedChanges =
     (Boolean(file) || batchActive) &&
     (selectedLanguages.length !== 1 ||
@@ -229,9 +201,9 @@ export default function OcrPage() {
         title='OCR PDF'
         subtitle='Convert scanned PDFs into searchable documents or plain text across 25+ languages.'
         file={file}
-        onFileAccepted={handleFileAccepted}
-        onFileUnlocked={handleFileUnlocked}
-        onBatchModeChange={handleBatchModeChange}
+        onFileAccepted={returnHandoff.onFileAccepted}
+        onFileUnlocked={returnHandoff.onFileUnlocked}
+        onBatchModeChange={returnHandoff.onBatchModeChange}
         hasUnsavedChanges={hasUnsavedChanges}
         supportsBatch
         batch={{
@@ -253,9 +225,9 @@ export default function OcrPage() {
           concurrency: BATCH_CONCURRENCY,
           operation: 'ocr',
         }}
-        onReset={handleReset}
-        onBatchEscalate={handleBatchEscalate}
-        onRetry={handleRetry}
+        onReset={returnHandoff.onReset}
+        onBatchEscalate={returnHandoff.onBatchEscalate}
+        onRetry={returnHandoff.onRetry}
         fileMeta={`${preprocess ? 'Clean + ' : ''}${commaLanguageLabels || 'No language'}`}
         job={job}
         onSubmit={handleSubmit}
@@ -267,39 +239,13 @@ export default function OcrPage() {
         dropzoneHint='OCR adds a searchable text layer or exports plain text from scanned pages.'
         busyMessage='Processing scanned layout... (this can take a few minutes for larger files)'
         doneTitle='OCR Finished!'
-        doneBody={
-          isTextOutput ? (
-            'Your document text has been extracted as UTF-8 plain text. Click below to download.'
-          ) : returnTool ? (
-            <>
-              {`Your document now has a copy-pasteable searchable text layer. Continue in ${returnTool.name} or download it below.`}
-              <ReturnHandoffError error={returnError} />
-            </>
-          ) : (
-            'Your document now has a copy-pasteable searchable text layer. Click below to download.'
-          )
-        }
+        doneBody={returnShellProps.doneBody}
         downloadLabel={isTextOutput ? 'Download Plain Text (.txt)' : 'Download Searchable PDF'}
-        doneActions={
-          returnTool && !isTextOutput && job.resultBlob ? (
-            <ReturnContinueButton
-              toolName={returnTool.name}
-              isReturning={isReturning}
-              onContinue={() => void handleReturnToTool()}
-            />
-          ) : undefined
-        }
+        doneActions={returnShellProps.doneActions}
         enablePdfPreview={!isTextOutput}
         previewFileName={downloadFileName}
         errorTitle='OCR Failed'
-        contextBanner={
-          returnTool ? (
-            <ReturnOriginBanner
-              message={`Sent from ${returnTool.name} to add a searchable text layer. Once OCR finishes, you can continue directly in ${returnTool.name}.`}
-              onChangeFile={handleReset}
-            />
-          ) : null
-        }
+        contextBanner={returnShellProps.contextBanner}
         settings={
           <div className='flex flex-col gap-4 min-w-0'>
             <div className='flex flex-col gap-1.5'>

@@ -604,30 +604,6 @@ def test_resize_preserves_annotations_on_unrotated_page(client):
         out.close()
 
 
-def test_resize_caps_selected_page_count_not_whole_source(tmp_path, monkeypatch):
-    from app.config import settings
-
-    monkeypatch.setattr(settings, "max_source_pages", 2)
-    src = tmp_path / "large.pdf"
-    src.write_bytes(_make_mixed_pdf([(612.0, 792.0, 0)] * 3))
-
-    with pytest.raises(InvalidRequest):
-        resize_pdf_task(str(src), paper_size="a4", pages="all")
-
-    src.write_bytes(_make_mixed_pdf([(612.0, 792.0, 0)] * 3))
-    artifact = resize_pdf_task(str(src), paper_size="a4", pages="1")
-    try:
-        out = pymupdf.open(artifact.path)
-        try:
-            assert out.page_count == 3
-            assert abs(out[0].rect.width - RESIZE_PAPER_SIZES["a4"][0]) < 0.5
-            assert abs(out[1].rect.width - 612.0) < 0.5
-        finally:
-            out.close()
-    finally:
-        artifact.cleanup()
-
-
 def _make_shared_jpeg_bytes(width: int = 240, height: int = 180) -> bytes:
     """Create a deterministic pseudo-random JPEG payload that does not compress to tiny bytes."""
     raw = bytearray(width * height * 3)
@@ -774,3 +750,246 @@ def test_resize_rotated_cropped_pages_preserve_clipping_and_reuse_shared_resourc
             out.close()
     finally:
         art_center.cleanup()
+
+
+def test_resize_enforces_source_page_cap_even_with_single_page_selection(
+    client, tmp_path: Path, monkeypatch
+):
+    from app.config import settings
+    from app.limits import SourceBudgetExceeded
+    from app.tasks.pdf.resize.engine import resize_pdf
+
+    monkeypatch.setattr(settings, "max_source_pages", 2)
+    three_page_pdf = _make_mixed_pdf([(612.0, 792.0, 0)] * 3)
+
+    # API endpoint rejects > max_source_pages with HTTP 400 SOURCE_BUDGET_EXCEEDED even for pages=1
+    for route in ("/api/resize-pdf", "/api/v1/resize-pdf"):
+        response = client.post(
+            route,
+            files={"file": ("large.pdf", three_page_pdf, "application/pdf")},
+            data={"paper_size": "a4", "pages": "1"},
+        )
+        assert response.status_code == 400, response.text
+        assert response.json().get("code") == "SOURCE_BUDGET_EXCEEDED"
+
+    # Engine enforces max_pages directly
+    src = tmp_path / "large.pdf"
+    src.write_bytes(three_page_pdf)
+    with pytest.raises(SourceBudgetExceeded):
+        resize_pdf(str(src), paper_size="a4", pages="1", max_pages=2)
+
+    # Workflow resize step enforces settings.max_source_pages with SOURCE_BUDGET_EXCEEDED
+    out_dir = tmp_path / "wf_out"
+    out_dir.mkdir()
+    with pytest.raises(InvalidRequest) as exc_info:
+        run_workflow(
+            [str(src)],
+            [{"tool": "resize", "options": {"paper_size": "a4", "pages": "1"}}],
+            str(out_dir),
+        )
+    assert exc_info.value.http_status == 400
+    assert exc_info.value.code == "SOURCE_BUDGET_EXCEEDED"
+
+    # A PDF within the source page cap still succeeds
+    two_page_pdf = _make_mixed_pdf([(612.0, 792.0, 0)] * 2)
+    ok_resp = client.post(
+        "/api/v1/resize-pdf",
+        files={"file": ("ok.pdf", two_page_pdf, "application/pdf")},
+        data={"paper_size": "a4", "pages": "1"},
+    )
+    assert ok_resp.status_code == 200, ok_resp.text
+    out = pymupdf.open(stream=ok_resp.content, filetype="pdf")
+    try:
+        assert out.page_count == 2
+        assert abs(out[0].rect.width - RESIZE_PAPER_SIZES["a4"][0]) < 0.5
+        assert abs(out[1].rect.width - 612.0) < 0.5
+    finally:
+        out.close()
+
+
+def test_resize_enforces_max_source_pages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from app.config import settings
+    from app.limits import SourceBudgetExceeded
+    from app.tasks.pdf.resize.engine import resize_pdf
+
+    monkeypatch.setattr(settings, "max_source_pages", 2)
+    src = tmp_path / "large.pdf"
+    src.write_bytes(_make_mixed_pdf([(612.0, 792.0, 0)] * 3))
+
+    with pytest.raises(SourceBudgetExceeded):
+        resize_pdf(str(src), paper_size="a4", pages="1", max_pages=2)
+
+    with pytest.raises(InvalidRequest) as exc_all:
+        resize_pdf_task(str(src), paper_size="a4", pages="all")
+    assert exc_all.value.code == "SOURCE_BUDGET_EXCEEDED"
+    assert not src.exists()
+
+    src.write_bytes(_make_mixed_pdf([(612.0, 792.0, 0)] * 3))
+    with pytest.raises(InvalidRequest) as exc_single:
+        resize_pdf_task(str(src), paper_size="a4", pages="1")
+    assert exc_single.value.code == "SOURCE_BUDGET_EXCEEDED"
+    assert not src.exists()
+
+
+def test_resize_routes_classified_as_heavy_lane():
+    from app.middleware import LANE_HEAVY, classify_api_lane
+
+    assert classify_api_lane("/api/resize-pdf") == LANE_HEAVY
+    assert classify_api_lane("/api/v1/resize-pdf") == LANE_HEAVY
+
+
+def test_resize_engine_preserves_save_flags(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from app.tasks.pdf.resize import engine as resize_engine
+
+    src = tmp_path / "doc.pdf"
+    src.write_bytes(_make_mixed_pdf([(612.0, 792.0, 0)]))
+    out_path = tmp_path / "out.pdf"
+
+    recorded: dict[str, object] = {}
+    real_save_document = resize_engine.save_document
+
+    def _spy_save_document(doc, *, output_path, signatures_invalidated, **kwargs):
+        recorded["output_path"] = output_path
+        recorded["signatures_invalidated"] = signatures_invalidated
+        recorded.update(kwargs)
+        return real_save_document(
+            doc,
+            output_path=output_path,
+            signatures_invalidated=signatures_invalidated,
+            **kwargs,
+        )
+
+    monkeypatch.setattr(resize_engine, "save_document", _spy_save_document)
+
+    meta = resize_engine.resize_pdf(str(src), paper_size="a4", output_path=str(out_path))
+    assert meta == {"signatures_invalidated": False}
+    assert out_path.exists()
+    assert recorded["profile"] == "light"
+
+
+def test_resize_endpoint_sets_signatures_invalidated_header(client):
+    doc = pymupdf.open()
+    page = doc.new_page(width=612.0, height=792.0)
+    page.insert_text((72, 120), "PAGE_01_MARKER", fontsize=24)
+    sig_widget = pymupdf.Widget()
+    sig_widget.field_name = "sig_field"
+    sig_widget.field_type = pymupdf.PDF_WIDGET_TYPE_SIGNATURE
+    sig_widget.rect = pymupdf.Rect(72, 220, 260, 260)
+    page.add_widget(sig_widget)
+    signed_bytes = doc.tobytes()
+    doc.close()
+
+    for route in ("/api/resize-pdf", "/api/v1/resize-pdf"):
+        response = client.post(
+            route,
+            files={"file": ("signed.pdf", signed_bytes, "application/pdf")},
+            data={"paper_size": "a4"},
+        )
+        assert response.status_code == 200, response.text
+        assert response.headers.get("x-job-code") == "SIGNATURES_INVALIDATED"
+        assert response.headers.get("x-job-notice")
+
+
+def test_workflow_engine_resize_runs_directly_without_spawning_nested_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from app.tasks.pdf.resize import task as resize_task_module
+
+    def _forbid_worker(*args, **kwargs):
+        raise AssertionError("workflow_engine must not spawn a nested worker for resize")
+
+    monkeypatch.setattr(resize_task_module, "run_json_worker", _forbid_worker)
+    monkeypatch.setattr(resize_task_module, "run_worker_session", _forbid_worker)
+
+    src = tmp_path / "doc.pdf"
+    src.write_bytes(_make_mixed_pdf([(612.0, 792.0, 0)]))
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+
+    run_workflow(
+        [str(src)],
+        [{"tool": "resize", "options": {"paper_size": "a4", "orientation": "portrait"}}],
+        str(out_dir),
+    )
+
+    result_path = out_dir / "result.pdf"
+    assert result_path.exists()
+    doc = pymupdf.open(str(result_path))
+    try:
+        assert doc.page_count == 1
+        assert abs(doc[0].rect.width - RESIZE_PAPER_SIZES["a4"][0]) < 0.5
+        assert abs(doc[0].rect.height - RESIZE_PAPER_SIZES["a4"][1]) < 0.5
+    finally:
+        doc.close()
+
+
+def test_resize_endpoint_does_not_import_pymupdf_in_parent_process(tmp_path: Path):
+    import subprocess
+    import sys
+
+    src = tmp_path / "sample.pdf"
+    src.write_bytes(_make_mixed_pdf([(612.0, 792.0, 0)]))
+    backend_dir = Path(__file__).resolve().parents[1]
+    script = (
+        "import sys\n"
+        f"sys.path.insert(0, {str(backend_dir)!r})\n"
+        "from pathlib import Path\n"
+        "from fastapi.testclient import TestClient\n"
+        "from app.main import app\n"
+        "client = TestClient(app)\n"
+        f"data = Path({str(src)!r}).read_bytes()\n"
+        "for route in ('/api/resize-pdf', '/api/v1/resize-pdf'):\n"
+        "    resp = client.post(route, files={'file': ('s.pdf', data, 'application/pdf')}, data={'paper_size': 'a4'})\n"
+        "    assert resp.status_code == 200, resp.text\n"
+        "assert 'pymupdf' not in sys.modules, 'pymupdf was imported in parent process'\n"
+        "assert 'fitz' not in sys.modules, 'fitz was imported in parent process'\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=60
+    )
+    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+
+
+def test_resize_corrupt_pdf_returns_422(client):
+    response = client.post(
+        "/api/v1/resize-pdf",
+        files={"file": ("broken.pdf", b"%PDF-1.4\nnot-a-valid-pdf-stream", "application/pdf")},
+        data={"paper_size": "a4"},
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["code"] == "CORRUPT_PDF"
+
+
+def test_resize_task_cleans_up_input_on_worker_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from app.tasks.pdf.resize import task as resize_task_module
+    from app.workers.runner import WorkerTimeout
+
+    input_file = tmp_path / "slow.pdf"
+    input_file.write_bytes(_make_mixed_pdf([(612.0, 792.0, 0)]))
+
+    def _timeout_worker(*args, **kwargs):
+        raise WorkerTimeout("The resize worker timed out.")
+
+    monkeypatch.setattr(resize_task_module, "run_json_worker", _timeout_worker)
+    with pytest.raises(WorkerTimeout):
+        resize_pdf_task(str(input_file), paper_size="a4")
+
+    assert not input_file.exists()
+
+
+def test_resize_endpoint_worker_timeout_returns_504(client, monkeypatch: pytest.MonkeyPatch):
+    from app.tasks.pdf.resize import task as resize_task_module
+    from app.workers.runner import WorkerTimeout
+
+    def _timeout_worker(*args, **kwargs):
+        raise WorkerTimeout("The resize worker timed out.")
+
+    monkeypatch.setattr(resize_task_module, "run_json_worker", _timeout_worker)
+    response = client.post(
+        "/api/v1/resize-pdf",
+        files={"file": ("slow.pdf", _make_mixed_pdf([(612.0, 792.0, 0)]), "application/pdf")},
+        data={"paper_size": "a4"},
+    )
+    assert response.status_code == 504, response.text

@@ -365,6 +365,11 @@ WORKER_BOUNDARIES = [
         [r"^\s*(from|import)\s+(pymupdf|fitz)\b", r"nup\.engine", r"nup import engine"],
     ),
     (
+        "backend/app/routers/pdf.py",
+        "backend/app/tasks/pdf/resize/task.py",
+        [r"^\s*(from|import)\s+(pymupdf|fitz)\b", r"resize\.engine", r"resize import engine"],
+    ),
+    (
         # Repair stage 1 runs libqpdf on adversarial input inside the worker only.
         "backend/app/routers/pdf.py",
         "backend/app/tasks/pdf/repair/task.py",
@@ -411,6 +416,7 @@ WORKER_BOUNDARIES = [
             r"flatten\.engine",
             r"nup\.engine",
             r"repair\.engine",
+            r"resize\.engine",
         ],
     ),
 ]

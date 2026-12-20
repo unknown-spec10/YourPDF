@@ -18,6 +18,7 @@ import {
   ScanEye,
   Search,
   TextSearch,
+  Wrench,
   X,
 } from 'lucide-react'
 
@@ -26,6 +27,7 @@ import DropZone from '@/components/DropZone'
 import ErrorBoundary from '@/components/ErrorBoundary'
 import FilePickerButton from '@/components/FilePickerButton'
 import ProgressBar from '@/components/ProgressBar'
+import InlinePdfRepairCard from '@/components/pdf/InlinePdfRepairCard'
 import InlinePdfUnlockCard from '@/components/pdf/InlinePdfUnlockCard'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
@@ -34,7 +36,7 @@ import MobileSettingsSheet from '@/components/tool/MobileSettingsSheet'
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import { PreviewTriggerButton } from '@/components/tool/PreviewTriggerButton'
-import { errorMessageFor } from '@/lib/job-errors'
+import { networkErrorMessage, parseJobError, type JobError } from '@/lib/job-errors'
 import { submitJob } from '@/lib/api'
 import {
   buildCompareJson,
@@ -60,6 +62,22 @@ import {
 type ViewMode = 'text' | 'visual' | 'slider'
 type WindowSelect = 'first' | 'last' | 'first-change' | 'last-change'
 type ChangeFilter = 'all' | 'added' | 'removed'
+type CompareSlot = 'file_a' | 'file_b'
+
+class JobRequestError extends Error {
+  readonly jobError: JobError
+
+  constructor(jobError: JobError) {
+    super(jobError.message)
+    this.name = 'JobRequestError'
+    this.jobError = jobError
+  }
+}
+
+function errorTargetsSlot(jobError: JobError | null, code: string, slot: CompareSlot): boolean {
+  if (!jobError || jobError.code !== code) return false
+  return !jobError.field || jobError.field === slot
+}
 
 interface CachedTextWindow {
   response: CompareResponse
@@ -558,12 +576,15 @@ export default function ComparePage() {
   const [recommendedVisual, setRecommendedVisual] = useState(false)
   const [zoom, setZoom] = useState(0.85)
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<JobError | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [visual, setVisual] = useState<VisualDiffEntry | null>(null)
   const [visualLoading, setVisualLoading] = useState(false)
-  const [visualError, setVisualError] = useState<string | null>(null)
+  const [visualError, setVisualError] = useState<JobError | null>(null)
   const [visualRetryCount, setVisualRetryCount] = useState(0)
+  const [docAReloadKey, setDocAReloadKey] = useState(0)
+  const [docBReloadKey, setDocBReloadKey] = useState(0)
+  const [previewRepairCardKey, setPreviewRepairCardKey] = useState<string | null>(null)
   // Tri-state shared hook: null until first client measurement; `?? false` renders
   // the mobile (sheet) branch as the safe default while unresolved.
   const desktopQuery = useMediaQuery('(min-width: 1024px)')
@@ -585,8 +606,8 @@ export default function ComparePage() {
     return visualCacheRef.current
   }, [])
 
-  const documentA = usePdfDocument(fileA)
-  const documentB = usePdfDocument(fileB)
+  const documentA = usePdfDocument(fileA, undefined, docAReloadKey)
+  const documentB = usePdfDocument(fileB, undefined, docBReloadKey)
 
   const pairs = result?.pairs ?? EMPTY_PAIRS
   const active = pairs[activePair] ?? null
@@ -680,6 +701,7 @@ export default function ComparePage() {
     setVisual(null)
     setVisualLoading(false)
     setVisualError(null)
+    setPreviewRepairCardKey(null)
     setActiveChange(null)
     setExportMenuOpen(false)
   }, [])
@@ -806,7 +828,7 @@ export default function ComparePage() {
         )
         if (controller.signal.aborted || sessionIdRef.current !== requestSessionId) return null
         if (!response.ok) {
-          setError(await errorMessageFor(response))
+          setError(await parseJobError(response))
           return null
         }
         const body = (await response.json()) as CompareResponse
@@ -828,7 +850,7 @@ export default function ComparePage() {
           (err instanceof DOMException && err.name === 'AbortError') ||
           (err instanceof Error && err.name === 'AbortError')
         if (!isAbort && sessionIdRef.current === requestSessionId) {
-          setError('Could not reach the server. Check your connection and try again.')
+          setError({ message: networkErrorMessage(), code: null })
         }
         return null
       } finally {
@@ -1021,7 +1043,7 @@ export default function ComparePage() {
       form.append('page_b', String(pageB))
 
       const response = await submitJob('/api/v1/compare/visual', form, controller.signal)
-      if (!response.ok) throw new Error(await errorMessageFor(response))
+      if (!response.ok) throw new JobRequestError(await parseJobError(response))
       const blob = await response.blob()
       return {
         blob,
@@ -1060,7 +1082,13 @@ export default function ComparePage() {
       .catch((reason: unknown) => {
         if (!cancelled && sessionIdRef.current === requestSessionId) {
           setVisualError(
-            reason instanceof Error ? reason.message : 'Could not render the visual diff.',
+            reason instanceof JobRequestError
+              ? reason.jobError
+              : {
+                  message:
+                    reason instanceof Error ? reason.message : 'Could not render the visual diff.',
+                  code: null,
+                },
           )
         }
       })
@@ -1129,6 +1157,42 @@ export default function ComparePage() {
       ? `Pairs ${result.page_offset + 1}–${result.page_offset + result.pairs.length} of ${result.total_pairs}`
       : `${result.total_pairs} page pair${result.total_pairs === 1 ? '' : 's'}`
     : ''
+
+  const showUploadUnlockA = Boolean(
+    fileA && (documentA.isEncrypted || errorTargetsSlot(error, 'ENCRYPTED_PDF', 'file_a')),
+  )
+  const showUploadUnlockB = Boolean(
+    fileB && (documentB.isEncrypted || errorTargetsSlot(error, 'ENCRYPTED_PDF', 'file_b')),
+  )
+  const showUploadRepairA = Boolean(
+    fileA &&
+      !showUploadUnlockA &&
+      ((documentA.error && !documentA.isEncrypted) ||
+        errorTargetsSlot(error, 'CORRUPT_PDF', 'file_a')),
+  )
+  const showUploadRepairB = Boolean(
+    fileB &&
+      !showUploadUnlockB &&
+      ((documentB.error && !documentB.isEncrypted) ||
+        errorTargetsSlot(error, 'CORRUPT_PDF', 'file_b')),
+  )
+  const hasUploadSlotARecovery = showUploadUnlockA || showUploadRepairA
+  const hasUploadSlotBRecovery = showUploadUnlockB || showUploadRepairB
+
+  const showVisualUnlockA = Boolean(
+    fileA && errorTargetsSlot(visualError, 'ENCRYPTED_PDF', 'file_a'),
+  )
+  const showVisualUnlockB = Boolean(
+    fileB && errorTargetsSlot(visualError, 'ENCRYPTED_PDF', 'file_b'),
+  )
+  const showVisualRepairA = Boolean(
+    fileA && errorTargetsSlot(visualError, 'CORRUPT_PDF', 'file_a'),
+  )
+  const showVisualRepairB = Boolean(
+    fileB && errorTargetsSlot(visualError, 'CORRUPT_PDF', 'file_b'),
+  )
+  const hasVisualSlotARecovery = showVisualUnlockA || showVisualRepairA
+  const hasVisualSlotBRecovery = showVisualUnlockB || showVisualRepairB
 
   return (
     <ToolPageLayout
@@ -1200,11 +1264,11 @@ export default function ComparePage() {
             </AlertBanner>
           )}
 
-          {error && <AlertBanner tone="danger">{error}</AlertBanner>}
+          {error && <AlertBanner tone="danger">{error.message}</AlertBanner>}
 
-          {((fileA && documentA.isEncrypted) || (fileB && documentB.isEncrypted)) && (
+          {(hasUploadSlotARecovery || hasUploadSlotBRecovery) && (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              {fileA && documentA.isEncrypted && (
+              {fileA && showUploadUnlockA && (
                 <InlinePdfUnlockCard
                   file={fileA}
                   route="/compare"
@@ -1217,10 +1281,26 @@ export default function ComparePage() {
                     setFileA(null)
                     resetComparison()
                   }}
-                  className={fileB && documentB.isEncrypted ? '' : 'sm:col-span-2 sm:mx-auto sm:max-w-[440px]'}
+                  className={hasUploadSlotBRecovery ? '' : 'sm:col-span-2 sm:mx-auto sm:max-w-[440px]'}
                 />
               )}
-              {fileB && documentB.isEncrypted && (
+              {fileA && showUploadRepairA && (
+                <InlinePdfRepairCard
+                  file={fileA}
+                  route="/compare"
+                  actionVerb="comparing"
+                  fileLabel={`Original PDF · ${fileA.name}`}
+                  chooseAnotherLabel="Remove file"
+                  compact
+                  onRepaired={chooseFileA}
+                  onChooseAnotherFile={() => {
+                    setFileA(null)
+                    resetComparison()
+                  }}
+                  className={hasUploadSlotBRecovery ? '' : 'sm:col-span-2 sm:mx-auto sm:max-w-[440px]'}
+                />
+              )}
+              {fileB && showUploadUnlockB && (
                 <InlinePdfUnlockCard
                   file={fileB}
                   route="/compare"
@@ -1233,7 +1313,23 @@ export default function ComparePage() {
                     setFileB(null)
                     resetComparison()
                   }}
-                  className={fileA && documentA.isEncrypted ? '' : 'sm:col-span-2 sm:mx-auto sm:max-w-[440px]'}
+                  className={hasUploadSlotARecovery ? '' : 'sm:col-span-2 sm:mx-auto sm:max-w-[440px]'}
+                />
+              )}
+              {fileB && showUploadRepairB && (
+                <InlinePdfRepairCard
+                  file={fileB}
+                  route="/compare"
+                  actionVerb="comparing"
+                  fileLabel={`Modified PDF · ${fileB.name}`}
+                  chooseAnotherLabel="Remove file"
+                  compact
+                  onRepaired={chooseFileB}
+                  onChooseAnotherFile={() => {
+                    setFileB(null)
+                    resetComparison()
+                  }}
+                  className={hasUploadSlotARecovery ? '' : 'sm:col-span-2 sm:mx-auto sm:max-w-[440px]'}
                 />
               )}
             </div>
@@ -1625,6 +1721,60 @@ export default function ComparePage() {
                                       }
                                       renderPageOverlay={renderComparePageOverlay}
                                     />
+                                  ) : documentA.error ? (
+                                    <div
+                                      data-testid="text-diff-preview-error-a"
+                                      className="mb-4 flex min-h-[220px] flex-col items-center justify-center gap-3 rounded-md border border-danger/30 bg-danger-subtle/40 px-4 py-6 text-center"
+                                    >
+                                      <p className="text-xs font-semibold text-danger">
+                                        Original PDF preview unavailable
+                                      </p>
+                                      <p className="max-w-xs text-xs text-muted">
+                                        {documentA.error}
+                                      </p>
+                                      <div className="flex flex-wrap items-center justify-center gap-2">
+                                        <button
+                                          type="button"
+                                          onClick={() => setDocAReloadKey((count) => count + 1)}
+                                          className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-xs font-semibold text-foreground transition-colors hover:bg-surface-2"
+                                        >
+                                          <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                                          Retry preview
+                                        </button>
+                                        {fileA && !documentA.isEncrypted && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setPreviewRepairCardKey((current) =>
+                                                current === `${index}:a` ? null : `${index}:a`,
+                                              )
+                                            }
+                                            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-semibold text-accent-foreground transition-colors hover:bg-accent-hover"
+                                          >
+                                            <Wrench className="h-3.5 w-3.5" aria-hidden="true" />
+                                            Repair Original PDF
+                                          </button>
+                                        )}
+                                      </div>
+                                      {fileA &&
+                                        !documentA.isEncrypted &&
+                                        previewRepairCardKey === `${index}:a` && (
+                                          <InlinePdfRepairCard
+                                            file={fileA}
+                                            route="/compare"
+                                            actionVerb="comparing"
+                                            fileLabel={`Original PDF · ${fileA.name}`}
+                                            chooseAnotherLabel="Remove file"
+                                            compact
+                                            onRepaired={chooseFileA}
+                                            onChooseAnotherFile={() => {
+                                              setFileA(null)
+                                              resetComparison()
+                                            }}
+                                            className="mt-1 max-w-sm"
+                                          />
+                                        )}
+                                    </div>
                                   ) : (
                                     <div className="mb-4 flex min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
                                       Loading original PDF…
@@ -1656,6 +1806,60 @@ export default function ComparePage() {
                                       }
                                       renderPageOverlay={renderComparePageOverlay}
                                     />
+                                  ) : documentB.error ? (
+                                    <div
+                                      data-testid="text-diff-preview-error-b"
+                                      className="mb-4 flex min-h-[220px] flex-col items-center justify-center gap-3 rounded-md border border-danger/30 bg-danger-subtle/40 px-4 py-6 text-center"
+                                    >
+                                      <p className="text-xs font-semibold text-danger">
+                                        Modified PDF preview unavailable
+                                      </p>
+                                      <p className="max-w-xs text-xs text-muted">
+                                        {documentB.error}
+                                      </p>
+                                      <div className="flex flex-wrap items-center justify-center gap-2">
+                                        <button
+                                          type="button"
+                                          onClick={() => setDocBReloadKey((count) => count + 1)}
+                                          className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-xs font-semibold text-foreground transition-colors hover:bg-surface-2"
+                                        >
+                                          <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                                          Retry preview
+                                        </button>
+                                        {fileB && !documentB.isEncrypted && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setPreviewRepairCardKey((current) =>
+                                                current === `${index}:b` ? null : `${index}:b`,
+                                              )
+                                            }
+                                            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-semibold text-accent-foreground transition-colors hover:bg-accent-hover"
+                                          >
+                                            <Wrench className="h-3.5 w-3.5" aria-hidden="true" />
+                                            Repair Modified PDF
+                                          </button>
+                                        )}
+                                      </div>
+                                      {fileB &&
+                                        !documentB.isEncrypted &&
+                                        previewRepairCardKey === `${index}:b` && (
+                                          <InlinePdfRepairCard
+                                            file={fileB}
+                                            route="/compare"
+                                            actionVerb="comparing"
+                                            fileLabel={`Modified PDF · ${fileB.name}`}
+                                            chooseAnotherLabel="Remove file"
+                                            compact
+                                            onRepaired={chooseFileB}
+                                            onChooseAnotherFile={() => {
+                                              setFileB(null)
+                                              resetComparison()
+                                            }}
+                                            className="mt-1 max-w-sm"
+                                          />
+                                        )}
+                                    </div>
                                   ) : (
                                     <div className="mb-4 flex min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
                                       Loading modified PDF…
@@ -1709,9 +1913,87 @@ export default function ComparePage() {
                   Comparing page {active.page_a + 1} visually…
                 </div>
               ) : visualError ? (
-                <div className="flex flex-col items-center gap-3 px-4 py-12 text-center">
-                  <p className="text-sm font-semibold text-danger">Visual diff failed</p>
-                  <p className="max-w-md text-xs text-muted">{visualError}</p>
+                <div className="flex flex-col items-center gap-4 px-4 py-10 text-center">
+                  <div className="space-y-1.5">
+                    <p className="text-sm font-semibold text-danger">Visual diff failed</p>
+                    <p className="max-w-md text-xs text-muted">{visualError.message}</p>
+                  </div>
+                  {(hasVisualSlotARecovery || hasVisualSlotBRecovery) && (
+                    <div className="grid w-full max-w-2xl grid-cols-1 gap-3 sm:grid-cols-2">
+                      {fileA && showVisualUnlockA && (
+                        <InlinePdfUnlockCard
+                          file={fileA}
+                          route="/compare"
+                          actionVerb="comparing"
+                          fileLabel={`Original PDF · ${fileA.name}`}
+                          chooseAnotherLabel="Remove file"
+                          compact
+                          onUnlocked={chooseFileA}
+                          onChooseAnotherFile={() => {
+                            setFileA(null)
+                            resetComparison()
+                          }}
+                          className={
+                            hasVisualSlotBRecovery ? '' : 'sm:col-span-2 sm:mx-auto sm:max-w-[440px]'
+                          }
+                        />
+                      )}
+                      {fileA && showVisualRepairA && (
+                        <InlinePdfRepairCard
+                          file={fileA}
+                          route="/compare"
+                          actionVerb="comparing"
+                          fileLabel={`Original PDF · ${fileA.name}`}
+                          chooseAnotherLabel="Remove file"
+                          compact
+                          onRepaired={chooseFileA}
+                          onChooseAnotherFile={() => {
+                            setFileA(null)
+                            resetComparison()
+                          }}
+                          className={
+                            hasVisualSlotBRecovery ? '' : 'sm:col-span-2 sm:mx-auto sm:max-w-[440px]'
+                          }
+                        />
+                      )}
+                      {fileB && showVisualUnlockB && (
+                        <InlinePdfUnlockCard
+                          file={fileB}
+                          route="/compare"
+                          actionVerb="comparing"
+                          fileLabel={`Modified PDF · ${fileB.name}`}
+                          chooseAnotherLabel="Remove file"
+                          compact
+                          onUnlocked={chooseFileB}
+                          onChooseAnotherFile={() => {
+                            setFileB(null)
+                            resetComparison()
+                          }}
+                          className={
+                            hasVisualSlotARecovery ? '' : 'sm:col-span-2 sm:mx-auto sm:max-w-[440px]'
+                          }
+                        />
+                      )}
+                      {fileB && showVisualRepairB && (
+                        <InlinePdfRepairCard
+                          file={fileB}
+                          route="/compare"
+                          actionVerb="comparing"
+                          fileLabel={`Modified PDF · ${fileB.name}`}
+                          chooseAnotherLabel="Remove file"
+                          compact
+                          onRepaired={chooseFileB}
+                          onChooseAnotherFile={() => {
+                            setFileB(null)
+                            resetComparison()
+                          }}
+                          className={
+                            hasVisualSlotARecovery ? '' : 'sm:col-span-2 sm:mx-auto sm:max-w-[440px]'
+                          }
+                        />
+                      )}
+                    </div>
+                  )}
                   <button
                     type="button"
                     onClick={() => {

@@ -40,6 +40,10 @@ class EncryptedPdf(Exception):
     which the runner turns into an actionable "unlock this PDF first" response.
     """
 
+    def __init__(self, message: str = "", *, field: str | None = None) -> None:
+        super().__init__(message)
+        self.field = field
+
 
 def is_corrupt_pdf_error(exc: BaseException) -> bool:
     """Return True when ``exc`` originates from a PDF stream or parser failure.

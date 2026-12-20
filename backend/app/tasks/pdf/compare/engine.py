@@ -22,18 +22,29 @@ MAX_DIFF_RECTS = 20_000
 MAX_DIFF_CHANGES = 5_000
 
 
-def _open_unlocked(path: str) -> pymupdf.Document:
+def _open_unlocked(
+    path: str,
+    *,
+    field: str | None = None,
+    label: str = "This PDF",
+) -> pymupdf.Document:
     try:
         doc = pymupdf.open(path)
     except Exception:
         # Corrupt bytes reached the worker as an unhandled FileDataError and returned a 500;
-        # match the in-request siblings that answer 400 for the same upload.
+        # match sibling PDF tools that answer 422 CORRUPT_PDF with slot attribution.
         raise InvalidRequest(
-            "This file could not be read as a PDF. It may be corrupt or truncated."
+            f"{label} could not be read as a PDF. It may be corrupt or truncated.",
+            status_code=422,
+            code="CORRUPT_PDF",
+            field=field,
         )
     if doc.needs_pass and not doc.authenticate(""):
         doc.close()
-        raise EncryptedPdf("Unlock this PDF before comparing it.")
+        raise EncryptedPdf(
+            f"Unlock {label} before comparing it.",
+            field=field,
+        )
     return doc
 
 
@@ -112,8 +123,12 @@ def compare_text(
     started = time.monotonic()
     deadline = started + time_budget_sec if time_budget_sec > 0 else float("inf")
 
-    doc_a = _open_unlocked(input_a)
-    doc_b = _open_unlocked(input_b)
+    doc_a = _open_unlocked(input_a, field="file_a", label="Original PDF")
+    try:
+        doc_b = _open_unlocked(input_b, field="file_b", label="Modified PDF")
+    except Exception:
+        doc_a.close()
+        raise
     try:
         validate_source_pages(doc_a.page_count, limit=max_pages)
         validate_source_pages(doc_b.page_count, limit=max_pages)

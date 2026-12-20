@@ -29,7 +29,8 @@ vi.mock('@/lib/api', async (importOriginal) => {
 })
 
 vi.mock('@/components/pdf/usePdfDocument', () => ({
-  usePdfDocument: (source: unknown) => mocks.usePdfDocument(source),
+  usePdfDocument: (source: unknown, onLoaded?: unknown, reloadKey?: number) =>
+    mocks.usePdfDocument(source, onLoaded, reloadKey),
 }))
 
 vi.mock('@/components/pdf/PdfCanvasViewer', async () => {
@@ -1626,5 +1627,242 @@ describe('Compare page', () => {
     expect(mocks.pdfPageCanvasRenders).toBe(1)
     expect(mocks.pdfPageCanvasRenderLog).toEqual([{ pageIndex: 2, kind: 'added' }])
     expect(container.querySelectorAll('[data-active-diff="true"]')).toHaveLength(1)
+  })
+
+  it('shows slot-specific InlinePdfRepairCard on client parse error, keeps Compare enabled, and preserves paired file after repair', async () => {
+    const validOriginal = new File(['%PDF-1.4 valid'], 'original-good.pdf', {
+      type: 'application/pdf',
+    })
+    const corruptModified = new File(['%PDF-1.4 corrupt'], 'modified-corrupt.pdf', {
+      type: 'application/pdf',
+    })
+
+    mocks.usePdfDocument.mockImplementation((source: unknown) => {
+      if (!source) {
+        return { doc: null, pageCount: 0, error: null, isEncrypted: false, loading: false }
+      }
+      if (source === corruptModified) {
+        return {
+          doc: null,
+          pageCount: 0,
+          error: 'Invalid PDF structure.',
+          isEncrypted: false,
+          loading: false,
+        }
+      }
+      return {
+        doc: { numPages: 2 },
+        pageCount: 2,
+        error: null,
+        isEncrypted: false,
+        loading: false,
+      }
+    })
+
+    mocks.submitJob.mockImplementation((endpoint: string) => {
+      if (endpoint === '/api/v1/repair') {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/pdf' },
+          blob: async () => new Blob(['%PDF-1.4 repaired'], { type: 'application/pdf' }),
+          json: async () => ({}),
+        })
+      }
+      return Promise.resolve(jsonResponse(textBody))
+    })
+
+    render(<ComparePage />)
+    selectFileAt(0, validOriginal)
+    selectFileAt(1, corruptModified)
+
+    const repairCards = await screen.findAllByTestId('inline-pdf-repair-card')
+    expect(repairCards).toHaveLength(1)
+    expect(screen.getByText('Modified PDF · modified-corrupt.pdf')).toBeInTheDocument()
+    // Non-encrypted client parse errors must not block attempting server comparison.
+    expect(screen.getByRole('button', { name: /Compare PDFs/ })).toBeEnabled()
+
+    fireEvent.click(screen.getByRole('button', { name: /repair & continue/i }))
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('inline-pdf-repair-card')).not.toBeInTheDocument()
+    })
+    // Original PDF stayed loaded and Modified PDF was swapped in place.
+    expect(screen.getByText('original-good.pdf')).toBeInTheDocument()
+    expect(screen.getByText('modified-corrupt.pdf')).toBeInTheDocument()
+    const repairCall = mocks.submitJob.mock.calls.find((call) => call[0] === '/api/v1/repair')
+    expect(repairCall).toBeTruthy()
+    expect((repairCall?.[1] as FormData).get('mode')).toBe('auto')
+  })
+
+  it('renders slot-targeted InlinePdfRepairCard and InlinePdfUnlockCard from server runCompare errors', async () => {
+    const fileA = new File(['%PDF-1.4 a'], 'doc-a.pdf', { type: 'application/pdf' })
+    const fileB = new File(['%PDF-1.4 b'], 'doc-b.pdf', { type: 'application/pdf' })
+
+    mocks.submitJob.mockResolvedValueOnce({
+      ok: false,
+      status: 422,
+      headers: { get: () => 'application/json' },
+      json: async () => ({
+        detail: 'Modified PDF could not be read as a PDF. It may be corrupt or truncated.',
+        code: 'CORRUPT_PDF',
+        field: 'file_b',
+      }),
+      blob: async () => new Blob(),
+    })
+
+    render(<ComparePage />)
+    selectFileAt(0, fileA)
+    selectFileAt(1, fileB)
+    fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
+
+    const repairCards = await screen.findAllByTestId('inline-pdf-repair-card')
+    expect(repairCards).toHaveLength(1)
+    expect(screen.getByText('Modified PDF · doc-b.pdf')).toBeInTheDocument()
+    expect(screen.queryByText('Original PDF · doc-a.pdf')).not.toBeInTheDocument()
+
+    // Now test server ENCRYPTED_PDF attributed to file_a.
+    mocks.submitJob.mockResolvedValueOnce({
+      ok: false,
+      status: 422,
+      headers: { get: () => 'application/json' },
+      json: async () => ({
+        detail: 'Unlock Original PDF before comparing it.',
+        code: 'ENCRYPTED_PDF',
+        field: 'file_a',
+      }),
+      blob: async () => new Blob(),
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /Compare PDFs/ }))
+
+    const unlockCards = await screen.findAllByTestId('inline-pdf-unlock-card')
+    expect(unlockCards).toHaveLength(1)
+    expect(screen.getByText('Original PDF · doc-a.pdf')).toBeInTheDocument()
+    expect(screen.queryByTestId('inline-pdf-repair-card')).not.toBeInTheDocument()
+  })
+
+  it('renders slot-targeted InlinePdfRepairCard and InlinePdfUnlockCard on server visual diff errors', async () => {
+    const fileA = new File(['%PDF-1.4 a'], 'visual-a.pdf', { type: 'application/pdf' })
+    const fileB = new File(['%PDF-1.4 b'], 'visual-b.pdf', { type: 'application/pdf' })
+
+    // Force server fallback in Visual Diff by returning null docs with no client error.
+    mocks.usePdfDocument.mockReturnValue({
+      doc: null,
+      pageCount: 0,
+      error: null,
+      isEncrypted: false,
+      loading: false,
+    })
+
+    mocks.submitJob.mockImplementation((endpoint: string) => {
+      if (endpoint.includes('/compare/visual')) {
+        return Promise.resolve({
+          ok: false,
+          status: 422,
+          headers: { get: () => 'application/json' },
+          json: async () => ({
+            detail: 'Modified PDF could not be read as a PDF. It may be corrupt or truncated.',
+            code: 'CORRUPT_PDF',
+            field: 'file_b',
+          }),
+          blob: async () => new Blob(),
+        })
+      }
+      return Promise.resolve(jsonResponse(textBody))
+    })
+
+    render(<ComparePage />)
+    selectFileAt(0, fileA)
+    selectFileAt(1, fileB)
+    fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
+    await screen.findByText('+2 added')
+
+    fireEvent.click(screen.getByRole('button', { name: /Visual Diff/ }))
+
+    expect(await screen.findByText('Visual diff failed')).toBeInTheDocument()
+    const repairCards = await screen.findAllByTestId('inline-pdf-repair-card')
+    expect(repairCards).toHaveLength(1)
+    expect(screen.getByText('Modified PDF · visual-b.pdf')).toBeInTheDocument()
+
+    // Switch mock to ENCRYPTED_PDF on file_a and retry visual diff.
+    mocks.submitJob.mockImplementation((endpoint: string) => {
+      if (endpoint.includes('/compare/visual')) {
+        return Promise.resolve({
+          ok: false,
+          status: 422,
+          headers: { get: () => 'application/json' },
+          json: async () => ({
+            detail: 'Unlock Original PDF before comparing it.',
+            code: 'ENCRYPTED_PDF',
+            field: 'file_a',
+          }),
+          blob: async () => new Blob(),
+        })
+      }
+      return Promise.resolve(jsonResponse(textBody))
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+
+    const unlockCards = await screen.findAllByTestId('inline-pdf-unlock-card')
+    expect(unlockCards).toHaveLength(1)
+    expect(screen.getByText('Original PDF · visual-a.pdf')).toBeInTheDocument()
+  })
+
+  it('shows actionable preview-error state instead of permanent loading text when PDF.js fails in text-diff cards', async () => {
+    const fileA = new File(['%PDF-1.4 a'], 'good-a.pdf', { type: 'application/pdf' })
+    const fileB = new File(['%PDF-1.4 b'], 'bad-b.pdf', { type: 'application/pdf' })
+    let lastReloadKeyB = 0
+
+    mocks.usePdfDocument.mockImplementation(
+      (source: unknown, _onLoaded?: unknown, reloadKey = 0) => {
+        if (!source) {
+          return { doc: null, pageCount: 0, error: null, isEncrypted: false, loading: false }
+        }
+        if (source === fileB) {
+          lastReloadKeyB = reloadKey
+          return {
+            doc: null,
+            pageCount: 0,
+            error: 'Invalid PDF structure.',
+            isEncrypted: false,
+            loading: false,
+          }
+        }
+        return {
+          doc: { numPages: 3 },
+          pageCount: 3,
+          error: null,
+          isEncrypted: false,
+          loading: false,
+        }
+      },
+    )
+
+    render(<ComparePage />)
+    selectFileAt(0, fileA)
+    selectFileAt(1, fileB)
+    fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
+    await screen.findByText('+2 added')
+
+    // Never stuck on "Loading modified PDF…" when documentB.error is set.
+    expect(screen.queryByText('Loading modified PDF…')).not.toBeInTheDocument()
+    const errorCards = await screen.findAllByTestId('text-diff-preview-error-b')
+    expect(errorCards.length).toBeGreaterThan(0)
+    expect(errorCards[0]).toHaveTextContent('Modified PDF preview unavailable')
+    expect(errorCards[0]).toHaveTextContent('Invalid PDF structure.')
+
+    // Clicking Retry preview increments reloadKey for documentB.
+    const retryButtons = screen.getAllByRole('button', { name: /Retry preview/i })
+    fireEvent.click(retryButtons[0])
+    await waitFor(() => {
+      expect(lastReloadKeyB).toBe(1)
+    })
+
+    // Clicking Repair Modified PDF expands the inline repair card in place.
+    const repairButtons = screen.getAllByRole('button', { name: /Repair Modified PDF/i })
+    fireEvent.click(repairButtons[0])
+    expect(await screen.findByTestId('inline-pdf-repair-card')).toBeInTheDocument()
   })
 })

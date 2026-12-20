@@ -547,25 +547,146 @@ def test_resize_preserves_metadata_outlines_links_annotations_and_forms(client):
         out.close()
 
 
-def test_resize_caps_selected_page_count_not_whole_source(tmp_path, monkeypatch):
+def test_resize_enforces_source_page_cap_even_with_single_page_selection(
+    client, tmp_path: Path, monkeypatch
+):
     from app.config import settings
+    from app.limits import SourceBudgetExceeded
+    from app.tasks.pdf.resize.engine import resize_pdf
 
     monkeypatch.setattr(settings, "max_source_pages", 2)
+    three_page_pdf = _make_mixed_pdf([(612.0, 792.0, 0)] * 3)
+
+    # API endpoint rejects > max_source_pages with HTTP 400 SOURCE_BUDGET_EXCEEDED even for pages=1
+    for route in ("/api/resize-pdf", "/api/v1/resize-pdf"):
+        response = client.post(
+            route,
+            files={"file": ("large.pdf", three_page_pdf, "application/pdf")},
+            data={"paper_size": "a4", "pages": "1"},
+        )
+        assert response.status_code == 400, response.text
+        assert response.json().get("code") == "SOURCE_BUDGET_EXCEEDED"
+
+    # Engine enforces max_pages directly
     src = tmp_path / "large.pdf"
-    src.write_bytes(_make_mixed_pdf([(612.0, 792.0, 0)] * 3))
+    src.write_bytes(three_page_pdf)
+    with pytest.raises(SourceBudgetExceeded):
+        resize_pdf(str(src), paper_size="a4", pages="1", max_pages=2)
 
-    with pytest.raises(InvalidRequest):
-        resize_pdf_task(str(src), paper_size="a4", pages="all")
+    # Workflow resize step enforces settings.max_source_pages with SOURCE_BUDGET_EXCEEDED
+    out_dir = tmp_path / "wf_out"
+    out_dir.mkdir()
+    with pytest.raises(InvalidRequest) as exc_info:
+        run_workflow(
+            [str(src)],
+            [{"tool": "resize", "options": {"paper_size": "a4", "pages": "1"}}],
+            str(out_dir),
+        )
+    assert exc_info.value.http_status == 400
+    assert exc_info.value.code == "SOURCE_BUDGET_EXCEEDED"
 
-    src.write_bytes(_make_mixed_pdf([(612.0, 792.0, 0)] * 3))
-    artifact = resize_pdf_task(str(src), paper_size="a4", pages="1")
+    # A PDF within the source page cap still succeeds
+    two_page_pdf = _make_mixed_pdf([(612.0, 792.0, 0)] * 2)
+    ok_resp = client.post(
+        "/api/v1/resize-pdf",
+        files={"file": ("ok.pdf", two_page_pdf, "application/pdf")},
+        data={"paper_size": "a4", "pages": "1"},
+    )
+    assert ok_resp.status_code == 200, ok_resp.text
+    out = pymupdf.open(stream=ok_resp.content, filetype="pdf")
     try:
-        out = pymupdf.open(artifact.path)
-        try:
-            assert out.page_count == 3
-            assert abs(out[0].rect.width - RESIZE_PAPER_SIZES["a4"][0]) < 0.5
-            assert abs(out[1].rect.width - 612.0) < 0.5
-        finally:
-            out.close()
+        assert out.page_count == 2
+        assert abs(out[0].rect.width - RESIZE_PAPER_SIZES["a4"][0]) < 0.5
+        assert abs(out[1].rect.width - 612.0) < 0.5
     finally:
-        artifact.cleanup()
+        out.close()
+
+
+def test_resize_route_is_classified_as_heavy_lane():
+    from app.middleware import LANE_HEAVY, classify_api_lane
+
+    assert classify_api_lane("/api/resize-pdf") == LANE_HEAVY
+    assert classify_api_lane("/api/v1/resize-pdf") == LANE_HEAVY
+
+
+def test_resize_endpoint_does_not_import_pymupdf_in_parent_process(tmp_path: Path):
+    import subprocess
+    import sys
+
+    src = tmp_path / "sample.pdf"
+    src.write_bytes(_make_mixed_pdf([(612.0, 792.0, 0)]))
+    backend_dir = Path(__file__).resolve().parents[1]
+    script = (
+        "import sys\n"
+        f"sys.path.insert(0, {str(backend_dir)!r})\n"
+        "from pathlib import Path\n"
+        "from fastapi.testclient import TestClient\n"
+        "from app.main import app\n"
+        "client = TestClient(app)\n"
+        f"data = Path({str(src)!r}).read_bytes()\n"
+        "for route in ('/api/resize-pdf', '/api/v1/resize-pdf'):\n"
+        "    resp = client.post(\n"
+        "        route,\n"
+        "        files={'file': ('s.pdf', data, 'application/pdf')},\n"
+        "        data={'paper_size': 'a4', 'pages': '1'},\n"
+        "    )\n"
+        "    assert resp.status_code == 200, resp.text\n"
+        "assert 'pymupdf' not in sys.modules, 'pymupdf was imported in parent process'\n"
+        "assert 'fitz' not in sys.modules, 'fitz was imported in parent process'\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=60
+    )
+    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+
+
+def test_workflow_engine_resize_runs_directly_without_spawning_nested_worker(
+    tmp_path: Path, monkeypatch
+):
+    from app.tasks.pdf.resize import task as resize_task_module
+
+    def _forbid_worker(*args, **kwargs):
+        raise AssertionError("workflow_engine must not spawn a nested worker for resize")
+
+    monkeypatch.setattr(resize_task_module, "run_json_worker", _forbid_worker)
+    monkeypatch.setattr(resize_task_module, "run_worker_session", _forbid_worker)
+
+    src = tmp_path / "deck.pdf"
+    src.write_bytes(_make_mixed_pdf([(612.0, 792.0, 0)]))
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+
+    run_workflow(
+        [str(src)],
+        [{"tool": "resize", "options": {"paper_size": "a4", "orientation": "portrait"}}],
+        str(out_dir),
+    )
+
+    result_path = out_dir / "result.pdf"
+    assert result_path.exists()
+    doc = pymupdf.open(str(result_path))
+    try:
+        assert doc.page_count == 1
+        assert abs(doc[0].rect.width - RESIZE_PAPER_SIZES["a4"][0]) < 0.5
+        assert abs(doc[0].rect.height - RESIZE_PAPER_SIZES["a4"][1]) < 0.5
+    finally:
+        doc.close()
+
+
+def test_resize_task_cleans_up_input_on_worker_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from app.tasks.pdf.resize import task as resize_task_module
+    from app.workers.runner import WorkerTimeout
+
+    input_file = tmp_path / "slow.pdf"
+    input_file.write_bytes(_make_mixed_pdf([(612.0, 792.0, 0)]))
+
+    def _timeout_worker(*args, **kwargs):
+        raise WorkerTimeout("The resize worker timed out.")
+
+    monkeypatch.setattr(resize_task_module, "run_json_worker", _timeout_worker)
+    with pytest.raises(WorkerTimeout):
+        resize_pdf_task(str(input_file), paper_size="a4")
+
+    assert not input_file.exists()

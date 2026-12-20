@@ -44,6 +44,7 @@ import { formatFileRejectionNotice } from '@/lib/fileRejections'
 import { outputFileName } from '@/lib/filenames'
 import { handoffResultFile, handoffResultFiles } from '@/lib/chainHandoff'
 import { clearHandoff, stashFile, takeFiles } from '@/lib/handoff'
+import { isEditableTarget } from '@/lib/keyboard'
 import { normalizeToolRoute, resolveReturnTool } from '@/lib/toolRoutes'
 import {
   MAX_BATCH_FILES,
@@ -367,25 +368,6 @@ function fileSignature(candidate: File): string {
 
 function isInteractiveTarget(target: EventTarget | null): boolean {
   return target instanceof Element && Boolean(target.closest(INTERACTIVE_SELECTOR))
-}
-
-function isEditableTarget(target: EventTarget | null): boolean {
-  const element =
-    target instanceof HTMLElement
-      ? target
-      : target instanceof Node
-        ? target.parentElement
-        : null
-  if (!element) return false
-  if (
-    element.tagName === 'INPUT' ||
-    element.tagName === 'TEXTAREA' ||
-    element.tagName === 'SELECT' ||
-    element.isContentEditable
-  ) {
-    return true
-  }
-  return Boolean(element.closest('[contenteditable="true"], [contenteditable=""]'))
 }
 
 function hasBlockingShellOverlay(): boolean {
@@ -853,16 +835,48 @@ export default function ToolShell({
     if (onRetry) onRetry()
     else reset()
   }, [clearRecoveryErrors, onRetry, reset])
-  const handleInlineUnlocked = useCallback(
-    (unlockedFile: File) => {
+  const applySingleFileReplacement = useCallback(
+    (
+      candidate: File,
+      options?: {
+        preferUnlockCallback?: boolean
+        allowFilesFallback?: boolean
+      },
+    ) => {
       clearRecoveryErrors()
       setFileNotice(null)
+      void clearHandoff(route)
       if (isError) {
         ;(job.reset ?? onRetry)?.()
       }
-      ;(onFileUnlocked ?? onFileAccepted)?.(unlockedFile)
+      if (options?.preferUnlockCallback && onFileUnlocked) {
+        onFileUnlocked(candidate)
+      } else if (onFileAccepted) {
+        onFileAccepted(candidate)
+      } else if (options?.allowFilesFallback && onFilesAccepted) {
+        onFilesAccepted([candidate])
+      }
     },
-    [clearRecoveryErrors, isError, job.reset, onRetry, onFileUnlocked, onFileAccepted],
+    [
+      clearRecoveryErrors,
+      route,
+      isError,
+      job.reset,
+      onRetry,
+      onFileUnlocked,
+      onFileAccepted,
+      onFilesAccepted,
+    ],
+  )
+  const applySingleFileReplacementRef = useRef(applySingleFileReplacement)
+  useEffect(() => {
+    applySingleFileReplacementRef.current = applySingleFileReplacement
+  }, [applySingleFileReplacement])
+  const handleInlineUnlocked = useCallback(
+    (unlockedFile: File) => {
+      applySingleFileReplacement(unlockedFile, { preferUnlockCallback: true })
+    },
+    [applySingleFileReplacement],
   )
   // Adjust settings must keep file+settings: default to the job's own reset,
   // never onRetry (several pages wire onRetry to file-clearing resets).
@@ -989,7 +1003,6 @@ export default function ToolShell({
       onFileAccepted,
       onFilesAccepted,
       route,
-      onBatchEscalate,
     ],
   )
 
@@ -1387,6 +1400,10 @@ export default function ToolShell({
       }
       if (batchEnabled && incoming.length > 1) {
         const applyBatch = () => {
+          clearRecoveryErrors()
+          if (isError) {
+            ;(job.reset ?? onRetry)?.()
+          }
           void clearHandoff(route)
           batchJob.addFiles(incoming)
           if (selected[0]) {
@@ -1410,9 +1427,7 @@ export default function ToolShell({
       }
       const candidate = incoming[0]
       const applyCandidate = () => {
-        void clearHandoff(route)
-        if (onFileAccepted) onFileAccepted(candidate)
-        else if (onFilesAccepted) onFilesAccepted([candidate])
+        applySingleFileReplacementRef.current(candidate, { allowFilesFallback: true })
       }
       if (selected[0]) {
         guardAction(buildReplacePrompt(selected[0], candidate, title), applyCandidate)
@@ -1442,10 +1457,10 @@ export default function ToolShell({
       route,
       onBatchEscalate,
       title,
-      route,
-      onFileAccepted,
-      onFilesAccepted,
-      onBatchEscalate,
+      clearRecoveryErrors,
+      isError,
+      job.reset,
+      onRetry,
       editorMode,
     ],
   )
@@ -1456,10 +1471,6 @@ export default function ToolShell({
   }, [handlePaste])
 
   const isPasteBlocked = isDone || isSubmitting || batchJob.isRunning || isLockedWorkspace
-  const isDropBlockedRef = useRef(isPasteBlocked)
-  useEffect(() => {
-    isDropBlockedRef.current = isPasteBlocked
-  }, [isPasteBlocked])
 
   // Paste a screenshot or a copied file straight into the tool.
   useEffect(() => {
@@ -1487,7 +1498,7 @@ export default function ToolShell({
   useEffect(() => {
     const updateDrag = (event: DragEvent) => {
       const fileCount = Math.max(1, getDragFileCount(event.dataTransfer))
-      const blocked = isDropBlockedRef.current || hasBlockingShellOverlay()
+      const blocked = isPasteBlocked || hasBlockingShellOverlay()
       windowDragActiveRef.current = true
       setWindowDrag((prev) =>
         prev && prev.fileCount === fileCount && prev.blocked === blocked
@@ -1539,7 +1550,7 @@ export default function ToolShell({
       clearWindowDrag()
       if (alreadyHandled) return
       event.preventDefault()
-      if (isDropBlockedRef.current || hasBlockingShellOverlay()) return
+      if (isPasteBlocked || hasBlockingShellOverlay()) return
       const dropped = Array.from(event.dataTransfer?.files ?? [])
       if (dropped.length === 0) return
       handlePasteRef.current(dropped)
@@ -1559,15 +1570,15 @@ export default function ToolShell({
       window.removeEventListener('dragend', clearWindowDrag)
       window.removeEventListener('blur', clearWindowDrag)
     }
-  }, [clearWindowDrag])
+  }, [clearWindowDrag, isPasteBlocked])
 
-  const dropOverlayCopy = useMemo<{
+  const dropOverlayCopy = ((): {
     variant: WorkspaceDropOverlayVariant
     heading: string
     description: string
-  } | null>(() => {
+  } | null => {
     if (!windowDrag) return null
-    const blocked = windowDrag.blocked || isPasteBlocked
+    const blocked = windowDrag.blocked || isPasteBlocked || hasBlockingShellOverlay()
     const count = Math.max(1, windowDrag.fileCount)
     if (blocked) {
       const description =
@@ -1630,21 +1641,7 @@ export default function ToolShell({
       heading: count > 1 && batchEnabled ? `Drop ${count} files to open` : 'Drop file to open',
       description: `Opens directly in ${title}.`,
     }
-  }, [
-    windowDrag,
-    isPasteBlocked,
-    isSubmitting,
-    batchJob.isRunning,
-    isLockedWorkspace,
-    isDone,
-    isMulti,
-    title,
-    batchEnabled,
-    batchMode,
-    selected,
-    hasUnsavedChanges,
-    editorMode,
-  ])
+  })()
 
   const effectivePoliteStatusMessage = dropOverlayCopy
     ? `${dropOverlayCopy.heading}. ${dropOverlayCopy.description}`
@@ -1816,9 +1813,7 @@ export default function ToolShell({
                         return
                       }
                       const applyReplace = () => {
-                        setFileNotice(null)
-                        void clearHandoff(route)
-                        onFileAccepted?.(candidate)
+                        applySingleFileReplacementRef.current(candidate)
                       }
                       if (selected[0]) {
                         guardAction(buildReplacePrompt(selected[0], candidate, title), applyReplace)

@@ -675,7 +675,11 @@ def test_pdf_to_xlsx_auto_ocr_runs_cleanup_and_text_table_fallback(client, monke
 
 
 def test_pdf_to_xlsx_always_ocr_forces_mode_and_language_without_preprocess(client, monkeypatch):
-    from app.tasks.pdf import ocr as ocr_tasks, spreadsheet as spreadsheet_tasks
+    from app.tasks.pdf import (
+        ocr as ocr_tasks,
+        spreadsheet as spreadsheet_tasks,
+        text as text_tasks,
+    )
 
     seen: dict[str, object] = {}
 
@@ -688,7 +692,7 @@ def test_pdf_to_xlsx_always_ocr_forces_mode_and_language_without_preprocess(clie
         seen["ocr_mode"] = ocr_mode
         Path(output_path).write_bytes(_make_pdf_with_tables(1))
 
-    monkeypatch.setattr(spreadsheet_tasks, "_pdf_text_layout", _fail_layout)
+    monkeypatch.setattr(text_tasks, "_pdf_text_layout_with_status", _fail_layout)
     monkeypatch.setattr(spreadsheet_tasks, "_pdf_text_layout_with_scanned_pages", _fail_layout)
     monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fake_ocr)
 
@@ -702,6 +706,81 @@ def test_pdf_to_xlsx_always_ocr_forces_mode_and_language_without_preprocess(clie
     assert response.headers["x-ocr-applied"] == "1"
     assert "x-enhance-mode" not in response.headers
     assert response.headers[notices.CODE_HEADER.lower()] == notices.OCR_APPLIED
+
+
+def test_pdf_to_xlsx_auto_layout_uses_scan_only_classification(client, monkeypatch):
+    from app.tasks.pdf import spreadsheet as spreadsheet_tasks
+
+    seen_kwargs: list[dict[str, object]] = []
+    real_layout = spreadsheet_tasks._pdf_text_layout_with_scanned_pages
+
+    def _spy_layout(file_path: str, **kwargs):
+        seen_kwargs.append(kwargs)
+        return real_layout(file_path, **kwargs)
+
+    monkeypatch.setattr(spreadsheet_tasks, "_pdf_text_layout_with_scanned_pages", _spy_layout)
+
+    response = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("tables.pdf", _make_pdf_with_tables(1), PDF_CT)},
+        data={"ocr_mode": "auto", "preprocess": "false"},
+    )
+    assert response.status_code == 200, response.text
+    assert seen_kwargs == [{"validate_images": True, "distinguish_ocr": False}]
+
+
+def test_pdf_to_pptx_auto_layout_uses_scan_only_classification(client, monkeypatch):
+    from app.tasks.pdf.presentation import task as pptx_tasks
+
+    seen_kwargs: list[dict[str, object]] = []
+    real_layout = pptx_tasks._pdf_text_layout_with_scanned_pages
+
+    def _spy_layout(file_path: str, **kwargs):
+        seen_kwargs.append(kwargs)
+        return real_layout(file_path, **kwargs)
+
+    monkeypatch.setattr(pptx_tasks, "_pdf_text_layout_with_scanned_pages", _spy_layout)
+
+    response = client.post(
+        "/api/v1/pdf-to-pptx",
+        files={"file": ("deck.pdf", _make_text_pdf_bytes(1), PDF_CT)},
+        data={"mode": "editable", "ocr_mode": "auto", "preprocess": "false"},
+    )
+    assert response.status_code == 200, response.text
+    assert seen_kwargs == [{"validate_images": True, "distinguish_ocr": False}]
+
+
+def test_pdf_to_xlsx_ocr_mode_off_validates_images_and_skips_layout_classification(
+    tmp_path, monkeypatch
+):
+    from app.tasks.pdf import spreadsheet as spreadsheet_tasks, text as text_tasks
+
+    pdf_path = tmp_path / "tables.pdf"
+    pdf_path.write_bytes(_make_pdf_with_tables(1))
+
+    validated_paths: list[str] = []
+    real_validate = spreadsheet_tasks.validate_pdf_embedded_images
+
+    def _track_validate(path: str) -> None:
+        validated_paths.append(path)
+        real_validate(path)
+
+    def _forbid_layout(*args, **kwargs):
+        raise AssertionError("layout classification must not run when ocr_mode='off'")
+
+    monkeypatch.setattr(spreadsheet_tasks, "validate_pdf_embedded_images", _track_validate)
+    monkeypatch.setattr(text_tasks, "_pdf_text_layout", _forbid_layout)
+    monkeypatch.setattr(text_tasks, "_pdf_text_layout_with_status", _forbid_layout)
+    monkeypatch.setattr(spreadsheet_tasks, "_pdf_text_layout_with_scanned_pages", _forbid_layout)
+
+    result = spreadsheet_tasks.pdf_to_xlsx_task(str(pdf_path), ocr_mode="off", preprocess=False)
+    try:
+        assert len(validated_paths) == 1
+        assert result.tables_found >= 1
+        assert result.ocr_applied is False
+    finally:
+        assert result.artifact is not None
+        result.artifact.cleanup()
 
 
 def test_pdf_to_xlsx_cleanup_failure_is_best_effort(client, monkeypatch):
@@ -2249,3 +2328,181 @@ def test_pdf_to_pptx_subset_selection_passes_render_budget(client, monkeypatch):
     assert resp_subset.status_code == 200, resp_subset.text
     prs = Presentation(io.BytesIO(resp_subset.content))
     assert len(prs.slides) == 2
+
+
+@pytest.mark.parametrize("ocr_mode", ["auto", "always"])
+def test_pdf_to_xlsx_enforces_render_budget_before_inline_ocr(client, monkeypatch, ocr_mode):
+    from pypdf import PdfWriter
+
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    ocr_called = False
+
+    def _fail_if_ocr_called(*args, **kwargs):
+        nonlocal ocr_called
+        ocr_called = True
+        raise AssertionError("ocrmypdf must not be invoked when render budget is exceeded")
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fail_if_ocr_called)
+
+    writer = PdfWriter()
+    for _ in range(101):
+        writer.add_blank_page(width=612, height=792)
+    buf = io.BytesIO()
+    writer.write(buf)
+
+    response = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("scan_101.pdf", buf.getvalue(), PDF_CT)},
+        data={"pages": "all", "ocr_mode": ocr_mode, "preprocess": "false"},
+    )
+    assert response.status_code == 400, response.text
+    assert "limit is 100" in response.json()["detail"].lower()
+    assert not ocr_called
+
+
+@pytest.mark.parametrize("ocr_mode", ["auto", "off"])
+def test_pdf_to_xlsx_allows_over_render_budget_digital_pdf_without_ocr(
+    client, monkeypatch, ocr_mode
+):
+    from app.config import settings
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    def _fail_if_ocr_called(*args, **kwargs):
+        raise AssertionError("ocrmypdf must not run for digital PDFs")
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fail_if_ocr_called)
+    monkeypatch.setattr(settings, "max_render_pages", 2)
+
+    pdf_bytes = _make_text_pdf_bytes(pages=3)
+    response = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("digital_over_budget.pdf", pdf_bytes, PDF_CT)},
+        data={"pages": "all", "ocr_mode": ocr_mode, "preprocess": "false"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["x-ocr-applied"] == "0"
+
+
+def test_pdf_to_xlsx_allows_selected_subset_within_render_budget_for_ocr(client, monkeypatch):
+    from pypdf import PdfWriter
+
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    writer = PdfWriter()
+    for _ in range(101):
+        writer.add_blank_page(width=612, height=792)
+    buf = io.BytesIO()
+    writer.write(buf)
+
+    ocred_subset = _make_text_pdf_bytes(pages=2)
+    called_with_pages: list[int] = []
+
+    def _fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
+        from pypdf import PdfReader
+
+        called_with_pages.append(len(PdfReader(input_path).pages))
+        Path(output_path).write_bytes(ocred_subset)
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fake_ocr)
+
+    response = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("scan_101.pdf", buf.getvalue(), PDF_CT)},
+        data={"pages": "1-2", "ocr_mode": "auto", "preprocess": "false"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["x-ocr-applied"] == "1"
+    assert called_with_pages == [2]
+
+
+def test_pdf_to_pptx_mixed_pdf_over_render_budget_keeps_slides_unit(client, monkeypatch):
+    from app.config import settings
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    def _fail_if_ocr_called(*args, **kwargs):
+        raise AssertionError("ocrmypdf must not run when subset exceeds render budget")
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fail_if_ocr_called)
+    monkeypatch.setattr(settings, "max_render_pages", 2)
+
+    pdf_buf = io.BytesIO()
+    c = canvas.Canvas(pdf_buf, pagesize=letter)
+    c.setFont("Helvetica", 12)
+    c.drawString(72, 700, "Digital slide 1")
+    c.showPage()
+    c.setFont("Helvetica", 12)
+    c.drawString(72, 700, "Digital slide 2")
+    c.showPage()
+    c.rect(72, 500, 200, 100, stroke=1, fill=0)
+    c.showPage()
+    c.save()
+
+    response = client.post(
+        "/api/v1/pdf-to-pptx",
+        files={"file": ("mixed.pdf", pdf_buf.getvalue(), PDF_CT)},
+        data={"mode": "editable", "ocr_mode": "auto", "preprocess": "false"},
+    )
+    assert response.status_code == 400, response.text
+    detail = response.json()["detail"].lower()
+    assert "slides" in detail
+    assert "limit is 2" in detail
+
+
+def test_run_inline_ocr_defense_in_depth_enforces_render_budget(tmp_path, monkeypatch):
+    from pypdf import PdfWriter
+
+    from app.config import settings
+    from app.limits import RenderBudgetExceeded
+    from app.tasks.pdf import ocr as ocr_tasks
+    from app.tasks.pdf.inline_ocr import run_inline_ocr
+
+    def _fail_if_ocr_called(*args, **kwargs):
+        raise AssertionError("ocrmypdf must not be invoked when render budget is exceeded")
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fail_if_ocr_called)
+    monkeypatch.setattr(settings, "max_render_pages", 2)
+
+    writer = PdfWriter()
+    for _ in range(3):
+        writer.add_blank_page(width=612, height=792)
+    src = tmp_path / "three_pages.pdf"
+    with open(src, "wb") as f:
+        writer.write(f)
+
+    # Without page_count, run_inline_ocr inspects input_path directly and rejects before OCR.
+    with pytest.raises(RenderBudgetExceeded, match="limit is 2"):
+        with run_inline_ocr(
+            str(src),
+            str(tmp_path),
+            should_run=True,
+            ocr_mode="auto",
+            preprocess=True,
+            language="eng",
+        ):
+            pass
+
+    # A non-default budget unit is reported in the error copy.
+    with pytest.raises(RenderBudgetExceeded, match="slides"):
+        with run_inline_ocr(
+            str(src),
+            str(tmp_path),
+            should_run=True,
+            ocr_mode="auto",
+            preprocess=False,
+            language="eng",
+            budget_unit="slides",
+        ):
+            pass
+
+    # When should_run is False, the render budget is not enforced.
+    with run_inline_ocr(
+        str(src),
+        str(tmp_path),
+        should_run=False,
+        ocr_mode="auto",
+        preprocess=False,
+        language="eng",
+    ) as outcome:
+        assert outcome.source_path == str(src)
+        assert not outcome.ocr_applied

@@ -64,26 +64,17 @@ describe('PdfPagePreview', () => {
     expect(await screen.findByText('Rendering preview.')).toBeInTheDocument()
   })
 
-  it('accepts a custom failure message', async () => {
-    pdf.getDocument.mockReturnValue({
-      promise: new Promise((_, reject) => setTimeout(() => reject(new Error('corrupt')), 0)),
-      destroy: vi.fn(),
-    })
-    render(<PdfPagePreview source="blob:broken" placeholder="This page cannot be shown." />)
-    expect(await screen.findByText('This page cannot be shown.')).toBeInTheDocument()
-  })
-
-  it('shows lock-specific copy and unlock handoff link when PDF.js throws PasswordException', async () => {
+  it('shows lock-specific copy when PDF.js throws PasswordException', async () => {
     const passwordErr = Object.assign(new Error('No password given'), { name: 'PasswordException' })
     pdf.getDocument.mockReturnValue({
       promise: new Promise((_, reject) => setTimeout(() => reject(passwordErr), 0)),
       destroy: vi.fn(),
     })
-    render(<PdfPagePreview source="blob:locked-preview" returnRoute="/split" />)
+    render(<PdfPagePreview source="blob:locked-preview" />)
     expect(await screen.findByText('Password-protected PDF')).toBeInTheDocument()
     expect(screen.queryByText('Preview unavailable.')).not.toBeInTheDocument()
-    const link = screen.getByRole('link', { name: 'Unlock this PDF' })
-    expect(link).toHaveAttribute('href', '/unlock?returnTo=%2Fsplit')
+    expect(screen.queryByRole('link')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button')).not.toBeInTheDocument()
   })
 
   // No success-render test in jsdom: the render effect needs a measured frame

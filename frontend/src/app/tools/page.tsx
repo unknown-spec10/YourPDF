@@ -13,8 +13,8 @@ import {
   MAX_FILE_SIZE_MB,
   MAX_TOTAL_UPLOAD_BYTES,
 } from '@/lib/limits'
+import { AGGREGATE_TOOL_HREFS } from '@/lib/toolRoutes'
 import {
-  AGGREGATE_TOOL_HREFS,
   IMAGE_TOOLS,
   OFFICE_RELATED_PDF_EXPORT_HREFS,
   OFFICE_TOOLS,

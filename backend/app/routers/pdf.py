@@ -1284,7 +1284,7 @@ def protect_pdf(
         try:
             parsed_flag = int(permissions_flag.strip())
         except ValueError as e:
-            raise InvalidRequest("Permissions flag must be a valid integer bitmask.") from e
+            raise InvalidRequest("Permissions settings must be a valid whole number.") from e
         try:
             validate_permissions_flag(parsed_flag)
         except ValueError as e:

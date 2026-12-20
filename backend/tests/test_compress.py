@@ -1186,3 +1186,75 @@ def test_ghostscript_commands_pass_dsafer_in_preset_and_target_modes(tmp_path: P
     for invoked in seen_cmds:
         assert "-dSAFER" in invoked
         assert invoked.index("-dSAFER") < invoked.index("-sDEVICE=pdfwrite")
+
+
+def test_compress_errors_use_plain_copy_and_log_diagnostics(
+    client: TestClient, monkeypatch, caplog
+):
+    """Compression failures log Ghostscript details on the server and return plain user copy."""
+    import subprocess
+
+    import app.tasks.pdf.compress as compress
+
+    original = _image_pdf()
+    banned = ("ghostscript", "gswin64c", "gswin32c", "path", "no such file")
+
+    def _assert_plain(detail: str) -> None:
+        lower = detail.lower()
+        for term in banned:
+            assert term not in lower, f"Leaked {term!r} in {detail!r}"
+
+    # 1. Missing binary in _resolve_ghostscript_binary
+    monkeypatch.delenv("GHOSTSCRIPT_PATH", raising=False)
+    monkeypatch.setattr(compress.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(compress.os.path, "exists", lambda _p: False)
+    with caplog.at_level("ERROR", logger=compress.logger.name):
+        with pytest.raises(compress.DomainError) as excinfo:
+            compress._resolve_ghostscript_binary()
+    _assert_plain(excinfo.value.detail)
+    assert "unavailable" in excinfo.value.detail.lower()
+    assert any("Ghostscript" in rec.message for rec in caplog.records)
+
+    # Restore os.path.exists for API calls below
+    monkeypatch.undo()
+
+    # 2. FileNotFoundError from subprocess does not leak raw str(e)
+    monkeypatch.setattr(compress, "_resolve_ghostscript_binary", lambda: "/missing/gswin64c")
+
+    def raise_fnf(_cmd, timeout):
+        raise FileNotFoundError("[Errno 2] No such file or directory: '/missing/gswin64c'")
+
+    monkeypatch.setattr(compress, "run_tool", raise_fnf)
+    resp_fnf = client.post(
+        "/api/v1/compress",
+        files={"file": ("photo.pdf", original, "application/pdf")},
+        data={"quality": "medium"},
+    )
+    assert resp_fnf.status_code == 400
+    _assert_plain(resp_fnf.json()["detail"])
+    assert "unavailable" in resp_fnf.json()["detail"].lower()
+
+    # 3. CalledProcessError returns plain recovery guidance
+    def raise_cpe(cmd, timeout):
+        raise subprocess.CalledProcessError(1, cmd, stderr="Ghostscript fatal error")
+
+    monkeypatch.setattr(compress, "run_tool", raise_cpe)
+    resp_cpe = client.post(
+        "/api/v1/compress",
+        files={"file": ("photo.pdf", original, "application/pdf")},
+        data={"quality": "medium"},
+    )
+    assert resp_cpe.status_code == 400
+    _assert_plain(resp_cpe.json()["detail"])
+    assert "try again" in resp_cpe.json()["detail"].lower()
+
+    # 4. Empty output returns plain recovery guidance
+    monkeypatch.setattr(compress, "run_tool", lambda _cmd, timeout: None)
+    resp_empty = client.post(
+        "/api/v1/compress",
+        files={"file": ("photo.pdf", original, "application/pdf")},
+        data={"quality": "medium"},
+    )
+    assert resp_empty.status_code == 400
+    _assert_plain(resp_empty.json()["detail"])
+    assert "try again" in resp_empty.json()["detail"].lower()

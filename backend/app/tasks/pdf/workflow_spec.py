@@ -642,7 +642,7 @@ def _normalize_step(step: Any, index: int) -> dict:
         auto_rotate = parse_bool(options.get("auto_rotate"), "ocr.auto_rotate", False, strict=True)
         output_format = validate_ocr_output_format(options.get("output_format"))
         if output_format != "pdf":
-            _fail("ocr.output_format must be pdf in a workflow.")
+            _fail("OCR output format must be pdf in a workflow.")
         cleanup = parse_options(
             mode=options.get("mode"),
             deskew=options.get("deskew"),
@@ -767,7 +767,7 @@ def _normalize_step(step: Any, index: int) -> dict:
     permissions_flag: int | None = None
     if raw_flag is not None:
         if isinstance(raw_flag, bool) or not isinstance(raw_flag, int):
-            _fail("protect.permissions_flag must be an integer bitmask.")
+            _fail("Protect permissions settings must be a valid whole number.")
         try:
             validate_permissions_flag(raw_flag)
         except ValueError as exc:

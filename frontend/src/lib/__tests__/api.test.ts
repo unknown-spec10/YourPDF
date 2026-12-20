@@ -11,6 +11,10 @@ vi.mock('pdfjs-dist', () => ({
 }))
 
 import {
+  getCachedPdfMetadata,
+  setCachedPdfMetadata,
+} from '@/lib/pdfMetadataCache'
+import {
   cancelActiveJob,
   fetchServerPdfPageCount,
   parseFilenameFromDisposition,
@@ -162,6 +166,57 @@ describe('pdfPageCount', () => {
     fetchMock.mockClear()
     pdfjsMock.getDocument.mockClear()
     expect(await pdfPageCount(new Blob(['%PDF-1.4']), controller.signal)).toBeNull()
+    expect(pdfjsMock.getDocument).not.toHaveBeenCalled()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('reuses cached pageCount metadata without calling arrayBuffer, pdfjs-dist, or fetch', async () => {
+    const file = new File(['%PDF-1.4'], 'cached.pdf', { type: 'application/pdf' })
+    const arrayBufferSpy = vi.spyOn(file, 'arrayBuffer')
+    setCachedPdfMetadata(file, { pageCount: 9, isEncrypted: false })
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    expect(await pdfPageCount(file)).toBe(9)
+    expect(arrayBufferSpy).not.toHaveBeenCalled()
+    expect(pdfjsMock.getDocument).not.toHaveBeenCalled()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('returns null immediately for cached encrypted metadata without reading bytes or calling /api/v1/pdf-info', async () => {
+    const file = new File(['%PDF-1.4'], 'locked.pdf', { type: 'application/pdf' })
+    const arrayBufferSpy = vi.spyOn(file, 'arrayBuffer')
+    setCachedPdfMetadata(file, { pageCount: null, isEncrypted: true })
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    expect(await pdfPageCount(file)).toBeNull()
+    expect(arrayBufferSpy).not.toHaveBeenCalled()
+    expect(pdfjsMock.getDocument).not.toHaveBeenCalled()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('records encrypted metadata and skips /api/v1/pdf-info when readLocalPdfPageCount throws PasswordException', async () => {
+    const passwordErr = Object.assign(new Error('No password given'), {
+      name: 'PasswordException',
+    })
+    pdfjsMock.getDocument.mockReturnValueOnce({
+      promise: Promise.reject(passwordErr),
+      destroy: vi.fn().mockResolvedValue(undefined),
+    })
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    const file = new File(['%PDF-1.4'], 'secret.pdf', { type: 'application/pdf' })
+    expect(await pdfPageCount(file)).toBeNull()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(getCachedPdfMetadata(file)).toEqual({ pageCount: null, isEncrypted: true })
+
+    // Second lookup hits metadata cache without calling pdfjs-dist or fetch again.
+    pdfjsMock.getDocument.mockClear()
+    const arrayBufferSpy = vi.spyOn(file, 'arrayBuffer')
+    expect(await pdfPageCount(file)).toBeNull()
+    expect(arrayBufferSpy).not.toHaveBeenCalled()
     expect(pdfjsMock.getDocument).not.toHaveBeenCalled()
     expect(fetchMock).not.toHaveBeenCalled()
   })

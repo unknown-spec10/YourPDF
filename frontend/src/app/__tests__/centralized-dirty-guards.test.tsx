@@ -399,6 +399,77 @@ describe('Centralized ToolShell dirty guards, batch guards, and reset boundaries
     })
   })
 
+  it('marks a completed and downloaded batch dirty again when settings change afterwards', async () => {
+    mocks.pathname = '/protect'
+    mocks.submitJob.mockImplementation(async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'application/pdf' }),
+      blob: async () => new Blob(['%PDF-1.4 done'], { type: PDF_MIME }),
+    }))
+
+    const dispatchBeforeUnload = () => {
+      const event = new Event('beforeunload', { cancelable: true })
+      window.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+
+    const renderShell = (settingValue: string) => (
+      <ToolShell
+        icon={<span />}
+        title="Protect PDF"
+        subtitle="Encrypt"
+        file={null}
+        onFileAccepted={vi.fn()}
+        onReset={vi.fn()}
+        supportsBatch
+        batch={{
+          endpoint: '/api/v1/protect',
+          buildFormData: (f) => {
+            const fd = new FormData()
+            fd.append('file', f)
+            return fd
+          },
+          operation: 'protected',
+        }}
+        onBatchEscalate={vi.fn()}
+        settings={
+          <div>
+            <label htmlFor="post-done-setting">Protect option</label>
+            <input id="post-done-setting" defaultValue={settingValue} />
+          </div>
+        }
+        hasUnsavedChanges
+        job={{
+          isSubmitting: false,
+          isDone: false,
+          isError: false,
+          submitError: null,
+          downloadUrl: null,
+          fileName: null,
+        }}
+        busyMessage="Working"
+        doneTitle="Done"
+        doneBody="Done"
+        downloadLabel="Download"
+        errorTitle="Failed"
+      />
+    )
+
+    const view = render(renderShell('one'))
+    dropFiles([makePdf('one.pdf', 1), makePdf('two.pdf', 2)])
+    await screen.findByTestId('batch-queue')
+    fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+    const downloadLinks = await screen.findAllByRole('link', { name: /Download/i })
+    for (const link of downloadLinks) fireEvent.click(link)
+    await waitFor(() => expect(dispatchBeforeUnload()).toBe(false))
+
+    // A later setting edit must re-activate the dirty guard even though the previous batch was downloaded.
+    view.rerender(renderShell('two'))
+    await waitFor(() => expect(dispatchBeforeUnload()).toBe(true))
+    expect(useAppStore.getState().dirtyWorkspace?.route).toBe('/protect')
+  })
+
   describe('Lossy vs clean batch escalation', () => {
     it('prompts before collapsing distinct per-page rotations on /rotate, and escalates cleanly when uniform', async () => {
       mocks.pathname = '/rotate'

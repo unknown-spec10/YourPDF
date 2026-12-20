@@ -189,7 +189,7 @@ describe('BookmarksPage (/bookmarks)', () => {
     expect(screen.getByDisplayValue('Page 3')).toBeInTheDocument()
   })
 
-  it('shows inline validation and blocks Save Bookmarks when a title is empty or page is out of range', async () => {
+  it('shows inline validation and blocks Save Bookmarks submission when a title is empty or page is out of range', async () => {
     mocks.submitJob.mockResolvedValueOnce(jsonResponse(MOCK_INSPECT_RESPONSE))
 
     render(<BookmarksPage />)
@@ -202,7 +202,7 @@ describe('BookmarksPage (/bookmarks)', () => {
     const saveBtn = screen.getByRole('button', { name: 'Save Bookmarks' })
     expect(saveBtn).toBeDisabled()
 
-    // A real edit enables Save; clearing the title then shows an error and disables it again
+    // A real edit enables Save; clearing the title shows an error while keeping Save clickable for recovery
     fireEvent.change(screen.getByDisplayValue('Executive Summary'), {
       target: { value: 'Executive Summary Updated' },
     })
@@ -211,7 +211,12 @@ describe('BookmarksPage (/bookmarks)', () => {
       target: { value: '   ' },
     })
     expect(screen.getByText(/needs a title/i)).toBeInTheDocument()
-    expect(saveBtn).toBeDisabled()
+    expect(screen.getByTestId('bookmark-validation-summary')).toHaveTextContent('1 issue to fix')
+    expect(saveBtn).not.toBeDisabled()
+
+    fireEvent.click(saveBtn)
+    expect(mocks.submitJob).toHaveBeenCalledTimes(1)
+    expect(document.activeElement).toBe(screen.getByLabelText('Bookmark title 1'))
 
     // Restore title, set out-of-range page
     fireEvent.change(screen.getByLabelText('Bookmark title 1'), {
@@ -220,7 +225,201 @@ describe('BookmarksPage (/bookmarks)', () => {
     const pageInput = screen.getByLabelText('Target page for Executive Summary')
     fireEvent.change(pageInput, { target: { value: '99' } })
     expect(screen.getByText(/between 1 and 24/i)).toBeInTheDocument()
-    expect(saveBtn).toBeDisabled()
+    expect(saveBtn).not.toBeDisabled()
+
+    fireEvent.click(saveBtn)
+    expect(mocks.submitJob).toHaveBeenCalledTimes(1)
+    expect(document.activeElement).toBe(pageInput)
+  })
+
+  it('shows collapsed error badges and expands, scrolls, and focuses hidden invalid rows on Save or footer summary action', async () => {
+    mocks.submitJob.mockResolvedValueOnce(jsonResponse(MOCK_INSPECT_RESPONSE))
+
+    render(<BookmarksPage />)
+    uploadSamplePdf()
+
+    await waitFor(() => {
+      expect(screen.getByDisplayValue('Q4 Revenue Breakdown')).toBeInTheDocument()
+    })
+
+    // Invalidate the child bookmark, then collapse its parent
+    const childTitleInput = screen.getByDisplayValue('Q4 Revenue Breakdown')
+    fireEvent.change(childTitleInput, { target: { value: '   ' } })
+
+    const financialRow = screen
+      .getByDisplayValue('Financial Results')
+      .closest('[data-testid="bookmark-row"]') as HTMLElement
+    fireEvent.click(within(financialRow).getByRole('button', { name: 'Collapse section' }))
+
+    // Child row is hidden, collapsed parent displays accessible error badge, footer summary appears
+    expect(screen.queryByLabelText('Bookmark title 3')).not.toBeInTheDocument()
+    const badge = within(financialRow).getByTestId('collapsed-error-badge')
+    expect(badge).toHaveTextContent('1')
+    expect(badge).toHaveAttribute('aria-label', '1 error in collapsed section')
+    expect(screen.getByTestId('bookmark-validation-summary')).toHaveTextContent('1 issue to fix')
+
+    // Clicking Save Bookmarks expands collapsed ancestors, focuses the invalid input, and blocks submission
+    const saveBtn = screen.getByRole('button', { name: 'Save Bookmarks' })
+    expect(saveBtn).not.toBeDisabled()
+    fireEvent.click(saveBtn)
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Bookmark title 3')).toBeInTheDocument()
+    })
+    expect(document.activeElement).toBe(screen.getByLabelText('Bookmark title 3'))
+    expect(
+      screen
+        .getAllByRole('alert')
+        .some((el) => /Bookmark #3 needs a title/i.test(el.textContent ?? '')),
+    ).toBe(true)
+    expect(mocks.submitJob).toHaveBeenCalledTimes(1)
+
+    // Re-collapse and verify footer "Jump to issue" button also expands and focuses the invalid input
+    fireEvent.click(within(financialRow).getByRole('button', { name: 'Collapse section' }))
+    expect(screen.queryByLabelText('Bookmark title 3')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /Jump to issue/i }))
+    await waitFor(() => {
+      expect(screen.getByLabelText('Bookmark title 3')).toBeInTheDocument()
+    })
+    expect(document.activeElement).toBe(screen.getByLabelText('Bookmark title 3'))
+  })
+
+  it('holds an empty page input draft while focused without showing an inline error until blur or save', async () => {
+    mocks.submitJob.mockResolvedValueOnce(jsonResponse(MOCK_INSPECT_RESPONSE))
+
+    render(<BookmarksPage />)
+    uploadSamplePdf()
+
+    await waitFor(() => {
+      expect(screen.getByDisplayValue('Executive Summary')).toBeInTheDocument()
+    })
+
+    const pageInput = screen.getByLabelText('Target page for Executive Summary') as HTMLInputElement
+    fireEvent.focus(pageInput)
+    fireEvent.change(pageInput, { target: { value: '' } })
+
+    // While focused with an empty draft, no inline error should render or shift row height
+    expect(pageInput.value).toBe('')
+    expect(screen.queryByText(/between 1 and 24/i)).not.toBeInTheDocument()
+
+    // Retyping a valid page number commits cleanly without ever showing an error
+    fireEvent.change(pageInput, { target: { value: '7' } })
+    expect(pageInput.value).toBe('7')
+    expect(screen.getByTestId('preview-page-indicator')).toHaveTextContent('Page 7 of 24')
+    expect(screen.queryByText(/between 1 and 24/i)).not.toBeInTheDocument()
+
+    // Clearing again and blurring commits the invalid empty value and shows the inline error
+    fireEvent.change(pageInput, { target: { value: '' } })
+    expect(screen.queryByText(/between 1 and 24/i)).not.toBeInTheDocument()
+    fireEvent.blur(pageInput)
+    expect(screen.getByText(/between 1 and 24/i)).toBeInTheDocument()
+
+    // Clearing a page input and clicking Save Bookmarks directly commits the draft and blocks save
+    fireEvent.change(pageInput, { target: { value: '3' } })
+    expect(screen.queryByText(/between 1 and 24/i)).not.toBeInTheDocument()
+    fireEvent.change(pageInput, { target: { value: '' } })
+    expect(screen.queryByText(/between 1 and 24/i)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Save Bookmarks' }))
+    expect(screen.getAllByText(/between 1 and 24/i).length).toBeGreaterThanOrEqual(1)
+    expect(mocks.submitJob).toHaveBeenCalledTimes(1)
+  })
+
+  it('scopes drag initiation to the grip handle, ignores descendant dragOver, and avoids undo history pollution on no-op drops', async () => {
+    mocks.submitJob.mockResolvedValueOnce(jsonResponse(MOCK_INSPECT_RESPONSE))
+
+    render(<BookmarksPage />)
+    uploadSamplePdf()
+
+    await waitFor(() => {
+      expect(screen.getByTestId('bookmark-count')).toHaveTextContent('4 bookmarks')
+    })
+
+    const rows = screen.getAllByTestId('bookmark-row')
+    const handles = screen.getAllByTestId('bookmark-drag-handle')
+    expect(rows).toHaveLength(4)
+    expect(handles).toHaveLength(4)
+
+    // Outer rows are not draggable; grip handles are draggable
+    for (const row of rows) {
+      expect(row).not.toHaveAttribute('draggable')
+    }
+    for (const handle of handles) {
+      expect(handle).toHaveAttribute('draggable', 'true')
+    }
+
+    // Dragging inside title or page inputs does not trigger row dragStart
+    const titleInput = screen.getByDisplayValue('Financial Results')
+    const pageInput = screen.getByLabelText('Target page for Financial Results')
+    const noopTransfer = {
+      effectAllowed: '',
+      dropEffect: '',
+      setData: vi.fn(),
+      setDragImage: vi.fn(),
+    }
+    fireEvent.dragStart(titleInput, { dataTransfer: noopTransfer })
+    fireEvent.dragStart(pageInput, { dataTransfer: noopTransfer })
+    expect(noopTransfer.setData).not.toHaveBeenCalled()
+    expect(rows[1].className).not.toContain('opacity-50')
+
+    // Dragging the grip handle starts drag and sets the full row as drag image
+    const dragTransfer = {
+      effectAllowed: '',
+      dropEffect: '',
+      setData: vi.fn(),
+      setDragImage: vi.fn(),
+    }
+    fireEvent.dragStart(handles[1], { dataTransfer: dragTransfer })
+    expect(dragTransfer.setData).toHaveBeenCalledWith('text/plain', '1')
+    expect(dragTransfer.setDragImage).toHaveBeenCalledWith(rows[1], expect.any(Number), expect.any(Number))
+    expect(rows[1].className).toContain('opacity-50')
+
+    // Hovering over self or descendant (index 2: Q4 Revenue Breakdown) does not allow drop or highlight dropInside
+    const childDragOver = new Event('dragover', { bubbles: true, cancelable: true })
+    Object.defineProperty(childDragOver, 'dataTransfer', { value: dragTransfer })
+    rows[2].dispatchEvent(childDragOver)
+    expect(childDragOver.defaultPrevented).toBe(false)
+    expect(rows[2].className).not.toContain('bg-accent-subtle')
+
+    // Dropping onto descendant leaves Undo disabled (zero history snapshots pushed)
+    fireEvent.drop(rows[2], { dataTransfer: dragTransfer })
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeDisabled()
+
+    // Dragging Appendix (index 3) via its grip handle and dropping before Executive Summary (index 0) reorders it
+    const reorderTransfer = {
+      effectAllowed: '',
+      dropEffect: '',
+      setData: vi.fn(),
+      setDragImage: vi.fn(),
+    }
+    vi.spyOn(rows[0], 'getBoundingClientRect').mockReturnValue({
+      top: 0,
+      bottom: 40,
+      left: 0,
+      right: 300,
+      width: 300,
+      height: 40,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    })
+    fireEvent.dragStart(handles[3], { dataTransfer: reorderTransfer })
+    const beforeDragOver = new Event('dragover', { bubbles: true, cancelable: true })
+    Object.defineProperty(beforeDragOver, 'clientY', { value: 2 })
+    Object.defineProperty(beforeDragOver, 'dataTransfer', { value: reorderTransfer })
+    fireEvent(rows[0], beforeDragOver)
+    fireEvent.drop(rows[0], { dataTransfer: reorderTransfer })
+
+    const reorderedTitles = screen
+      .getAllByLabelText(/^Bookmark title \d+$/)
+      .map((input) => (input as HTMLInputElement).value)
+    expect(reorderedTitles).toEqual([
+      'Appendix',
+      'Executive Summary',
+      'Financial Results',
+      'Q4 Revenue Breakdown',
+    ])
+    expect(screen.getByRole('button', { name: 'Undo' })).not.toBeDisabled()
   })
 
   it('displays signature warning on signed PDFs and submits serialized bookmarks on Save', async () => {

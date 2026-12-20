@@ -91,6 +91,54 @@ export function isHiddenByCollapse(
   return false
 }
 
+export function getBookmarkAncestorIds(
+  items: readonly BookmarkItem[],
+  index: number,
+): string[] {
+  if (index <= 0 || index >= items.length) return []
+  const ancestors: string[] = []
+  let requiredLevel = items[index].level
+  for (let i = index - 1; i >= 0; i -= 1) {
+    if (items[i].level < requiredLevel) {
+      ancestors.push(items[i].id)
+      requiredLevel = items[i].level
+      if (requiredLevel <= 1) break
+    }
+  }
+  return ancestors
+}
+
+export function getHiddenDescendantErrorCounts(
+  items: readonly BookmarkItem[],
+  collapsedIds: ReadonlySet<string>,
+  issues: readonly BookmarkValidationIssue[],
+): Map<string, number> {
+  const counts = new Map<string, number>()
+  if (collapsedIds.size === 0 || issues.length === 0) return counts
+
+  const issueCountById = new Map<string, number>()
+  for (const issue of issues) {
+    if (!issue.id) continue
+    issueCountById.set(issue.id, (issueCountById.get(issue.id) ?? 0) + 1)
+  }
+  if (issueCountById.size === 0) return counts
+
+  for (let i = 0; i < items.length; i += 1) {
+    const parent = items[i]
+    if (!collapsedIds.has(parent.id)) continue
+    const end = getSubtreeEndIndex(items, i)
+    let hiddenCount = 0
+    for (let j = i + 1; j < end; j += 1) {
+      hiddenCount += issueCountById.get(items[j].id) ?? 0
+    }
+    if (hiddenCount > 0) {
+      counts.set(parent.id, hiddenCount)
+    }
+  }
+
+  return counts
+}
+
 export function canIndentBookmark(items: readonly BookmarkItem[], index: number): boolean {
   return index > 0 && index < items.length && items[index].level <= items[index - 1].level
 }
@@ -229,11 +277,11 @@ export function moveBookmarkSubtree(
     toIndex < 0 ||
     toIndex >= items.length
   ) {
-    return [...items]
+    return items as BookmarkItem[]
   }
   const fromEnd = getSubtreeEndIndex(items, fromIndex)
   if (toIndex >= fromIndex && toIndex < fromEnd) {
-    return [...items]
+    return items as BookmarkItem[]
   }
 
   const targetId = items[toIndex].id
@@ -243,7 +291,7 @@ export function moveBookmarkSubtree(
 
   const remaining = [...items.slice(0, fromIndex), ...items.slice(fromEnd)]
   const newTargetIndex = remaining.findIndex((item) => item.id === targetId)
-  if (newTargetIndex === -1) return [...items]
+  if (newTargetIndex === -1) return items as BookmarkItem[]
 
   let insertAt: number
   let desiredRootLevel: number
@@ -270,7 +318,20 @@ export function moveBookmarkSubtree(
     ...adjustedMoved,
     ...remaining.slice(insertAt),
   ]
-  return normalizeBookmarkLevels(combined)
+  const normalized = normalizeBookmarkLevels(combined)
+  const isUnchanged =
+    normalized.length === items.length &&
+    normalized.every(
+      (item, i) =>
+        item.id === items[i].id &&
+        item.level === items[i].level &&
+        item.title === items[i].title &&
+        item.page === items[i].page,
+    )
+  if (isUnchanged) {
+    return items as BookmarkItem[]
+  }
+  return normalized
 }
 
 export function generatePerPageBookmarks(

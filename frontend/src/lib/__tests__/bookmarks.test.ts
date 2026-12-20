@@ -9,6 +9,8 @@ import {
   canMoveBookmarkUp,
   deleteBookmarkSubtree,
   generatePerPageBookmarks,
+  getBookmarkAncestorIds,
+  getHiddenDescendantErrorCounts,
   indentBookmark,
   isHiddenByCollapse,
   moveBookmarkDown,
@@ -113,17 +115,41 @@ describe('bookmarks tree utilities', () => {
     expect(movedInside.map((i) => i.id)).toEqual(['1', '5', '2', '3', '4'])
     expect(movedInside[1].level).toBe(2)
 
-    // Dropping parent (index 1) onto its own child (index 2) is a no-op
-    const noop = moveBookmarkSubtree(SAMPLE, 1, 2, 'inside')
-    expect(noop.map((i) => i.id)).toEqual(SAMPLE.map((i) => i.id))
+    // Dropping parent (index 1) onto itself, its own child (index 2), out-of-bounds, or no-op position returns the exact original reference
+    expect(moveBookmarkSubtree(SAMPLE, 1, 1, 'after')).toBe(SAMPLE)
+    expect(moveBookmarkSubtree(SAMPLE, 1, 2, 'inside')).toBe(SAMPLE)
+    expect(moveBookmarkSubtree(SAMPLE, 1, 3, 'before')).toBe(SAMPLE)
+    expect(moveBookmarkSubtree(SAMPLE, -1, 0, 'after')).toBe(SAMPLE)
+    expect(moveBookmarkSubtree(SAMPLE, 0, 99, 'after')).toBe(SAMPLE)
+    expect(moveBookmarkSubtree(SAMPLE, 1, 0, 'after')).toBe(SAMPLE)
+    expect(moveBookmarkSubtree(SAMPLE, 4, 1, 'after')).toBe(SAMPLE)
   })
 
-  it('tracks collapse visibility for nested descendants', () => {
+  it('tracks collapse visibility, ancestor chains, and hidden descendant error counts', () => {
     const collapsed = new Set(['2'])
     expect(isHiddenByCollapse(SAMPLE, 1, collapsed)).toBe(false)
     expect(isHiddenByCollapse(SAMPLE, 2, collapsed)).toBe(true)
     expect(isHiddenByCollapse(SAMPLE, 3, collapsed)).toBe(true)
     expect(isHiddenByCollapse(SAMPLE, 4, collapsed)).toBe(false)
+
+    const nested: BookmarkItem[] = [
+      { id: '1', level: 1, title: 'Part 1', page: 1 },
+      { id: '2', level: 2, title: 'Chapter 1', page: 2 },
+      { id: '3', level: 3, title: '   ', page: 99 },
+      { id: '4', level: 2, title: '', page: 3 },
+      { id: '5', level: 1, title: 'Part 2', page: 4 },
+    ]
+    expect(getBookmarkAncestorIds(nested, 0)).toEqual([])
+    expect(getBookmarkAncestorIds(nested, 2)).toEqual(['2', '1'])
+
+    const issues = validateBookmarks(nested, 10)
+    // id '3' has 2 issues (empty title + out-of-range page), id '4' has 1 issue (empty title)
+    const collapsedOuter = getHiddenDescendantErrorCounts(nested, new Set(['1']), issues)
+    expect(collapsedOuter.get('1')).toBe(3)
+    expect(collapsedOuter.has('5')).toBe(false)
+
+    const collapsedInner = getHiddenDescendantErrorCounts(nested, new Set(['2']), issues)
+    expect(collapsedInner.get('2')).toBe(2)
   })
 
   it('generates per-page bookmarks capped at MAX_BOOKMARKS', () => {

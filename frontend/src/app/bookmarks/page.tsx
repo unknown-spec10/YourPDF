@@ -43,6 +43,9 @@ import {
   canOutdentBookmark,
   deleteBookmarkSubtree,
   generatePerPageBookmarks,
+  getBookmarkAncestorIds,
+  getHiddenDescendantErrorCounts,
+  getSubtreeEndIndex,
   hasBookmarkChildren,
   indentBookmark,
   isHiddenByCollapse,
@@ -55,6 +58,7 @@ import {
   validateBookmarks,
   type BookmarkInspectResponse,
   type BookmarkItem,
+  type BookmarkValidationIssue,
   type DropPosition,
 } from '@/lib/bookmarks'
 import { networkErrorMessage, parseJobError } from '@/lib/job-errors'
@@ -106,12 +110,20 @@ export default function BookmarksPage() {
     null,
   )
   const [submitValidationError, setSubmitValidationError] = useState<string | null>(null)
+  const [pageDraft, setPageDraft] = useState<{ id: string; value: string } | null>(null)
+  const [focusRequestSeq, setFocusRequestSeq] = useState(0)
 
   const inspectAbortRef = useRef<AbortController | null>(null)
   const nextIdRef = useRef(1)
   const autoMenuRef = useRef<HTMLDivElement>(null)
   const lastEditKeyRef = useRef<string | null>(null)
+  const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map())
   const titleInputRefs = useRef<Map<string, HTMLInputElement>>(new Map())
+  const pageInputRefs = useRef<Map<string, HTMLInputElement>>(new Map())
+  const pendingFocusIssueRef = useRef<{
+    id: string
+    field: BookmarkValidationIssue['field']
+  } | null>(null)
 
   const items = history.present
   const canUndo = history.past.length > 0
@@ -148,6 +160,7 @@ export default function BookmarksPage() {
 
   const handleUndo = useCallback(() => {
     lastEditKeyRef.current = null
+    setPageDraft(null)
     setHistory((prev) => {
       if (prev.past.length === 0) return prev
       const previous = prev.past[prev.past.length - 1]
@@ -162,6 +175,7 @@ export default function BookmarksPage() {
 
   const handleRedo = useCallback(() => {
     lastEditKeyRef.current = null
+    setPageDraft(null)
     setHistory((prev) => {
       if (prev.future.length === 0) return prev
       const [next, ...rest] = prev.future
@@ -185,6 +199,7 @@ export default function BookmarksPage() {
       setInspectErrorCode(null)
       setInspectData(null)
       setSubmitValidationError(null)
+      setPageDraft(null)
       setAutoMenuOpen(false)
       setZoomOpen(false)
       setCollapsedIds(new Set())
@@ -312,6 +327,7 @@ export default function BookmarksPage() {
     setZoomOpen(false)
     setAutoMenuOpen(false)
     setSubmitValidationError(null)
+    setPageDraft(null)
     lastEditKeyRef.current = null
     job.reset()
   }, [job])
@@ -348,15 +364,98 @@ export default function BookmarksPage() {
     return map
   }, [validationIssues])
 
+  const rowValidationIssues = useMemo(
+    () => validationIssues.filter((issue) => issue.id !== null),
+    [validationIssues],
+  )
+
+  const hiddenErrorCounts = useMemo(
+    () => getHiddenDescendantErrorCounts(items, collapsedIds, validationIssues),
+    [items, collapsedIds, validationIssues],
+  )
+
+  const hasPendingPageDraft = useMemo(() => {
+    if (!pageDraft) return false
+    const item = items.find((entry) => entry.id === pageDraft.id)
+    if (!item) return false
+    return pageDraft.value.trim() !== String(item.page)
+  }, [items, pageDraft])
+
   const hasChanges = useMemo(
-    () => bookmarksSignature(items) !== initialSignature,
-    [items, initialSignature],
+    () => bookmarksSignature(items) !== initialSignature || hasPendingPageDraft,
+    [items, initialSignature, hasPendingPageDraft],
   )
 
   const hasUnsavedChanges = useMemo(
     () => Boolean(inspectData) && hasChanges && !job.isDone,
     [inspectData, hasChanges, job.isDone],
   )
+
+  useEffect(() => {
+    const target = pendingFocusIssueRef.current
+    if (!target) return
+    const row = rowRefs.current.get(target.id)
+    const input =
+      target.field === 'page'
+        ? pageInputRefs.current.get(target.id)
+        : titleInputRefs.current.get(target.id)
+    if (!row && !input) return
+    pendingFocusIssueRef.current = null
+    row?.scrollIntoView?.({ block: 'nearest' })
+    if (input) {
+      input.focus()
+      if (target.field !== 'page' && typeof input.select === 'function') {
+        input.select()
+      }
+    }
+  }, [focusRequestSeq, collapsedIds, items])
+
+  const focusValidationIssue = useCallback(
+    (issue: BookmarkValidationIssue, sourceItems: readonly BookmarkItem[] = items) => {
+      if (!issue.id) return
+      const idx = sourceItems.findIndex((entry) => entry.id === issue.id)
+      if (idx === -1) return
+      const ancestors = getBookmarkAncestorIds(sourceItems, idx)
+      if (ancestors.length > 0) {
+        setCollapsedIds((prev) => {
+          let changed = false
+          for (const ancestorId of ancestors) {
+            if (prev.has(ancestorId)) {
+              changed = true
+              break
+            }
+          }
+          if (!changed) return prev
+          const copy = new Set(prev)
+          for (const ancestorId of ancestors) {
+            copy.delete(ancestorId)
+          }
+          return copy
+        })
+      }
+      setSelectedId(issue.id)
+      pendingFocusIssueRef.current = { id: issue.id, field: issue.field }
+      setFocusRequestSeq((seq) => seq + 1)
+    },
+    [items],
+  )
+
+  const handleJumpToNextIssue = useCallback(() => {
+    if (rowValidationIssues.length === 0) return
+    const currentIdx = rowValidationIssues.findIndex((issue) => issue.id === selectedId)
+    let targetIssue: BookmarkValidationIssue
+    if (currentIdx === -1) {
+      targetIssue = rowValidationIssues[0]
+    } else {
+      const selectedItemIdx = items.findIndex((entry) => entry.id === selectedId)
+      if (selectedItemIdx !== -1 && isHiddenByCollapse(items, selectedItemIdx, collapsedIds)) {
+        targetIssue = rowValidationIssues[currentIdx]
+      } else {
+        targetIssue = rowValidationIssues[(currentIdx + 1) % rowValidationIssues.length]
+      }
+    }
+    focusValidationIssue(targetIssue)
+  }, [collapsedIds, focusValidationIssue, items, rowValidationIssues, selectedId])
 
   const focusBookmarkTitle = useCallback((id: string) => {
     requestAnimationFrame(() => {
@@ -452,6 +551,29 @@ export default function BookmarksPage() {
     [items, numPages, pushHistory],
   )
 
+  const handlePageInputChange = useCallback(
+    (id: string, rawValue: string) => {
+      if (rawValue.trim() === '') {
+        setPageDraft({ id, value: rawValue })
+        setSubmitValidationError(null)
+        return
+      }
+      setPageDraft((prev) => (prev?.id === id ? null : prev))
+      handleUpdatePage(id, rawValue)
+    },
+    [handleUpdatePage],
+  )
+
+  const handlePageInputBlur = useCallback(
+    (id: string) => {
+      if (pageDraft?.id !== id) return
+      const draftValue = pageDraft.value
+      setPageDraft(null)
+      handleUpdatePage(id, draftValue)
+    },
+    [handleUpdatePage, pageDraft],
+  )
+
   const handleIndent = useCallback(
     (index: number) => {
       const next = indentBookmark(items, index)
@@ -486,6 +608,7 @@ export default function BookmarksPage() {
 
   const handleDelete = useCallback(
     (index: number) => {
+      setPageDraft(null)
       const next = deleteBookmarkSubtree(items, index)
       pushHistory(next)
       if (next.length === 0) {
@@ -500,6 +623,7 @@ export default function BookmarksPage() {
 
   const handleClearAll = useCallback(() => {
     if (items.length === 0) return
+    setPageDraft(null)
     pushHistory([])
     setSelectedId(null)
     setCollapsedIds(new Set())
@@ -516,6 +640,7 @@ export default function BookmarksPage() {
 
   const handleAutoGenerateHeadings = useCallback(() => {
     setAutoMenuOpen(false)
+    setPageDraft(null)
     const detected = inspectData?.detected_headings ?? []
     if (detected.length === 0) return
     const generated = normalizeBookmarkLevels(
@@ -536,6 +661,7 @@ export default function BookmarksPage() {
 
   const handleAutoGeneratePerPage = useCallback(() => {
     setAutoMenuOpen(false)
+    setPageDraft(null)
     const generated = generatePerPageBookmarks(numPages, createId)
     pushHistory(generated)
     setCollapsedIds(new Set())
@@ -545,16 +671,32 @@ export default function BookmarksPage() {
     }
   }, [numPages, createId, pushHistory])
 
-  const handleDragStart = (event: DragEvent<HTMLDivElement>, index: number) => {
+  const handleDragStart = (event: DragEvent<HTMLElement>, index: number, id: string) => {
     setDragIndex(index)
-    event.dataTransfer.effectAllowed = 'move'
-    event.dataTransfer.setData('text/plain', String(index))
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'move'
+      event.dataTransfer.setData('text/plain', String(index))
+      const rowEl = rowRefs.current.get(id)
+      if (rowEl && typeof event.dataTransfer.setDragImage === 'function') {
+        const rect = rowEl.getBoundingClientRect()
+        const offsetX = Math.max(0, Math.min(rect.width, event.clientX - rect.left))
+        const offsetY = Math.max(0, Math.min(rect.height, event.clientY - rect.top))
+        event.dataTransfer.setDragImage(rowEl, offsetX, offsetY)
+      }
+    }
   }
 
   const handleDragOver = (event: DragEvent<HTMLDivElement>, index: number) => {
-    if (dragIndex === null || dragIndex === index) return
+    if (dragIndex === null) return
+    const dragSubtreeEnd = getSubtreeEndIndex(items, dragIndex)
+    if (index >= dragIndex && index < dragSubtreeEnd) {
+      setDropTarget((prev) => (prev === null ? prev : null))
+      return
+    }
     event.preventDefault()
-    event.dataTransfer.dropEffect = 'move'
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = 'move'
+    }
     const rect = event.currentTarget.getBoundingClientRect()
     const ratio = rect.height > 0 ? (event.clientY - rect.top) / rect.height : 0.5
     let position: DropPosition = 'inside'
@@ -571,7 +713,7 @@ export default function BookmarksPage() {
     const position =
       dropTarget && dropTarget.index === targetIndex ? dropTarget.position : 'after'
     const next = moveBookmarkSubtree(items, dragIndex, targetIndex, position)
-    if (next !== items) {
+    if (next !== items && bookmarksSignature(next) !== bookmarksSignature(items)) {
       pushHistory(next)
       if (position === 'inside' && items[targetIndex]) {
         const parentId = items[targetIndex].id
@@ -594,12 +736,34 @@ export default function BookmarksPage() {
 
   const handleSave = async () => {
     if (!file || isInspecting || !inspectData || !hasChanges) return
-    if (validationIssues.length > 0) {
-      setSubmitValidationError(validationIssues[0].message)
+    let effectiveItems = items
+    if (pageDraft) {
+      const parsed = Number.parseInt(pageDraft.value, 10)
+      const nextPage = Number.isNaN(parsed) ? 0 : parsed
+      effectiveItems = items.map((item) =>
+        item.id === pageDraft.id ? { ...item, page: nextPage } : item,
+      )
+      setPageDraft(null)
+      if (bookmarksSignature(effectiveItems) !== bookmarksSignature(items)) {
+        pushHistory(effectiveItems, `page:${pageDraft.id}`)
+      }
+    }
+    const effectiveIssues = validateBookmarks(effectiveItems, numPages)
+    if (effectiveIssues.length > 0) {
+      const firstIssue = effectiveIssues[0]
+      setSubmitValidationError(
+        effectiveIssues.length === 1
+          ? firstIssue.message
+          : `Fix ${effectiveIssues.length} bookmark issues before saving. ${firstIssue.message}`,
+      )
+      const firstRowIssue = effectiveIssues.find((issue) => issue.id !== null)
+      if (firstRowIssue) {
+        focusValidationIssue(firstRowIssue, effectiveItems)
+      }
       return
     }
     setSubmitValidationError(null)
-    const serialized = serializeBookmarksForApi(items)
+    const serialized = serializeBookmarksForApi(effectiveItems)
     await job.submit({
       file,
       bookmarks: JSON.stringify(serialized),
@@ -626,6 +790,13 @@ export default function BookmarksPage() {
 
   const detectedHeadingCount = inspectData?.detected_headings?.length ?? 0
   const countIssue = validationIssues.find((issue) => issue.field === 'count')
+  const activeValidationSummary = useMemo(() => {
+    if (validationIssues.length === 0) return null
+    if (countIssue) return countIssue.message
+    return validationIssues.length === 1
+      ? '1 bookmark validation issue to fix before saving.'
+      : `${validationIssues.length} bookmark validation issues to fix before saving.`
+  }, [countIssue, validationIssues.length])
 
   return (
     <ToolShell
@@ -638,7 +809,7 @@ export default function BookmarksPage() {
       onRetry={handleRetry}
       fileMeta={fileMeta}
       job={effectiveJob}
-      validationError={submitValidationError ?? countIssue?.message ?? null}
+      validationError={submitValidationError ?? activeValidationSummary}
       hasUnsavedChanges={hasUnsavedChanges}
       onEscapeOverlay={() => {
         if (autoMenuOpen) {
@@ -832,6 +1003,8 @@ export default function BookmarksPage() {
                     const canMoveDown = canMoveBookmarkDown(items, index)
                     const rowIssues = issuesById.get(item.id) ?? []
                     const hasRowError = rowIssues.length > 0
+                    const hiddenErrorCount = isCollapsed ? (hiddenErrorCounts.get(item.id) ?? 0) : 0
+                    const hasHiddenDescendantErrors = hiddenErrorCount > 0
                     const isDropHere = dropTarget?.index === index
                     const dropBefore = isDropHere && dropTarget.position === 'before'
                     const dropAfter = isDropHere && dropTarget.position === 'after'
@@ -843,11 +1016,12 @@ export default function BookmarksPage() {
                           <div className="pointer-events-none absolute -top-0.5 left-2 right-2 z-10 h-0.5 rounded-full bg-accent" />
                         )}
                         <div
-                          draggable
-                          onDragStart={(e) => handleDragStart(e, index)}
+                          ref={(el) => {
+                            if (el) rowRefs.current.set(item.id, el)
+                            else rowRefs.current.delete(item.id)
+                          }}
                           onDragOver={(e) => handleDragOver(e, index)}
                           onDrop={(e) => handleDrop(e, index)}
-                          onDragEnd={handleDragEnd}
                           onClick={() => selectBookmark(item)}
                           onKeyDown={(e) => {
                             if (!e.altKey) return
@@ -868,7 +1042,7 @@ export default function BookmarksPage() {
                           } ${
                             dropInside
                               ? 'border-accent bg-accent-subtle'
-                              : hasRowError
+                              : hasRowError || hasHiddenDescendantErrors
                                 ? 'border-danger/70 bg-danger-subtle/50'
                                 : isSelected
                                   ? 'border-accent bg-surface-2'
@@ -876,9 +1050,14 @@ export default function BookmarksPage() {
                           }`}
                         >
                           <span
+                            draggable
+                            data-testid="bookmark-drag-handle"
+                            onDragStart={(e) => handleDragStart(e, index, item.id)}
+                            onDragEnd={handleDragEnd}
+                            onClick={(e) => e.stopPropagation()}
                             aria-hidden="true"
                             title="Drag to reorder or nest"
-                            className={`shrink-0 cursor-grab transition-opacity ${
+                            className={`shrink-0 cursor-grab active:cursor-grabbing transition-opacity ${
                               isSelected
                                 ? 'text-accent-text opacity-100'
                                 : 'text-muted opacity-50 group-hover:opacity-100'
@@ -924,6 +1103,19 @@ export default function BookmarksPage() {
                               isSelected || hasChildren ? 'font-medium' : 'font-normal'
                             }`}
                           />
+
+                          {hasHiddenDescendantErrors && (
+                            <span
+                              data-testid="collapsed-error-badge"
+                              role="status"
+                              aria-label={`${hiddenErrorCount} ${hiddenErrorCount === 1 ? 'error' : 'errors'} in collapsed section`}
+                              title={`${hiddenErrorCount} ${hiddenErrorCount === 1 ? 'error' : 'errors'} in collapsed section`}
+                              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-danger/40 bg-danger-subtle px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-danger"
+                            >
+                              <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                              <span>{hiddenErrorCount}</span>
+                            </span>
+                          )}
 
                           <div
                             className={`flex items-center gap-0.5 shrink-0 transition-opacity ${
@@ -1025,13 +1217,24 @@ export default function BookmarksPage() {
                           >
                             <span className="select-none">p.</span>
                             <input
+                              ref={(el) => {
+                                if (el) pageInputRefs.current.set(item.id, el)
+                                else pageInputRefs.current.delete(item.id)
+                              }}
                               type="number"
                               min={1}
                               max={numPages}
                               aria-label={`Target page for ${item.title || `bookmark ${index + 1}`}`}
-                              value={item.page > 0 ? item.page : ''}
+                              value={
+                                pageDraft?.id === item.id
+                                  ? pageDraft.value
+                                  : item.page > 0
+                                    ? item.page
+                                    : ''
+                              }
                               onFocus={() => selectBookmark(item)}
-                              onChange={(e) => handleUpdatePage(item.id, e.target.value)}
+                              onChange={(e) => handlePageInputChange(item.id, e.target.value)}
+                              onBlur={() => handlePageInputBlur(item.id)}
                               className="w-7 bg-transparent text-center font-mono text-xs tabular-nums text-inherit focus:outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                             />
                           </label>
@@ -1054,6 +1257,31 @@ export default function BookmarksPage() {
               </ScrollableRegion>
 
               {/* Footer Bar */}
+              {validationIssues.length > 0 && (
+                <div
+                  role="status"
+                  data-testid="bookmark-validation-summary"
+                  className="flex items-center justify-between gap-2 border-t border-danger/30 bg-danger-subtle/60 px-4 py-2 text-xs text-danger"
+                >
+                  <span className="inline-flex items-center gap-1.5 font-medium">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>
+                      {validationIssues.length === 1
+                        ? '1 issue to fix'
+                        : `${validationIssues.length} issues to fix`}
+                    </span>
+                  </span>
+                  {rowValidationIssues.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleJumpToNextIssue}
+                      className="shrink-0 rounded-md border border-danger/40 bg-background/80 px-2.5 py-1 text-xs font-medium text-danger transition-colors hover:bg-background cursor-pointer"
+                    >
+                      {rowValidationIssues.length === 1 ? 'Jump to issue' : 'Next issue'}
+                    </button>
+                  )}
+                </div>
+              )}
               <div className="flex items-center justify-between gap-2 border-t border-border bg-surface-2/40 px-4 py-3">
                 <button
                   type="button"
@@ -1066,12 +1294,7 @@ export default function BookmarksPage() {
                 <button
                   type="button"
                   onClick={() => void handleSave()}
-                  disabled={
-                    isInspecting ||
-                    !inspectData ||
-                    !hasChanges ||
-                    validationIssues.length > 0
-                  }
+                  disabled={isInspecting || !inspectData || !hasChanges}
                   className="inline-flex items-center justify-center rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-foreground transition-colors hover:bg-accent-hover disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                 >
                   Save Bookmarks

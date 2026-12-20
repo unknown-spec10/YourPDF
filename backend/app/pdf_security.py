@@ -6,6 +6,7 @@ from pypdf import PdfReader, PdfWriter
 from pypdf.constants import UserAccessPermissions
 from pypdf.errors import WrongPasswordError
 
+from app.limits import validate_source_pages
 from app.pdf_signatures import has_digital_signature_reader
 
 
@@ -29,12 +30,12 @@ _ALL_DOCUMENT_PERMISSIONS = int(UserAccessPermissions.all())
 def validate_permissions_flag(permissions_flag: int) -> UserAccessPermissions:
     """Validate an integer PDF permissions bitmask and return UserAccessPermissions."""
     if isinstance(permissions_flag, bool) or not isinstance(permissions_flag, int):
-        raise ValueError("Permissions flag must be an integer bitmask.")
+        raise ValueError("Permissions settings must be a valid whole number.")
     if permissions_flag < 0 or (
         (permissions_flag & ~ALL_PERMISSION_BITS) != 0
         and permissions_flag != _ALL_DOCUMENT_PERMISSIONS
     ):
-        raise ValueError("Permissions flag contains invalid or unsupported bits.")
+        raise ValueError("Permissions settings contain invalid or unsupported options.")
     return UserAccessPermissions(permissions_flag)
 
 
@@ -77,6 +78,7 @@ def protect_pdf_bytes_with_signature_status(
         raise PdfAlreadyEncryptedError(
             "This PDF is already password-protected. Unlock it first before applying new protection."
         )
+    validate_source_pages(len(reader.pages))
     signatures_invalidated = has_digital_signature_reader(reader)
     writer = PdfWriter()
     writer.append(reader)
@@ -134,6 +136,7 @@ def unlock_pdf_bytes(data: bytes, password: str | None) -> bytes:
             raise ValueError(_wrong_password_detail(candidate)) from e
         if result == 0:
             raise ValueError(_wrong_password_detail(candidate))
+    validate_source_pages(len(reader.pages))
     writer = PdfWriter()
     writer.append(reader)
     out = io.BytesIO()

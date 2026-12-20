@@ -190,8 +190,11 @@ def test_crop_rejects_disjoint_existing_cropbox():
     # Existing CropBox entirely outside the MediaBox: refuse rather than silently
     # widening the crop to the full MediaBox (preview is cropbox-aware).
     pdf = _make_pdf([(600, 800)], cropbox=(700, 900, 900, 1200))
-    with pytest.raises(InvalidRequest, match="invalid CropBox"):
+    with pytest.raises(InvalidRequest, match="invalid page bounds") as excinfo:
         _run_task(pdf, 0.1, 0.1, 0.9, 0.9)
+    detail = str(excinfo.value)
+    assert "CropBox" not in detail
+    assert "MediaBox" not in detail
 
 
 def test_crop_drops_disjoint_trimbox_instead_of_expanding():

@@ -33,7 +33,7 @@ from starlette.applications import Starlette
 from starlette.responses import PlainTextResponse, StreamingResponse
 from starlette.routing import Route
 
-from app.config import settings
+from app.config import Settings, settings
 from app.main import app as fastapi_app
 from app.middleware import ApiConcurrencyMiddleware
 
@@ -658,8 +658,6 @@ def test_middleware_reusable_across_multiple_event_loops():
 
 
 def test_fastapi_app_registers_api_concurrency_middleware():
-    assert settings.max_concurrent_api_jobs == 1
-    assert settings.max_queued_api_jobs == 2
     assert settings.max_concurrent_heavy_jobs == 1
     assert settings.max_queued_heavy_jobs == 2
     assert settings.api_queue_timeout_sec == 60.0
@@ -669,6 +667,24 @@ def test_fastapi_app_registers_api_concurrency_middleware():
     assert settings.api_retry_after_sec == 5
     middleware_classes = [m.cls for m in fastapi_app.user_middleware]
     assert ApiConcurrencyMiddleware in middleware_classes
+
+
+def test_settings_loads_legacy_api_concurrency_env_vars(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("MAX_CONCURRENT_HEAVY_JOBS", raising=False)
+    monkeypatch.delenv("MAX_QUEUED_HEAVY_JOBS", raising=False)
+    monkeypatch.setenv("MAX_CONCURRENT_API_JOBS", "3")
+    monkeypatch.setenv("MAX_QUEUED_API_JOBS", "5")
+
+    loaded = Settings(_env_file=None)
+    assert loaded.max_concurrent_heavy_jobs == 3
+    assert loaded.max_queued_heavy_jobs == 5
+
+    monkeypatch.setenv("MAX_CONCURRENT_HEAVY_JOBS", "4")
+    monkeypatch.setenv("MAX_QUEUED_HEAVY_JOBS", "6")
+
+    overridden = Settings(_env_file=None)
+    assert overridden.max_concurrent_heavy_jobs == 4
+    assert overridden.max_queued_heavy_jobs == 6
 
 
 def test_route_classification_supports_legacy_and_v1_prefixes_and_fails_safe_heavy():

@@ -142,6 +142,30 @@ export function validateWatermarkImage(file: File): string | null {
   return null
 }
 
+export function getWatermarkSubmitHint(
+  mode: WatermarkMode,
+  hasWatermarkContent: boolean,
+): string | undefined {
+  if (hasWatermarkContent) return undefined
+  return mode === 'image'
+    ? 'Upload a watermark image.'
+    : 'Enter watermark text.'
+}
+
+export function selectMobileWatermarkMode(
+  nextMode: WatermarkMode,
+  options: {
+    imageFile: File | null
+    setMode: (mode: WatermarkMode) => void
+    setMobileSettingsOpen: (open: boolean) => void
+  },
+): void {
+  options.setMode(nextMode)
+  if (nextMode === 'image' && !options.imageFile) {
+    options.setMobileSettingsOpen(true)
+  }
+}
+
 export function appendBaseWatermarkFormData(
   formData: FormData,
   file: File,

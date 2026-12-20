@@ -32,6 +32,7 @@ import ConfirmDialog from '@/components/tool/ConfirmDialog'
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import MobileSettingsSheet from '@/components/tool/MobileSettingsSheet'
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
+import WorkspaceDropOverlay, { type WorkspaceDropOverlayVariant } from '@/components/tool/WorkspaceDropOverlay'
 import { dedupeFilename, useBatchJob, type BatchConfig, type BatchItem } from '@/hooks/useBatchJob'
 import { useBatchZipStem } from '@/hooks/useBatchZipStem'
 import { useDirtyGuard, type DirtyGuardPrompt, type UseDirtyGuardResult } from '@/hooks/useDirtyGuard'
@@ -42,10 +43,12 @@ import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { useToolHandoffs } from '@/hooks/useToolHandoffs'
 import { formatBytes } from '@/lib/format'
+import { getDragFileCount, hasDraggedFiles, isWindowDragLeave } from '@/lib/fileDrag'
 import { formatFileRejectionNotice } from '@/lib/fileRejections'
 import { outputFileName } from '@/lib/filenames'
 import { handoffResultFile, handoffResultFiles } from '@/lib/chainHandoff'
 import { clearHandoff, stashFile, takeFiles } from '@/lib/handoff'
+import { isEditableTarget } from '@/lib/keyboard'
 import { normalizeToolRoute, resolveReturnTool } from '@/lib/toolRoutes'
 import {
   MAX_BATCH_FILES,
@@ -371,25 +374,6 @@ function isInteractiveTarget(target: EventTarget | null): boolean {
   return target instanceof Element && Boolean(target.closest(INTERACTIVE_SELECTOR))
 }
 
-function isEditableTarget(target: EventTarget | null): boolean {
-  const element =
-    target instanceof HTMLElement
-      ? target
-      : target instanceof Node
-        ? target.parentElement
-        : null
-  if (!element) return false
-  if (
-    element.tagName === 'INPUT' ||
-    element.tagName === 'TEXTAREA' ||
-    element.tagName === 'SELECT' ||
-    element.isContentEditable
-  ) {
-    return true
-  }
-  return Boolean(element.closest('[contenteditable="true"], [contenteditable=""]'))
-}
-
 function hasBlockingShellOverlay(): boolean {
   return Boolean(
     document.querySelector('dialog[open]') ||
@@ -503,6 +487,12 @@ export default function ToolShell({
   const { isSubmitting, isDone, isError, submitError, downloadUrl, fileName, resultBlob, notice } = job
   const [shareStatus, setShareStatus] = useState<string | null>(null)
   const [fileNotice, setFileNotice] = useState<string | null>(null)
+  const [windowDrag, setWindowDrag] = useState<{ fileCount: number; blocked: boolean } | null>(null)
+  const windowDragActiveRef = useRef(false)
+  const clearWindowDrag = useCallback(() => {
+    windowDragActiveRef.current = false
+    setWindowDrag(null)
+  }, [])
   const [batchChainError, setBatchChainError] = useState<string | null>(null)
   const [batchUnlockInFlight, setBatchUnlockInFlight] = useState(false)
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
@@ -854,16 +844,48 @@ export default function ToolShell({
     if (onRetry) onRetry()
     else reset()
   }, [clearRecoveryErrors, onRetry, reset])
-  const handleInlineUnlocked = useCallback(
-    (unlockedFile: File) => {
+  const applySingleFileReplacement = useCallback(
+    (
+      candidate: File,
+      options?: {
+        preferUnlockCallback?: boolean
+        allowFilesFallback?: boolean
+      },
+    ) => {
       clearRecoveryErrors()
       setFileNotice(null)
+      void clearHandoff(route)
       if (isError) {
         ;(job.reset ?? onRetry)?.()
       }
-      ;(onFileUnlocked ?? onFileAccepted)?.(unlockedFile)
+      if (options?.preferUnlockCallback && onFileUnlocked) {
+        onFileUnlocked(candidate)
+      } else if (onFileAccepted) {
+        onFileAccepted(candidate)
+      } else if (options?.allowFilesFallback && onFilesAccepted) {
+        onFilesAccepted([candidate])
+      }
     },
-    [clearRecoveryErrors, isError, job.reset, onRetry, onFileUnlocked, onFileAccepted],
+    [
+      clearRecoveryErrors,
+      route,
+      isError,
+      job.reset,
+      onRetry,
+      onFileUnlocked,
+      onFileAccepted,
+      onFilesAccepted,
+    ],
+  )
+  const applySingleFileReplacementRef = useRef(applySingleFileReplacement)
+  useEffect(() => {
+    applySingleFileReplacementRef.current = applySingleFileReplacement
+  }, [applySingleFileReplacement])
+  const handleInlineUnlocked = useCallback(
+    (unlockedFile: File) => {
+      applySingleFileReplacement(unlockedFile, { preferUnlockCallback: true })
+    },
+    [applySingleFileReplacement],
   )
   // Adjust settings must keep file+settings: default to the job's own reset,
   // never onRetry (several pages wire onRetry to file-clearing resets).
@@ -990,7 +1012,6 @@ export default function ToolShell({
       onFileAccepted,
       onFilesAccepted,
       route,
-      onBatchEscalate,
     ],
   )
 
@@ -1330,6 +1351,14 @@ export default function ToolShell({
   //   Enter      — run the tool when focus is not in a field or on an interactive control
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && windowDragActiveRef.current) {
+        clearWindowDrag()
+        if (!hasBlockingShellOverlay()) {
+          event.preventDefault()
+        }
+        return
+      }
+
       // A native <dialog> owns Escape, Ctrl/Cmd+S and Enter while it is open. This listener runs
       // in the capture phase so it sees the open dialog *before* the dialog's own bubble handler
       // closes it — checking `dialog[open]` on the bubble phase was too late (the lightbox's Escape
@@ -1353,6 +1382,7 @@ export default function ToolShell({
 
       if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 's') {
         if (batchMode) {
+          event.preventDefault()
           if (
             !typing &&
             !effectiveBatchUnlockInFlight &&
@@ -1360,7 +1390,6 @@ export default function ToolShell({
             batchJob.summary.done > 0 &&
             !batchJob.isZipping
           ) {
-            event.preventDefault()
             void batchJob.downloadAllZip(resolvedBatchZipName)
           }
           return
@@ -1427,6 +1456,7 @@ export default function ToolShell({
     onSubmit,
     overBudget,
     escapeClears,
+    clearWindowDrag,
   ])
 
   const handlePaste = useCallback(
@@ -1444,6 +1474,10 @@ export default function ToolShell({
       }
       if (batchEnabled && incoming.length > 1) {
         const applyBatch = () => {
+          clearRecoveryErrors()
+          if (isError) {
+            ;(job.reset ?? onRetry)?.()
+          }
           void clearHandoff(route)
           batchJob.addFiles(incoming)
           if (selected[0]) {
@@ -1467,9 +1501,7 @@ export default function ToolShell({
       }
       const candidate = incoming[0]
       const applyCandidate = () => {
-        void clearHandoff(route)
-        if (onFileAccepted) onFileAccepted(candidate)
-        else if (onFilesAccepted) onFilesAccepted([candidate])
+        applySingleFileReplacementRef.current(candidate, { allowFilesFallback: true })
       }
       if (selected[0]) {
         guardAction(buildReplacePrompt(selected[0], candidate, title), applyCandidate)
@@ -1499,10 +1531,10 @@ export default function ToolShell({
       route,
       onBatchEscalate,
       title,
-      route,
-      onFileAccepted,
-      onFilesAccepted,
-      onBatchEscalate,
+      clearRecoveryErrors,
+      isError,
+      job.reset,
+      onRetry,
       editorMode,
     ],
   )
@@ -1534,10 +1566,165 @@ export default function ToolShell({
     return () => window.removeEventListener('paste', onPaste)
   }, [isPasteBlocked])
 
+  // Intercept OS file drags across the entire window so dropping onto an active workspace,
+  // batch queue, or busy state never triggers browser navigation and routes through the same
+  // validation and dirty-state guards as clipboard paste.
+  useEffect(() => {
+    const updateDrag = (event: DragEvent) => {
+      const fileCount = Math.max(1, getDragFileCount(event.dataTransfer))
+      const blocked = isPasteBlocked || hasBlockingShellOverlay()
+      windowDragActiveRef.current = true
+      setWindowDrag((prev) =>
+        prev && prev.fileCount === fileCount && prev.blocked === blocked
+          ? prev
+          : { fileCount, blocked },
+      )
+      return blocked
+    }
+
+    const onWindowDragEnter = (event: DragEvent) => {
+      if (!hasDraggedFiles(event.dataTransfer)) return
+      if (event.defaultPrevented) {
+        clearWindowDrag()
+        return
+      }
+      updateDrag(event)
+    }
+
+    const onWindowDragOver = (event: DragEvent) => {
+      if (!hasDraggedFiles(event.dataTransfer)) return
+      if (event.defaultPrevented) {
+        clearWindowDrag()
+        return
+      }
+      event.preventDefault()
+      const blocked = updateDrag(event)
+      if (event.dataTransfer) {
+        try {
+          event.dataTransfer.dropEffect = blocked ? 'none' : 'copy'
+        } catch {
+          // Synthetic or read-only DataTransfer objects may disallow setting dropEffect.
+        }
+      }
+    }
+
+    const onWindowDragLeave = (event: DragEvent) => {
+      if (!windowDragActiveRef.current) return
+      if (isWindowDragLeave(event)) {
+        clearWindowDrag()
+      }
+    }
+
+    const onWindowDrop = (event: DragEvent) => {
+      if (!hasDraggedFiles(event.dataTransfer)) {
+        if (windowDragActiveRef.current) clearWindowDrag()
+        return
+      }
+      const alreadyHandled = event.defaultPrevented
+      clearWindowDrag()
+      if (alreadyHandled) return
+      event.preventDefault()
+      if (isPasteBlocked || hasBlockingShellOverlay()) return
+      const dropped = Array.from(event.dataTransfer?.files ?? [])
+      if (dropped.length === 0) return
+      handlePasteRef.current(dropped)
+    }
+
+    window.addEventListener('dragenter', onWindowDragEnter)
+    window.addEventListener('dragover', onWindowDragOver)
+    window.addEventListener('dragleave', onWindowDragLeave)
+    window.addEventListener('drop', onWindowDrop)
+    window.addEventListener('dragend', clearWindowDrag)
+    window.addEventListener('blur', clearWindowDrag)
+    return () => {
+      window.removeEventListener('dragenter', onWindowDragEnter)
+      window.removeEventListener('dragover', onWindowDragOver)
+      window.removeEventListener('dragleave', onWindowDragLeave)
+      window.removeEventListener('drop', onWindowDrop)
+      window.removeEventListener('dragend', clearWindowDrag)
+      window.removeEventListener('blur', clearWindowDrag)
+    }
+  }, [clearWindowDrag, isPasteBlocked])
+
+  const dropOverlayCopy = ((): {
+    variant: WorkspaceDropOverlayVariant
+    heading: string
+    description: string
+  } | null => {
+    if (!windowDrag) return null
+    const blocked = windowDrag.blocked || isPasteBlocked || hasBlockingShellOverlay()
+    const count = Math.max(1, windowDrag.fileCount)
+    if (blocked) {
+      const description =
+        isSubmitting || batchJob.isRunning
+          ? 'Wait for the current job to finish before dropping new files.'
+          : isLockedWorkspace
+            ? 'Unlock or remove the protected PDF before dropping new files.'
+            : isDone
+              ? 'Start over or adjust settings before dropping new files.'
+              : 'Close the active dialog before dropping new files.'
+      return {
+        variant: 'blocked',
+        heading: 'File drop unavailable right now',
+        description,
+      }
+    }
+    if (isMulti) {
+      return {
+        variant: 'add',
+        heading: count > 1 ? `Drop ${count} files to add` : 'Drop to add file',
+        description: `Valid files will be added to ${title}.`,
+      }
+    }
+    if (batchEnabled && batchMode) {
+      return {
+        variant: 'add',
+        heading: count > 1 ? `Drop ${count} files to add to batch` : 'Drop to add to batch queue',
+        description: `Valid files will be added to the ${title} batch queue.`,
+      }
+    }
+    if (batchEnabled && count > 1) {
+      return {
+        variant: 'batch-start',
+        heading: `Drop ${count} files to start a batch`,
+        description: selected[0]
+          ? `Replaces ${selected[0].name} and opens a batch queue in ${title}.`
+          : `Valid files will open in a ${title} batch queue.`,
+      }
+    }
+    if (selected[0]) {
+      return {
+        variant: 'replace',
+        heading: 'Drop to replace current file',
+        description: hasUnsavedChanges
+          ? `Replaces ${selected[0].name} in ${title}. You will be asked before discarding unsaved edits.`
+          : `Replaces ${selected[0].name} in ${title}.`,
+      }
+    }
+    if (editorMode) {
+      return {
+        variant: 'replace',
+        heading: 'Drop to load file',
+        description: hasUnsavedChanges
+          ? `Loads a file into ${title}. You will be asked before discarding unsaved edits.`
+          : `Loads a file into ${title}.`,
+      }
+    }
+    return {
+      variant: 'open',
+      heading: count > 1 && batchEnabled ? `Drop ${count} files to open` : 'Drop file to open',
+      description: `Opens directly in ${title}.`,
+    }
+  })()
+
+  const effectivePoliteStatusMessage = dropOverlayCopy
+    ? `${dropOverlayCopy.heading}. ${dropOverlayCopy.description}`
+    : politeStatusMessage
+
   return (
     <ToolPageLayout icon={icon} title={title} subtitle={subtitle} active={isActive}>
       <ToolShellGuardContext value={guardContextValue}>
-      <LiveStatusRegion politeness="polite" message={politeStatusMessage} />
+      <LiveStatusRegion politeness="polite" message={effectivePoliteStatusMessage} />
       <div ref={shellRef} className="min-w-0">
         {!isActive && !isDone && !isError && !isSubmitting && (
           <div
@@ -1704,9 +1891,7 @@ export default function ToolShell({
                         return
                       }
                       const applyReplace = () => {
-                        setFileNotice(null)
-                        void clearHandoff(route)
-                        onFileAccepted?.(candidate)
+                        applySingleFileReplacementRef.current(candidate)
                       }
                       if (selected[0]) {
                         guardAction(buildReplacePrompt(selected[0], candidate, title), applyReplace)
@@ -1896,20 +2081,32 @@ export default function ToolShell({
                     {batchActionLabel}
                   </button>
                 ) : batchJob.summary.done > 0 ? (
-                  <button
-                    type="button"
-                    onClick={() => void batchJob.downloadAllZip(resolvedBatchZipName)}
-                    disabled={batchJob.isZipping}
-                    aria-busy={batchJob.isZipping}
-                    className="flex h-11 flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl bg-accent px-5 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    {batchJob.isZipping ? (
-                      <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                    ) : (
-                      <FileArchive className="h-4 w-4" aria-hidden="true" />
+                  <>
+                    {batchJob.summary.failed > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => void batchJob.retryFailed()}
+                        className="flex h-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-border bg-surface px-3 text-sm font-medium text-foreground transition-colors hover:bg-surface-2"
+                      >
+                        <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                        Retry failed
+                      </button>
                     )}
-                    {batchJob.isZipping ? 'Creating ZIP...' : 'Download All (.zip)'}
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => void batchJob.downloadAllZip(resolvedBatchZipName)}
+                      disabled={batchJob.isZipping}
+                      aria-busy={batchJob.isZipping}
+                      className="flex h-11 flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl bg-accent px-5 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {batchJob.isZipping ? (
+                        <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <FileArchive className="h-4 w-4" aria-hidden="true" />
+                      )}
+                      {batchJob.isZipping ? 'Creating ZIP...' : 'Download All (.zip)'}
+                    </button>
+                  </>
                 ) : batchJob.summary.failed > 0 ? (
                   <button
                     type="button"
@@ -2350,6 +2547,13 @@ export default function ToolShell({
         </div>
       </div>
       </ToolShellGuardContext>
+      {dropOverlayCopy && (
+        <WorkspaceDropOverlay
+          variant={dropOverlayCopy.variant}
+          heading={dropOverlayCopy.heading}
+          description={dropOverlayCopy.description}
+        />
+      )}
       <ConfirmDialog {...dirtyDialogProps} />
       {canShowPdfPreview && downloadUrl && isPreviewOpen && (
         <PdfPreviewModal

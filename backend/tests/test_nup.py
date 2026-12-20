@@ -493,15 +493,23 @@ def test_nup_engine_saves_with_light_flags(tmp_path: Path, monkeypatch):
     recorded: dict[str, object] = {}
     real_save_document = nup_engine.save_document
 
-    def _spy_save_document(doc, *, output_path, signatures_invalidated, **kwargs):
+    class _SpyDocProxy:
+        def __init__(self, real_doc) -> None:
+            self._real_doc = real_doc
+
+        def save(self, target, **save_kwargs) -> None:
+            recorded["save_kwargs"] = dict(save_kwargs)
+            self._real_doc.save(target, **save_kwargs)
+
+    def _spy_save_document(doc, *, output_path, signatures_invalidated, profile):
         recorded["output_path"] = output_path
         recorded["signatures_invalidated"] = signatures_invalidated
-        recorded.update(kwargs)
+        recorded["profile"] = profile
         return real_save_document(
-            doc,
+            _SpyDocProxy(doc),
             output_path=output_path,
             signatures_invalidated=signatures_invalidated,
-            **kwargs,
+            profile=profile,
         )
 
     monkeypatch.setattr(nup_engine, "save_document", _spy_save_document)
@@ -509,10 +517,13 @@ def test_nup_engine_saves_with_light_flags(tmp_path: Path, monkeypatch):
     meta = nup_engine.nup_pdf(str(src), pages_per_sheet=4, output_path=str(out_path))
     assert meta == {"signatures_invalidated": False}
     assert out_path.exists()
-    assert recorded["garbage"] == 1
-    assert recorded["deflate"] is True
-    assert recorded["deflate_images"] is False
-    assert recorded["clean"] is False
+    assert recorded["profile"] == "light"
+    assert recorded["save_kwargs"] == {
+        "garbage": 1,
+        "deflate": True,
+        "deflate_images": False,
+        "clean": False,
+    }
 
 
 def test_nup_endpoint_sets_signatures_invalidated_header(client):

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -721,6 +721,94 @@ describe('ToolShell mobile layout modes', () => {
     })
     expect(downloadAllBtn).toBeEnabled()
     void resolveSecond
+  })
+
+  it('exposes Retry failed alongside Download All on mobile when a batch has both done and failed files', async () => {
+    stubMobileViewport(true)
+    URL.createObjectURL = vi.fn(() => 'blob:batch-zip')
+    URL.revokeObjectURL = vi.fn()
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+
+    const pdfOk = () =>
+      new Response('%PDF-1.4-resumed', {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/pdf',
+          'Content-Disposition': 'attachment; filename="compressed_file.pdf"',
+        },
+      })
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(pdfOk())
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ detail: 'Compression failed.' }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(pdfOk())
+    vi.stubGlobal('fetch', fetchMock)
+
+    const batchConfig = {
+      endpoint: '/api/v1/compress',
+      buildFormData: (candidate: File) => {
+        const form = new FormData()
+        form.append('file', candidate)
+        return form
+      },
+      concurrency: 2,
+      operation: 'compressed',
+    }
+
+    render(
+      <ToolShell
+        icon={<span />}
+        title="Compress PDF"
+        subtitle="Reduce file size"
+        file={null}
+        onFileAccepted={vi.fn()}
+        onReset={vi.fn()}
+        job={baseJob}
+        onSubmit={vi.fn()}
+        submitLabel="Compress PDF"
+        supportsBatch
+        batch={batchConfig}
+        onBatchEscalate={vi.fn()}
+        busyMessage="Compressing..."
+        doneTitle="Done"
+        doneBody="Ready"
+        downloadLabel="Download PDF"
+        errorTitle="Failed"
+      />,
+    )
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(fileInput, {
+      target: {
+        files: [
+          new File(['%PDF-1.4-a'], 'file-1.pdf', { type: 'application/pdf' }),
+          new File(['%PDF-1.4-b'], 'file-2.pdf', { type: 'application/pdf' }),
+        ],
+      },
+    })
+    expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
+
+    const bottomBar = screen.getByTestId('mobile-bottom-bar')
+    fireEvent.click(within(bottomBar).getByRole('button', { name: 'Process 2 files' }))
+
+    const downloadBtn = await within(bottomBar).findByRole('button', {
+      name: 'Download All (.zip)',
+    })
+    expect(downloadBtn).toBeEnabled()
+    const retryFailedBtn = within(bottomBar).getByRole('button', { name: 'Retry failed' })
+    expect(retryFailedBtn).toBeEnabled()
+
+    fireEvent.click(retryFailedBtn)
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
+    await waitFor(() =>
+      expect(within(bottomBar).queryByRole('button', { name: 'Retry failed' })).toBeNull(),
+    )
+    expect(within(bottomBar).getByRole('button', { name: 'Download All (.zip)' })).toBeEnabled()
   })
 
   it('closes MobileSettingsSheet automatically in batch mode when resizing to >= lg or clearing the batch', async () => {

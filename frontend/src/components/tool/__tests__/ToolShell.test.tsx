@@ -3160,6 +3160,717 @@ describe('ToolShell global paste guards', () => {
   })
 })
 
+describe('ToolShell error-state replacement recovery', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.pathname = '/compress'
+    mocks.clearHandoff.mockResolvedValue(undefined)
+    mocks.stashFile.mockResolvedValue(undefined)
+  })
+
+  it('resets job, clears repairError and handoff, and accepts file when pasting a valid PDF on an error screen', async () => {
+    mocks.stashFile.mockRejectedValueOnce(new Error('QuotaExceededError'))
+    const callOrder: string[] = []
+    const jobReset = vi.fn(() => callOrder.push('job.reset'))
+    const onRetry = vi.fn(() => callOrder.push('onRetry'))
+    const onFileAccepted = vi.fn(() => callOrder.push('onFileAccepted'))
+    const damagedFile = new File(['%PDF-1.4\nbroken'], 'broken.pdf', { type: 'application/pdf' })
+    const replacement = new File(['%PDF-1.4'], 'clean.pdf', { type: 'application/pdf' })
+
+    renderShell({
+      file: damagedFile,
+      onFileAccepted,
+      onRetry,
+      supportsBatch: false,
+      batch: undefined,
+      job: {
+        ...baseJob,
+        isError: true,
+        submitError: 'This file could not be read as a PDF.',
+        errorCode: 'CORRUPT_PDF',
+        reset: jobReset,
+      },
+    })
+
+    // Trigger a failed Repair handoff so repairError is rendered
+    fireEvent.click(screen.getByRole('button', { name: /Repair PDF/i }))
+    expect(await screen.findByText(/Could not send this file to Repair PDF/i)).toBeInTheDocument()
+
+    fireEvent.paste(window, { clipboardData: { files: [replacement] } })
+
+    expect(jobReset).toHaveBeenCalledTimes(1)
+    expect(onRetry).not.toHaveBeenCalled()
+    expect(onFileAccepted).toHaveBeenCalledTimes(1)
+    expect(onFileAccepted).toHaveBeenCalledWith(replacement)
+    expect(callOrder).toEqual(['job.reset', 'onFileAccepted'])
+    expect(mocks.clearHandoff).toHaveBeenCalledWith('/compress')
+    expect(screen.queryByText(/Could not send this file to Repair PDF/i)).toBeNull()
+  })
+
+  it('clears recovery errors and resets the failed job when multi-file paste escalates to batch', async () => {
+    mocks.stashFile.mockRejectedValueOnce(new Error('QuotaExceededError'))
+    const callOrder: string[] = []
+    const jobReset = vi.fn(() => callOrder.push('job.reset'))
+    const onRetry = vi.fn(() => callOrder.push('onRetry'))
+    const onBatchEscalate = vi.fn(() => callOrder.push('onBatchEscalate'))
+    const onFileAccepted = vi.fn(() => callOrder.push('onFileAccepted'))
+    const damagedFile = new File(['%PDF-1.4\nbroken'], 'broken.pdf', { type: 'application/pdf' })
+    const replacementA = new File(['%PDF-1.4'], 'clean-a.pdf', { type: 'application/pdf' })
+    const replacementB = new File(['%PDF-1.4'], 'clean-b.pdf', { type: 'application/pdf' })
+
+    renderShell({
+      file: damagedFile,
+      onFileAccepted,
+      onRetry,
+      onBatchEscalate,
+      job: {
+        ...baseJob,
+        isError: true,
+        submitError: 'This file could not be read as a PDF.',
+        errorCode: 'CORRUPT_PDF',
+        reset: jobReset,
+      },
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /Repair PDF/i }))
+    expect(await screen.findByText(/Could not send this file to Repair PDF/i)).toBeInTheDocument()
+
+    fireEvent.paste(window, { clipboardData: { files: [replacementA, replacementB] } })
+
+    expect(jobReset).toHaveBeenCalledTimes(1)
+    expect(onRetry).not.toHaveBeenCalled()
+    expect(onFileAccepted).not.toHaveBeenCalled()
+    expect(onBatchEscalate).toHaveBeenCalledTimes(1)
+    expect(callOrder).toEqual(['job.reset', 'onBatchEscalate'])
+    expect(mocks.clearHandoff).toHaveBeenCalledWith('/compress')
+    expect(screen.queryByText(/Could not send this file to Repair PDF/i)).toBeNull()
+  })
+
+  it('clears unlockError and resets job when pasting a valid PDF on an ENCRYPTED_PDF handoff error screen', async () => {
+    mocks.stashFile.mockRejectedValueOnce(new Error('QuotaExceededError'))
+    const jobReset = vi.fn()
+    const onFilesAccepted = vi.fn()
+    const lockedFile = new File(['%PDF-1.4'], 'locked.pdf', { type: 'application/pdf' })
+    const replacement = new File(['%PDF-1.4'], 'unlocked.pdf', { type: 'application/pdf' })
+
+    // Omit onFileAccepted/onFileUnlocked so ToolShell renders the Unlock handoff button
+    // (canInlineUnlockSingleFile === false), allowing us to trigger unlockError.
+    renderShell({
+      file: lockedFile,
+      onFileAccepted: undefined,
+      onFilesAccepted,
+      supportsBatch: false,
+      batch: undefined,
+      job: {
+        ...baseJob,
+        isError: true,
+        submitError: 'This PDF is password-protected.',
+        errorCode: 'ENCRYPTED_PDF',
+        reset: jobReset,
+      },
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /Unlock this PDF/i }))
+    expect(await screen.findByText(/Could not send this file to Unlock PDF/i)).toBeInTheDocument()
+
+    fireEvent.paste(window, { clipboardData: { files: [replacement] } })
+
+    expect(jobReset).toHaveBeenCalledTimes(1)
+    expect(onFilesAccepted).toHaveBeenCalledWith([replacement])
+    expect(mocks.clearHandoff).toHaveBeenCalledWith('/compress')
+    expect(screen.queryByText(/Could not send this file to Unlock PDF/i)).toBeNull()
+  })
+
+  it('falls back to onRetry when job.reset is absent during paste on an error screen', () => {
+    const callOrder: string[] = []
+    const onRetry = vi.fn(() => callOrder.push('onRetry'))
+    const onFileAccepted = vi.fn(() => callOrder.push('onFileAccepted'))
+    const damagedFile = new File(['%PDF-1.4\nbroken'], 'broken.pdf', { type: 'application/pdf' })
+    const replacement = new File(['%PDF-1.4'], 'clean.pdf', { type: 'application/pdf' })
+
+    renderShell({
+      file: damagedFile,
+      onFileAccepted,
+      onRetry,
+      supportsBatch: false,
+      batch: undefined,
+      job: {
+        ...baseJob,
+        isError: true,
+        submitError: 'Compression failed.',
+        reset: undefined,
+      },
+    })
+
+    fireEvent.paste(window, { clipboardData: { files: [replacement] } })
+
+    expect(onRetry).toHaveBeenCalledTimes(1)
+    expect(onFileAccepted).toHaveBeenCalledWith(replacement)
+    expect(callOrder).toEqual(['onRetry', 'onFileAccepted'])
+    expect(mocks.clearHandoff).toHaveBeenCalledWith('/compress')
+  })
+
+  it('does not reset job or clear recovery errors when pasting an invalid or oversized file on an error screen', async () => {
+    mocks.stashFile.mockRejectedValueOnce(new Error('QuotaExceededError'))
+    const jobReset = vi.fn()
+    const onRetry = vi.fn()
+    const onFileAccepted = vi.fn()
+    const damagedFile = new File(['%PDF-1.4\nbroken'], 'broken.pdf', { type: 'application/pdf' })
+    const invalidFile = new File(['hello'], 'notes.txt', { type: 'text/plain' })
+    const oversizedFile = new File(['%PDF-1.4'], 'huge.pdf', { type: 'application/pdf' })
+    Object.defineProperty(oversizedFile, 'size', { value: 31 * 1024 * 1024 })
+
+    renderShell({
+      file: damagedFile,
+      onFileAccepted,
+      onRetry,
+      supportsBatch: false,
+      batch: undefined,
+      job: {
+        ...baseJob,
+        isError: true,
+        submitError: 'This file could not be read as a PDF.',
+        errorCode: 'CORRUPT_PDF',
+        reset: jobReset,
+      },
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /Repair PDF/i }))
+    expect(await screen.findByText(/Could not send this file to Repair PDF/i)).toBeInTheDocument()
+
+    fireEvent.paste(window, { clipboardData: { files: [invalidFile] } })
+    fireEvent.paste(window, { clipboardData: { files: [oversizedFile] } })
+
+    expect(jobReset).not.toHaveBeenCalled()
+    expect(onRetry).not.toHaveBeenCalled()
+    expect(onFileAccepted).not.toHaveBeenCalled()
+    expect(mocks.clearHandoff).not.toHaveBeenCalled()
+    expect(screen.getByText(/Could not send this file to Repair PDF/i)).toBeInTheDocument()
+  })
+
+  it('only resets error state after confirming the dirty-state dialog on paste', async () => {
+    mocks.stashFile.mockRejectedValueOnce(new Error('QuotaExceededError'))
+    const callOrder: string[] = []
+    const jobReset = vi.fn(() => callOrder.push('job.reset'))
+    const onFileAccepted = vi.fn(() => callOrder.push('onFileAccepted'))
+    const damagedFile = new File(['%PDF-1.4\nbroken'], 'broken.pdf', { type: 'application/pdf' })
+    const replacement = new File(['%PDF-1.4'], 'clean.pdf', { type: 'application/pdf' })
+
+    renderShell({
+      file: damagedFile,
+      onFileAccepted,
+      hasUnsavedChanges: true,
+      supportsBatch: false,
+      batch: undefined,
+      job: {
+        ...baseJob,
+        isError: true,
+        submitError: 'This file could not be read as a PDF.',
+        errorCode: 'CORRUPT_PDF',
+        reset: jobReset,
+      },
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /Repair PDF/i }))
+    expect(await screen.findByText(/Could not send this file to Repair PDF/i)).toBeInTheDocument()
+
+    // Paste opens the dirty confirmation dialog without resetting yet
+    fireEvent.paste(window, { clipboardData: { files: [replacement] } })
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+    expect(jobReset).not.toHaveBeenCalled()
+    expect(onFileAccepted).not.toHaveBeenCalled()
+    expect(screen.getByText(/Could not send this file to Repair PDF/i)).toBeInTheDocument()
+
+    // Canceling keeps error state intact
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+    expect(jobReset).not.toHaveBeenCalled()
+    expect(onFileAccepted).not.toHaveBeenCalled()
+    expect(screen.getByText(/Could not send this file to Repair PDF/i)).toBeInTheDocument()
+
+    // Confirming resets error state, clears repairError, and accepts the file
+    fireEvent.paste(window, { clipboardData: { files: [replacement] } })
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and replace' }))
+
+    expect(jobReset).toHaveBeenCalledTimes(1)
+    expect(onFileAccepted).toHaveBeenCalledWith(replacement)
+    expect(callOrder).toEqual(['job.reset', 'onFileAccepted'])
+    expect(mocks.clearHandoff).toHaveBeenCalledWith('/compress')
+    expect(screen.queryByText(/Could not send this file to Repair PDF/i)).toBeNull()
+  })
+
+  it('follows the same reset sequence through Replace when confirmed while isError is true', () => {
+    const callOrder: string[] = []
+    const jobReset = vi.fn(() => callOrder.push('job.reset'))
+    const onRetry = vi.fn(() => callOrder.push('onRetry'))
+    const onFileAccepted = vi.fn(() => callOrder.push('onFileAccepted'))
+    const existing = new File(['%PDF-1.4'], 'current.pdf', { type: 'application/pdf' })
+    const replacement = new File(['%PDF-1.4'], 'replacement.pdf', { type: 'application/pdf' })
+
+    const { rerender } = renderShell({
+      file: existing,
+      onFileAccepted,
+      onRetry,
+      hasUnsavedChanges: true,
+      supportsBatch: false,
+      batch: undefined,
+      job: {
+        ...baseJob,
+        reset: jobReset,
+      },
+    })
+
+    // Select a replacement via Replace -> opens ConfirmDialog
+    const replaceInput = [...document.querySelectorAll('input[type="file"]')].at(-1) as HTMLInputElement
+    fireEvent.change(replaceInput, { target: { files: [replacement] } })
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+
+    // Job transitions to error while confirmation dialog is open
+    rerender(
+      <ToolShell
+        icon={<span />}
+        title="Compress PDF"
+        subtitle="Reduce size"
+        file={existing}
+        onFileAccepted={onFileAccepted}
+        onReset={vi.fn()}
+        onRetry={onRetry}
+        hasUnsavedChanges
+        job={{
+          ...baseJob,
+          isError: true,
+          submitError: 'Compression failed.',
+          reset: jobReset,
+        }}
+        onSubmit={vi.fn()}
+        submitLabel="Compress PDF"
+        busyMessage="Compressing..."
+        doneTitle="Done"
+        doneBody="Ready"
+        downloadLabel="Download PDF"
+        errorTitle="Failed"
+      />,
+    )
+
+    // Still not reset before confirmation
+    expect(jobReset).not.toHaveBeenCalled()
+    expect(onFileAccepted).not.toHaveBeenCalled()
+
+    // Confirming Replace resets the error job (without calling onRetry) and accepts the file
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and replace' }))
+
+    expect(jobReset).toHaveBeenCalledTimes(1)
+    expect(onRetry).not.toHaveBeenCalled()
+    expect(onFileAccepted).toHaveBeenCalledWith(replacement)
+    expect(callOrder).toEqual(['job.reset', 'onFileAccepted'])
+    expect(mocks.clearHandoff).toHaveBeenCalledWith('/compress')
+  })
+
+  it('transitions cleanly for inspect-error overlays by calling job.reset instead of inspect retry on paste', () => {
+    const callOrder: string[] = []
+    const jobReset = vi.fn(() => callOrder.push('job.reset'))
+    const inspectRetry = vi.fn(() => callOrder.push('inspect.retry'))
+    const onFileAccepted = vi.fn(() => callOrder.push('onFileAccepted'))
+    const failedFile = new File(['%PDF-1.4'], 'bad-meta.pdf', { type: 'application/pdf' })
+    const replacement = new File(['%PDF-1.4'], 'good-meta.pdf', { type: 'application/pdf' })
+
+    renderShell({
+      title: 'Edit Metadata',
+      file: failedFile,
+      onFileAccepted,
+      onRetry: inspectRetry,
+      supportsBatch: false,
+      batch: undefined,
+      // Mirrors overlayInspectError(job, metadataInspect, file): isError is overlaid while job.reset stays defined
+      job: {
+        ...baseJob,
+        isError: true,
+        submitError: 'Could not read document metadata.',
+        reset: jobReset,
+      },
+    })
+
+    fireEvent.paste(window, { clipboardData: { files: [replacement] } })
+
+    expect(jobReset).toHaveBeenCalledTimes(1)
+    expect(inspectRetry).not.toHaveBeenCalled()
+    expect(onFileAccepted).toHaveBeenCalledWith(replacement)
+    expect(callOrder).toEqual(['job.reset', 'onFileAccepted'])
+  })
+})
+
+describe('ToolShell window-level file drop overlay', () => {
+  function dispatchWindowDrag(
+    type: 'dragenter' | 'dragover' | 'dragleave' | 'drop' | 'dragend',
+    options: {
+      files?: File[]
+      types?: string[]
+      items?: Array<{ kind: string; type?: string }>
+      relatedTarget?: EventTarget | null
+      clientX?: number
+      clientY?: number
+      prePreventDefault?: boolean
+    } = {},
+  ) {
+    const event = new Event(type, { bubbles: true, cancelable: true })
+    const files = options.files ?? []
+    const types = options.types ?? (files.length > 0 ? ['Files'] : [])
+    const items =
+      options.items ??
+      files.map((file) => ({
+        kind: 'file',
+        type: file.type,
+      }))
+    Object.defineProperty(event, 'dataTransfer', {
+      value: {
+        files,
+        types,
+        items,
+        dropEffect: 'none',
+      },
+      configurable: true,
+    })
+    if ('relatedTarget' in options) {
+      Object.defineProperty(event, 'relatedTarget', { value: options.relatedTarget })
+    }
+    if ('clientX' in options) {
+      Object.defineProperty(event, 'clientX', { value: options.clientX })
+    }
+    if ('clientY' in options) {
+      Object.defineProperty(event, 'clientY', { value: options.clientY })
+    }
+    if (options.prePreventDefault) {
+      event.preventDefault()
+    }
+    fireEvent(window, event)
+    return event
+  }
+
+  function renderWindowDropShell(
+    overrides: Partial<React.ComponentProps<typeof ToolShell>> = {},
+  ) {
+    const batch = {
+      endpoint: '/api/v1/pdf/compress',
+      buildFormData: (candidate: File) => {
+        const fd = new FormData()
+        fd.append('file', candidate)
+        return fd
+      },
+      operation: 'compressed',
+    }
+    const props = {
+      icon: <span aria-hidden="true">PDF</span>,
+      title: 'Compress PDF',
+      subtitle: 'Reduce file size',
+      file: null,
+      onFileAccepted: vi.fn(),
+      onReset: vi.fn(),
+      job: baseJob,
+      onSubmit: vi.fn(),
+      submitLabel: 'Compress PDF',
+      busyMessage: 'Compressing…',
+      doneTitle: 'Done',
+      doneBody: 'Ready',
+      downloadLabel: 'Download',
+      errorTitle: 'Failed',
+      supportsBatch: true,
+      batch,
+      onBatchEscalate: vi.fn(),
+      ...overrides,
+    } as React.ComponentProps<typeof ToolShell>
+    return render(<ToolShell {...props} />)
+  }
+
+  it('prevents navigation, shows replace overlay, and gates dirty single-file replacement via ConfirmDialog', () => {
+    const current = new File(['%PDF-1.4'], 'current.pdf', { type: 'application/pdf', lastModified: 100 })
+    const incoming = new File(['%PDF-1.4'], 'next.pdf', { type: 'application/pdf', lastModified: 200 })
+    const onFileAccepted = vi.fn()
+
+    renderWindowDropShell({
+      file: current,
+      onFileAccepted,
+      hasUnsavedChanges: true,
+    })
+
+    const dragOverEvent = dispatchWindowDrag('dragover', { files: [incoming] })
+    expect(dragOverEvent.defaultPrevented).toBe(true)
+    const overlay = screen.getByTestId('workspace-drop-overlay')
+    expect(overlay).toHaveAttribute('data-drop-variant', 'replace')
+    expect(overlay).toHaveTextContent('Drop to replace current file')
+    expect(screen.getByRole('status')).toHaveTextContent(/Drop to replace current file/i)
+
+    const dropEvent = dispatchWindowDrag('drop', { files: [incoming] })
+    expect(dropEvent.defaultPrevented).toBe(true)
+    expect(screen.queryByTestId('workspace-drop-overlay')).toBeNull()
+    expect(onFileAccepted).not.toHaveBeenCalled()
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+    expect(
+      screen.getByText(/Replacing current\.pdf with next\.pdf will discard your unsaved changes in Compress PDF\./),
+    ).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and replace' }))
+    expect(onFileAccepted).toHaveBeenCalledWith(incoming)
+  })
+
+  it('keeps single-file replace behavior when dropping 1 file onto a batch-capable workspace and escalates on multi-file drop', async () => {
+    const current = new File(['%PDF-1.4'], 'current.pdf', { type: 'application/pdf', lastModified: 100 })
+    const single = new File(['%PDF-1.4'], 'single.pdf', { type: 'application/pdf', lastModified: 200 })
+    const [multiA, multiB] = makeFiles(2)
+    const onFileAccepted = vi.fn()
+    const onBatchEscalate = vi.fn()
+
+    renderWindowDropShell({
+      file: current,
+      onFileAccepted,
+      onBatchEscalate,
+    })
+
+    // 1 file -> replace (no auto-escalation)
+    dispatchWindowDrag('dragover', { files: [single] })
+    expect(screen.getByTestId('workspace-drop-overlay')).toHaveAttribute('data-drop-variant', 'replace')
+    dispatchWindowDrag('drop', { files: [single] })
+    expect(onFileAccepted).toHaveBeenCalledWith(single)
+    expect(onBatchEscalate).not.toHaveBeenCalled()
+
+    // 2 files -> start batch
+    dispatchWindowDrag('dragover', { files: [multiA, multiB] })
+    const batchOverlay = screen.getByTestId('workspace-drop-overlay')
+    expect(batchOverlay).toHaveAttribute('data-drop-variant', 'batch-start')
+    expect(batchOverlay).toHaveTextContent('Drop 2 files to start a batch')
+
+    dispatchWindowDrag('drop', { files: [multiA, multiB] })
+    expect(onBatchEscalate).toHaveBeenCalledTimes(1)
+    expect(await screen.findByText('doc-1.pdf')).toBeInTheDocument()
+    expect(screen.getByText('doc-2.pdf')).toBeInTheDocument()
+
+    // Active batch queue -> add more files
+    const extra = new File(['%PDF-1.4'], 'doc-3.pdf', { type: 'application/pdf', lastModified: 300 })
+    dispatchWindowDrag('dragover', { files: [extra] })
+    const addOverlay = screen.getByTestId('workspace-drop-overlay')
+    expect(addOverlay).toHaveAttribute('data-drop-variant', 'add')
+    expect(addOverlay).toHaveTextContent('Drop to add to batch queue')
+
+    dispatchWindowDrag('drop', { files: [extra] })
+    expect(await screen.findByText('doc-3.pdf')).toBeInTheDocument()
+  })
+
+  it('shows add overlay and appends files in a multi-file workspace without prompting', () => {
+    const existing = new File(['%PDF-1.4'], 'one.pdf', { type: 'application/pdf' })
+    const added = new File(['%PDF-1.4'], 'two.pdf', { type: 'application/pdf' })
+    const onFilesAccepted = vi.fn()
+
+    renderWindowDropShell({
+      file: undefined,
+      files: [existing],
+      onFilesAccepted,
+      supportsBatch: false,
+      batch: undefined,
+      onBatchEscalate: undefined,
+      hasUnsavedChanges: true,
+    })
+
+    dispatchWindowDrag('dragover', { files: [added] })
+    const overlay = screen.getByTestId('workspace-drop-overlay')
+    expect(overlay).toHaveAttribute('data-drop-variant', 'add')
+    expect(overlay).toHaveTextContent('Drop to add file')
+
+    dispatchWindowDrag('drop', { files: [added] })
+    expect(onFilesAccepted).toHaveBeenCalledWith([added])
+    expect(screen.queryByText('Discard unsaved edits?')).toBeNull()
+  })
+
+  it('guards dirty editorMode drops with ConfirmDialog before loading the dropped file', () => {
+    const mdFile = new File(['# Hello'], 'notes.md', { type: 'text/markdown' })
+    const onFileAccepted = vi.fn()
+
+    renderWindowDropShell({
+      title: 'Markdown to PDF',
+      editorMode: true,
+      accept: { 'text/markdown': ['.md', '.markdown'], 'text/plain': ['.txt'] },
+      onFileAccepted,
+      hasUnsavedChanges: true,
+      supportsBatch: false,
+      batch: undefined,
+      onBatchEscalate: undefined,
+    })
+
+    dispatchWindowDrag('dragover', { files: [mdFile] })
+    expect(screen.getByTestId('workspace-drop-overlay')).toHaveTextContent('Drop to load file')
+
+    dispatchWindowDrag('drop', { files: [mdFile] })
+    expect(onFileAccepted).not.toHaveBeenCalled()
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and replace' }))
+    expect(onFileAccepted).toHaveBeenCalledWith(mdFile)
+  })
+
+  it('reports invalid and oversized dropped files inline via fileNotice without opening ConfirmDialog', () => {
+    const current = new File(['%PDF-1.4'], 'current.pdf', { type: 'application/pdf' })
+    const invalid = new File(['hello'], 'notes.txt', { type: 'text/plain' })
+    const oversized = new File(['%PDF-1.4'], 'huge.pdf', { type: 'application/pdf' })
+    Object.defineProperty(oversized, 'size', { value: 31 * 1024 * 1024 })
+    const onFileAccepted = vi.fn()
+
+    renderWindowDropShell({
+      file: current,
+      onFileAccepted,
+      hasUnsavedChanges: true,
+    })
+
+    dispatchWindowDrag('drop', { files: [invalid] })
+    expect(onFileAccepted).not.toHaveBeenCalled()
+    expect(screen.queryByText('Discard unsaved edits?')).toBeNull()
+    expect(screen.getByText(/notes\.txt/i)).toBeInTheDocument()
+
+    dispatchWindowDrag('drop', { files: [oversized] })
+    expect(onFileAccepted).not.toHaveBeenCalled()
+    expect(screen.getByText(/huge\.pdf/i)).toBeInTheDocument()
+  })
+
+  it('prevents navigation and blocks file mutations when submitting, done, locked, or viewing an open dialog', () => {
+    const current = new File(['%PDF-1.4'], 'current.pdf', { type: 'application/pdf' })
+    const incoming = new File(['%PDF-1.4'], 'incoming.pdf', { type: 'application/pdf' })
+    const onFileAccepted = vi.fn()
+
+    // 1. Submitting state
+    const { rerender } = renderWindowDropShell({
+      file: current,
+      onFileAccepted,
+      job: { ...baseJob, isSubmitting: true },
+    })
+    const overSubmitting = dispatchWindowDrag('dragover', { files: [incoming] })
+    expect(overSubmitting.defaultPrevented).toBe(true)
+    expect(screen.getByTestId('workspace-drop-overlay')).toHaveAttribute('data-drop-blocked', 'true')
+    expect(screen.getByTestId('workspace-drop-overlay')).toHaveTextContent('File drop unavailable right now')
+    const dropSubmitting = dispatchWindowDrag('drop', { files: [incoming] })
+    expect(dropSubmitting.defaultPrevented).toBe(true)
+    expect(onFileAccepted).not.toHaveBeenCalled()
+
+    // 2. Done state
+    rerender(
+      <ToolShell
+        icon={<span aria-hidden="true">PDF</span>}
+        title="Compress PDF"
+        subtitle="Reduce file size"
+        file={current}
+        onFileAccepted={onFileAccepted}
+        onReset={vi.fn()}
+        job={{ ...baseJob, isDone: true, downloadUrl: 'blob:done', fileName: 'out.pdf' }}
+        onSubmit={vi.fn()}
+        submitLabel="Compress PDF"
+        busyMessage="Compressing…"
+        doneTitle="Done"
+        doneBody="Ready"
+        downloadLabel="Download"
+        errorTitle="Failed"
+      />,
+    )
+    const dropDone = dispatchWindowDrag('drop', { files: [incoming] })
+    expect(dropDone.defaultPrevented).toBe(true)
+    expect(onFileAccepted).not.toHaveBeenCalled()
+
+    // 3. Open native <dialog>
+    rerender(
+      <ToolShell
+        icon={<span aria-hidden="true">PDF</span>}
+        title="Compress PDF"
+        subtitle="Reduce file size"
+        file={current}
+        onFileAccepted={onFileAccepted}
+        onReset={vi.fn()}
+        job={baseJob}
+        onSubmit={vi.fn()}
+        submitLabel="Compress PDF"
+        busyMessage="Compressing…"
+        doneTitle="Done"
+        doneBody="Ready"
+        downloadLabel="Download"
+        errorTitle="Failed"
+      />,
+    )
+    const dialog = document.createElement('dialog')
+    dialog.setAttribute('open', '')
+    document.body.appendChild(dialog)
+    try {
+      const overDialog = dispatchWindowDrag('dragover', { files: [incoming] })
+      expect(overDialog.defaultPrevented).toBe(true)
+      expect(screen.getByTestId('workspace-drop-overlay')).toHaveAttribute('data-drop-blocked', 'true')
+      const dropDialog = dispatchWindowDrag('drop', { files: [incoming] })
+      expect(dropDialog.defaultPrevented).toBe(true)
+      expect(onFileAccepted).not.toHaveBeenCalled()
+    } finally {
+      dialog.remove()
+    }
+  })
+
+  it('ignores non-file internal DOM drags and yields to child drop zones that already called preventDefault', () => {
+    const current = new File(['%PDF-1.4'], 'current.pdf', { type: 'application/pdf' })
+    const incoming = new File(['%PDF-1.4'], 'incoming.pdf', { type: 'application/pdf' })
+    const onFileAccepted = vi.fn()
+
+    renderWindowDropShell({
+      file: current,
+      onFileAccepted,
+    })
+
+    // Internal reorder drag (text/plain only, no Files)
+    const internalOver = dispatchWindowDrag('dragover', { types: ['text/plain'] })
+    expect(internalOver.defaultPrevented).toBe(false)
+    expect(screen.queryByTestId('workspace-drop-overlay')).toBeNull()
+
+    const internalDrop = dispatchWindowDrag('drop', { types: ['text/plain'] })
+    expect(internalDrop.defaultPrevented).toBe(false)
+    expect(onFileAccepted).not.toHaveBeenCalled()
+
+    // Child drop zone already handled dragover + drop (prePreventDefault)
+    dispatchWindowDrag('dragover', { files: [incoming] })
+    expect(screen.getByTestId('workspace-drop-overlay')).toBeInTheDocument()
+
+    dispatchWindowDrag('dragover', { files: [incoming], prePreventDefault: true })
+    expect(screen.queryByTestId('workspace-drop-overlay')).toBeNull()
+
+    dispatchWindowDrag('drop', { files: [incoming], prePreventDefault: true })
+    expect(onFileAccepted).not.toHaveBeenCalled()
+  })
+
+  it('resets drag overlay cleanly on window dragleave, dragend, and Escape without triggering escapeClears', () => {
+    const current = new File(['%PDF-1.4'], 'current.pdf', { type: 'application/pdf' })
+    const incoming = new File(['%PDF-1.4'], 'incoming.pdf', { type: 'application/pdf' })
+    const onReset = vi.fn()
+
+    renderWindowDropShell({
+      file: current,
+      onReset,
+      escapeClears: true,
+    })
+
+    // Leaving window clears overlay; moving between internal nodes keeps it open
+    dispatchWindowDrag('dragenter', { files: [incoming] })
+    expect(screen.getByTestId('workspace-drop-overlay')).toBeInTheDocument()
+    dispatchWindowDrag('dragleave', {
+      relatedTarget: document.body,
+      clientX: 120,
+      clientY: 120,
+    })
+    expect(screen.getByTestId('workspace-drop-overlay')).toBeInTheDocument()
+    dispatchWindowDrag('dragleave', { relatedTarget: null, clientX: 0, clientY: 0 })
+    expect(screen.queryByTestId('workspace-drop-overlay')).toBeNull()
+
+    // dragend clears overlay
+    dispatchWindowDrag('dragover', { files: [incoming] })
+    expect(screen.getByTestId('workspace-drop-overlay')).toBeInTheDocument()
+    dispatchWindowDrag('dragend')
+    expect(screen.queryByTestId('workspace-drop-overlay')).toBeNull()
+
+    // Escape clears overlay without resetting the active workspace
+    dispatchWindowDrag('dragover', { files: [incoming] })
+    expect(screen.getByTestId('workspace-drop-overlay')).toBeInTheDocument()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByTestId('workspace-drop-overlay')).toBeNull()
+    expect(onReset).not.toHaveBeenCalled()
+  })
+})
+
 describe('ToolShell batch keyboard shortcuts', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -3284,9 +3995,9 @@ describe('ToolShell batch keyboard shortcuts', () => {
     dropFiles(makeFiles(2))
     await screen.findByTestId('batch-queue')
 
-    // Before any file finishes, Ctrl+S does nothing
+    // Before any file finishes, Ctrl+S suppresses the browser save dialog but does nothing else
     const beforeAllowed = fireEvent.keyDown(window, { key: 's', ctrlKey: true })
-    expect(beforeAllowed).toBe(true)
+    expect(beforeAllowed).toBe(false)
     expect(clickSpy).not.toHaveBeenCalled()
 
     // Run the batch to completion via Enter
@@ -3297,21 +4008,21 @@ describe('ToolShell batch keyboard shortcuts', () => {
     const zipInput = screen.getByRole('textbox', { name: 'ZIP filename' })
     fireEvent.change(zipInput, { target: { value: 'q4-board-bundle' } })
 
-    // Ctrl+S while focused in the ZIP filename input is ignored
-    fireEvent.keyDown(zipInput, { key: 's', ctrlKey: true })
+    // Ctrl+S while focused in the ZIP filename input is ignored (still suppresses browser save)
+    expect(fireEvent.keyDown(zipInput, { key: 's', ctrlKey: true })).toBe(false)
     expect(clickSpy).not.toHaveBeenCalled()
 
-    // Ctrl+S while focused on a button is ignored
+    // Ctrl+S while focused on a button is ignored (still suppresses browser save)
     const clearBtn = screen.getByRole('button', { name: 'Clear all' })
-    fireEvent.keyDown(clearBtn, { key: 's', ctrlKey: true })
+    expect(fireEvent.keyDown(clearBtn, { key: 's', ctrlKey: true })).toBe(false)
     expect(clickSpy).not.toHaveBeenCalled()
 
-    // Ctrl+S while a <dialog open> is present is ignored
+    // Ctrl+S while a <dialog open> is present is ignored by the shell and left to the dialog
     const dialog = document.createElement('dialog')
     dialog.setAttribute('open', '')
     document.body.appendChild(dialog)
     try {
-      fireEvent.keyDown(window, { key: 's', ctrlKey: true })
+      expect(fireEvent.keyDown(window, { key: 's', ctrlKey: true })).toBe(true)
       expect(clickSpy).not.toHaveBeenCalled()
     } finally {
       dialog.remove()

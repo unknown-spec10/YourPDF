@@ -31,7 +31,6 @@ from app.tasks.pdf.inline_ocr import (
 )
 from app.tasks.pdf.page_subset import select_pdf_pages
 from app.tasks.pdf.text import (
-    _pdf_text_layout,
     _pdf_text_layout_with_scanned_pages,
     validate_pdf_embedded_images,
 )
@@ -186,9 +185,11 @@ def pdf_to_xlsx_task(
                 layout, scanned_local_indices = _pdf_text_layout_with_scanned_pages(
                     subset.source_path,
                     validate_images=True,
+                    distinguish_ocr=False,
                 )
             else:
-                layout = _pdf_text_layout(subset.source_path, validate_images=True)
+                layout = None
+                validate_pdf_embedded_images(subset.source_path)
             should_run_ocr = resolved_ocr_mode == "always" or (
                 resolved_ocr_mode == "auto" and layout in ("scan", "mixed")
             )

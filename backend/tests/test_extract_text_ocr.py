@@ -158,6 +158,28 @@ def test_extract_text_ocr_mode_off_skips_layout_classification_and_ocr(client, m
     assert response.headers["x-ocr-applied"] == "0"
 
 
+def test_extract_text_auto_mode_uses_scan_only_layout_classification(client, monkeypatch):
+    from app.tasks.pdf import text as text_tasks
+
+    seen_kwargs: list[dict[str, object]] = []
+    real_layout = text_tasks._pdf_text_layout_with_status
+
+    def _spy_layout(file_path: str, **kwargs):
+        seen_kwargs.append(kwargs)
+        return real_layout(file_path, **kwargs)
+
+    monkeypatch.setattr(text_tasks, "_pdf_text_layout_with_status", _spy_layout)
+
+    response = _post(
+        client,
+        _make_multipage_digital_pdf(2),
+        data={"export_txt": "false", "ocr_mode": "auto"},
+    )
+
+    assert response.status_code == 200
+    assert seen_kwargs == [{"validate_images": True, "distinguish_ocr": False}]
+
+
 def test_extract_text_auto_ocr_runs_inline_on_scan_in_json_and_txt(client, monkeypatch):
     from app.tasks.pdf import ocr as ocr_tasks
 

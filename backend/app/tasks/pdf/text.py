@@ -168,7 +168,11 @@ def extract_text_task(
             validate_render_budget(len(selected_indices), unit="pages")
             should_run_ocr = True
         else:
-            layout, _ = _pdf_text_layout_with_status(selected_path, validate_images=True)
+            layout, _ = _pdf_text_layout_with_status(
+                selected_path,
+                validate_images=True,
+                distinguish_ocr=False,
+            )
             should_run_ocr = layout in ("scan", "mixed")
             if should_run_ocr:
                 validate_render_budget(len(selected_indices), unit="pages")
@@ -287,7 +291,10 @@ _PDF_DOCX_WORKER = "app.workers.pdf_docx_worker"
 
 
 def _pdf_text_layout_with_status(
-    file_path: str, *, validate_images: bool = False
+    file_path: str,
+    *,
+    validate_images: bool = False,
+    distinguish_ocr: bool = True,
 ) -> tuple[str, bool]:
     """Classify a PDF's text layer and report whether embedded images were validated.
 
@@ -300,6 +307,7 @@ def _pdf_text_layout_with_status(
             "action": "layout",
             "input_path": file_path,
             "validate_images": validate_images,
+            "distinguish_ocr": distinguish_ocr,
         },
         timeout_sec=settings.heavy_task_timeout_sec,
         worker=run_json_worker,
@@ -309,12 +317,21 @@ def _pdf_text_layout_with_status(
         return layout, images_validated
 
 
-def _pdf_text_layout(file_path: str, *, validate_images: bool = False) -> str:
+def _pdf_text_layout(
+    file_path: str,
+    *,
+    validate_images: bool = False,
+    distinguish_ocr: bool = True,
+) -> str:
     """Classify a PDF's text layer as ``digital``, ``ocr``, ``scan`` or ``mixed``.
 
     Runs inside ``app.workers.pdf_docx_worker`` so PyMuPDF stays out of the main FastAPI process.
     """
-    layout, _ = _pdf_text_layout_with_status(file_path, validate_images=validate_images)
+    layout, _ = _pdf_text_layout_with_status(
+        file_path,
+        validate_images=validate_images,
+        distinguish_ocr=distinguish_ocr,
+    )
     return layout
 
 
@@ -322,6 +339,7 @@ def _pdf_text_layout_with_scanned_pages(
     file_path: str,
     *,
     validate_images: bool = False,
+    distinguish_ocr: bool = True,
 ) -> tuple[str, list[int]]:
     """Classify a PDF's text layer and return 0-based indices of pages without any text layer.
 
@@ -335,6 +353,7 @@ def _pdf_text_layout_with_scanned_pages(
             "input_path": file_path,
             "validate_images": validate_images,
             "include_scanned_pages": True,
+            "distinguish_ocr": distinguish_ocr,
         },
         timeout_sec=settings.heavy_task_timeout_sec,
         worker=run_json_worker,

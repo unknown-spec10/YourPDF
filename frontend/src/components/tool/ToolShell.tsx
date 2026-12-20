@@ -761,19 +761,27 @@ export default function ToolShell({
   useEffect(() => {
     if (!isBatchCompletedAndDownloaded) {
       completedBatchBaselineRef.current = null
-      setSettingsEditedAfterBatchDone((prev) => (prev ? false : prev))
+      if (settingsEditedAfterBatchDone) setSettingsEditedAfterBatchDone(false)
       return
     }
     const baseline = completedBatchBaselineRef.current
     if (!baseline) {
       completedBatchBaselineRef.current = { settings, hasUnsavedChanges }
-      setSettingsEditedAfterBatchDone((prev) => (prev ? false : prev))
+      if (settingsEditedAfterBatchDone) setSettingsEditedAfterBatchDone(false)
       return
     }
-    if (settings !== baseline.settings || hasUnsavedChanges !== baseline.hasUnsavedChanges) {
-      setSettingsEditedAfterBatchDone((prev) => (prev ? prev : true))
+    if (
+      !settingsEditedAfterBatchDone &&
+      (settings !== baseline.settings || hasUnsavedChanges !== baseline.hasUnsavedChanges)
+    ) {
+      setSettingsEditedAfterBatchDone(true)
     }
-  }, [isBatchCompletedAndDownloaded, settings, hasUnsavedChanges])
+  }, [
+    isBatchCompletedAndDownloaded,
+    settings,
+    hasUnsavedChanges,
+    settingsEditedAfterBatchDone,
+  ])
   const isDirty =
     (hasUnsavedChanges &&
       isActive &&

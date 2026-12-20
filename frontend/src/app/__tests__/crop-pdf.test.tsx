@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { memo, Profiler } from 'react'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -8,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
+  pdfPageCanvasRenders: 0,
   doc: {
     numPages: 3,
     getPage: vi.fn(async () => ({
@@ -42,7 +44,7 @@ vi.mock('@/components/pdf/usePdfDocument', () => ({
 }))
 
 vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
-  PdfPageCanvas: ({
+  PdfPageCanvas: memo(function MockPdfPageCanvas({
     pageIndex,
     scale,
     renderOverlay,
@@ -50,11 +52,14 @@ vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
     pageIndex: number
     scale: number
     renderOverlay?: (pageIndex: number, width: number, height: number) => React.ReactNode
-  }) => (
-    <div data-testid="mock-pdf-page" data-page-index={pageIndex} data-scale={scale}>
-      {renderOverlay?.(pageIndex, 600 * scale, 800 * scale)}
-    </div>
-  ),
+  }) {
+    mocks.pdfPageCanvasRenders += 1
+    return (
+      <div data-testid="mock-pdf-page" data-page-index={pageIndex} data-scale={scale}>
+        {renderOverlay?.(pageIndex, 600 * scale, 800 * scale)}
+      </div>
+    )
+  }),
 }))
 
 vi.mock('@/components/PdfPreviewModal', () => ({
@@ -124,6 +129,7 @@ async function uploadPdf() {
 describe('CropPdfPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.pdfPageCanvasRenders = 0
     mockMobileViewport(false)
     mocks.submitJob.mockResolvedValue(pdfResponse())
     mocks.usePdfDocument.mockImplementation((file: File | null) =>
@@ -387,5 +393,233 @@ describe('CropPdfPage', () => {
       /^\s*import\s+(?!type\b)[^'"]*from\s+['"]pdfjs-dist['"]/m,
     )
     expect(viewerSource).toContain('await loadPdfjs()')
+  })
+
+  it('updates crop overlay via rAF refs with zero drag re-renders, commits once on pointerup, and restores on cancel/unmount', async () => {
+    let nextRafId = 0
+    const rafCallbacks = new Map<number, FrameRequestCallback>()
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      nextRafId += 1
+      rafCallbacks.set(nextRafId, cb)
+      return nextRafId
+    })
+    const cancelRafSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+      rafCallbacks.delete(id)
+    })
+    const flushRaf = (time: number) => {
+      const entries = Array.from(rafCallbacks.entries())
+      rafCallbacks.clear()
+      for (const [, cb] of entries) cb(time)
+    }
+
+    let pageCommits = 0
+    const onRender = () => {
+      pageCommits += 1
+    }
+
+    try {
+      const { unmount } = render(
+        <Profiler id="crop-pdf" onRender={onRender}>
+          <CropPdfPage />
+        </Profiler>,
+      )
+      await uploadPdf()
+
+      await waitFor(() => {
+        expect(screen.getByTestId('crop-dimensions')).toHaveTextContent('600 × 800 pt')
+      })
+
+      // Activate a preset and clear an input field so we can verify pointerup clears both
+      const preset10 = screen.getByRole('button', { name: '10%' })
+      fireEvent.click(preset10)
+      expect(preset10).toHaveAttribute('aria-pressed', 'true')
+      fireEvent.change(screen.getByLabelText('Top'), { target: { value: '' } })
+      expect(screen.getByLabelText('Top')).toHaveValue(null)
+
+      const overlay = screen.getByTestId('pdf-crop-overlay')
+      const topMask = overlay.children[0] as HTMLDivElement
+      const bottomMask = overlay.children[1] as HTMLDivElement
+      const leftMask = overlay.children[2] as HTMLDivElement
+      const rightMask = overlay.children[3] as HTMLDivElement
+      const cropFrame = screen.getByTestId('pdf-crop-frame')
+      const nwHandle = screen.getByTestId('crop-handle-nw')
+      const seHandle = screen.getByTestId('crop-handle-se')
+
+      // Secondary mouse button is ignored
+      const commitsBeforeRightClick = pageCommits
+      fireEvent.pointerDown(nwHandle, {
+        pointerId: 99,
+        button: 2,
+        pointerType: 'mouse',
+        clientX: 100,
+        clientY: 100,
+      })
+      fireEvent.pointerMove(nwHandle, { pointerId: 99, clientX: 142, clientY: 156 })
+      expect(rafSpy).not.toHaveBeenCalled()
+      expect(pageCommits).toBe(commitsBeforeRightClick)
+
+      // 1) Resize drag on nw handle (boxWidth = 420, boxHeight = 560; initial crop = 0.1..0.9)
+      fireEvent.pointerDown(nwHandle, {
+        pointerId: 1,
+        button: 0,
+        pointerType: 'mouse',
+        clientX: 100,
+        clientY: 100,
+      })
+      const commitsBeforeMove = pageCommits
+      const canvasRendersBeforeMove = mocks.pdfPageCanvasRenders
+
+      // Multiple pointermove events before frame flush coalesce into 1 rAF with 0 React renders
+      fireEvent.pointerMove(nwHandle, { pointerId: 1, clientX: 121, clientY: 128 })
+      fireEvent.pointerMove(nwHandle, { pointerId: 1, clientX: 142, clientY: 156 })
+      // Unrelated pointerId is ignored
+      fireEvent.pointerMove(nwHandle, { pointerId: 2, clientX: 300, clientY: 300 })
+
+      expect(rafCallbacks.size).toBe(1)
+      expect(rafSpy).toHaveBeenCalledTimes(1)
+      expect(pageCommits).toBe(commitsBeforeMove)
+      expect(mocks.pdfPageCanvasRenders).toBe(canvasRendersBeforeMove)
+      expect(screen.getByLabelText('Left')).toHaveValue(60)
+
+      const expectPct = (actual: string, expected: number) => {
+        expect(actual.endsWith('%')).toBe(true)
+        expect(Number.parseFloat(actual)).toBeCloseTo(expected, 4)
+      }
+
+      // Flushing rAF updates all 5 overlay elements imperatively with 0 React renders
+      flushRaf(16)
+      expectPct(topMask.style.height, 20)
+      expectPct(bottomMask.style.height, 10)
+      expectPct(leftMask.style.top, 20)
+      expectPct(leftMask.style.bottom, 10)
+      expectPct(leftMask.style.width, 20)
+      expectPct(rightMask.style.top, 20)
+      expectPct(rightMask.style.bottom, 10)
+      expectPct(rightMask.style.width, 10)
+      expectPct(cropFrame.style.top, 20)
+      expectPct(cropFrame.style.right, 10)
+      expectPct(cropFrame.style.bottom, 10)
+      expectPct(cropFrame.style.left, 20)
+      // Dimension readout updates imperatively in the rAF with zero React renders; margin inputs commit on release.
+      expect(screen.getByTestId('crop-dimensions')).toHaveTextContent('420 × 560 pt')
+      expect(screen.getByLabelText('Left')).toHaveValue(60)
+      expect(pageCommits).toBe(commitsBeforeMove)
+      expect(mocks.pdfPageCanvasRenders).toBe(canvasRendersBeforeMove)
+
+      // pointerup commits once, clears activePreset and emptyFields, and updates readouts
+      fireEvent.pointerUp(nwHandle, { pointerId: 1, clientX: 142, clientY: 156 })
+      expect(pageCommits).toBe(commitsBeforeMove + 1)
+      expect(preset10).toHaveAttribute('aria-pressed', 'false')
+      expect(screen.getByLabelText('Left')).toHaveValue(120)
+      expect(screen.getByLabelText('Top')).toHaveValue(160)
+      expect(screen.getByTestId('crop-dimensions')).toHaveTextContent('420 × 560 pt')
+
+      // 2) Move drag on cropped frame: 0 renders during move, 1 commit on pointerup
+      fireEvent.pointerDown(cropFrame, {
+        pointerId: 3,
+        button: 0,
+        pointerType: 'mouse',
+        clientX: 200,
+        clientY: 200,
+      })
+      const commitsBeforeFrameMove = pageCommits
+      const canvasRendersBeforeFrameMove = mocks.pdfPageCanvasRenders
+
+      fireEvent.pointerMove(cropFrame, { pointerId: 3, clientX: 221, clientY: 228 })
+      flushRaf(32)
+      expectPct(cropFrame.style.left, 25)
+      expectPct(cropFrame.style.top, 25)
+      expectPct(cropFrame.style.right, 5)
+      expectPct(cropFrame.style.bottom, 5)
+      expect(pageCommits).toBe(commitsBeforeFrameMove)
+      expect(mocks.pdfPageCanvasRenders).toBe(canvasRendersBeforeFrameMove)
+
+      fireEvent.pointerUp(cropFrame, { pointerId: 3, clientX: 221, clientY: 228 })
+      expect(pageCommits).toBe(commitsBeforeFrameMove + 1)
+      expect(screen.getByLabelText('Left')).toHaveValue(150)
+      expect(screen.getByLabelText('Top')).toHaveValue(200)
+      expect(screen.getByLabelText('Right')).toHaveValue(30)
+      expect(screen.getByLabelText('Bottom')).toHaveValue(40)
+
+      // 3) pointercancel cancels pending rAF, restores all 5 inline styles, and does not commit
+      const commitsBeforeCancel = pageCommits
+      fireEvent.pointerDown(seHandle, {
+        pointerId: 4,
+        button: 0,
+        pointerType: 'mouse',
+        clientX: 300,
+        clientY: 300,
+      })
+      fireEvent.pointerMove(seHandle, { pointerId: 4, clientX: 258, clientY: 244 })
+      flushRaf(48)
+      expectPct(rightMask.style.width, 15)
+      expectPct(bottomMask.style.height, 15)
+      expect(screen.getByTestId('crop-dimensions')).toHaveTextContent('360 × 480 pt')
+      fireEvent.pointerMove(seHandle, { pointerId: 4, clientX: 250, clientY: 240 })
+      expect(rafCallbacks.size).toBe(1)
+
+      fireEvent.pointerCancel(seHandle, { pointerId: 4 })
+      expect(cancelRafSpy).toHaveBeenCalled()
+      expect(rafCallbacks.size).toBe(0)
+      expectPct(rightMask.style.width, 5)
+      expectPct(bottomMask.style.height, 5)
+      expectPct(cropFrame.style.right, 5)
+      expectPct(cropFrame.style.bottom, 5)
+      expect(screen.getByTestId('crop-dimensions')).toHaveTextContent('420 × 560 pt')
+      expect(pageCommits).toBe(commitsBeforeCancel)
+      expect(screen.getByLabelText('Right')).toHaveValue(30)
+
+      // 4) lostpointercapture restores pre-drag inline styles without committing
+      fireEvent.pointerDown(seHandle, {
+        pointerId: 5,
+        button: 0,
+        pointerType: 'mouse',
+        clientX: 300,
+        clientY: 300,
+      })
+      fireEvent.pointerMove(seHandle, { pointerId: 5, clientX: 258, clientY: 244 })
+      flushRaf(64)
+      expectPct(cropFrame.style.right, 15)
+      fireEvent.lostPointerCapture(seHandle, { pointerId: 5 })
+      expectPct(cropFrame.style.right, 5)
+      expectPct(rightMask.style.width, 5)
+      expect(screen.getByTestId('crop-dimensions')).toHaveTextContent('420 × 560 pt')
+      expect(pageCommits).toBe(commitsBeforeCancel)
+      expect(screen.getByLabelText('Right')).toHaveValue(30)
+
+      // 5) Submitting /api/v1/crop sends exact normalized bounds from the committed drag
+      fireEvent.click(screen.getByRole('button', { name: /crop and save pdf/i }))
+      await waitFor(() => {
+        expect(mocks.submitJob).toHaveBeenCalledTimes(1)
+      })
+      const [endpoint, formData] = mocks.submitJob.mock.calls[0] as [string, FormData]
+      expect(endpoint).toBe('/api/v1/crop')
+      expect(Number(formData.get('x0'))).toBeCloseTo(0.25, 5)
+      expect(Number(formData.get('y0'))).toBeCloseTo(0.25, 5)
+      expect(Number(formData.get('x1'))).toBeCloseTo(0.95, 5)
+      expect(Number(formData.get('y1'))).toBeCloseTo(0.95, 5)
+
+      // 6) Unmounting mid-drag cancels any pending rAF
+      fireEvent.click(await screen.findByRole('button', { name: /adjust settings/i }))
+      const nwHandleAfter = await screen.findByTestId('crop-handle-nw')
+      flushRaf(80)
+      cancelRafSpy.mockClear()
+      fireEvent.pointerDown(nwHandleAfter, {
+        pointerId: 6,
+        button: 0,
+        pointerType: 'mouse',
+        clientX: 100,
+        clientY: 100,
+      })
+      fireEvent.pointerMove(nwHandleAfter, { pointerId: 6, clientX: 110, clientY: 110 })
+      expect(rafCallbacks.size).toBe(1)
+      const pendingDragRafId = Array.from(rafCallbacks.keys())[0]
+      unmount()
+      expect(cancelRafSpy).toHaveBeenCalledWith(pendingDragRafId)
+      expect(rafCallbacks.size).toBe(0)
+    } finally {
+      rafSpy.mockRestore()
+      cancelRafSpy.mockRestore()
+    }
   })
 })
